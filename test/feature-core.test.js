@@ -138,10 +138,14 @@ export const route = sValidator('json', v)
 
   it('two validators of one module that together cross to the formats group take the group alone', () => {
     const fm = (names) => ({ type: 'object', properties: Object.fromEntries(names.map((n, i) => ['p' + i, { type: 'string', format: n }])) })
-    const A = fm(['email', 'date', 'date-time'])
-    const B = fm(['time', 'uri-template', 'idn-email'])
+    const A = fm(['email', 'date', 'date-time', 'ipv6'])
+    const B = fm(['time', 'uri-template', 'idn-email', 'duration', 'uuid', 'regex'])
     // Each alone is smaller as names; together as the group, as ata decides
-    // for one schema holding all six.
+    // for one schema holding all ten. The sets sit well clear of the crossing
+    // by features/format-sizes.mjs (on 01d7553: 1,815 and 1,291 B as names,
+    // 3,085 together, against 2,708 for the group), so a regenerated table
+    // that moves a figure by a few bytes does not flip them; the sets of
+    // three before sat at 2,708 exactly.
     assert.ok(!F.featuresFor(A).includes('formats'))
     assert.ok(!F.featuresFor(B).includes('formats'))
     const two = (a, b) => `import { Validator } from 'ata-validator'\nconst a = new Validator(${JSON.stringify(a)}, { abortEarly: false })\nconst b = new Validator(${JSON.stringify(b)}, { abortEarly: false })\nexport const check = (d) => [a.validate(d), b.validate(d)]\n`
@@ -152,15 +156,15 @@ export const route = sValidator('json', v)
     assert.deepEqual(out.names, F.joinFeatures(F.featuresFor(A), F.featuresFor(B)).sort())
     // A group one validator asks for drops the names another asks for that
     // it holds: no check twice.
-    const both = fm(['email', 'date', 'date-time', 'time', 'uri-template', 'idn-email'])
+    const both = fm(['email', 'date', 'date-time', 'ipv6', 'time', 'uri-template', 'idn-email', 'duration', 'uuid', 'regex'])
     assert.ok(F.featuresFor(both).includes('formats'))
     // ata's joinFeatures() decides formatUri against the uri group with the
     // formats group in: both groups here, as featuresFor() answers for one
     // schema with all of these formats.
     const joined = rewrite(two(both, fm(['email', 'uri']))).out.names
     assert.deepEqual(joined, ['formats', 'uri'])
-    assert.deepEqual(joined, F.featuresFor(fm(['email', 'date', 'date-time', 'time', 'uri-template', 'idn-email', 'uri'])).sort())
-    assert.deepEqual(out.names, F.featuresFor(fm(['email', 'date', 'date-time', 'time', 'uri-template', 'idn-email'])).sort())
+    assert.deepEqual(joined, F.featuresFor(fm(['email', 'date', 'date-time', 'ipv6', 'time', 'uri-template', 'idn-email', 'duration', 'uuid', 'regex', 'uri'])).sort())
+    assert.deepEqual(out.names, F.featuresFor(fm(['email', 'date', 'date-time', 'ipv6', 'time', 'uri-template', 'idn-email', 'duration', 'uuid', 'regex'])).sort())
   })
 
   it('a site the build cannot read keeps the full entry', () => {
@@ -440,8 +444,8 @@ export const raw = ataResolver(schema, { formats: { phone: (s) => /^\\+?[0-9 ]{7
   it('two files of one page that together cross to the formats group register the group, not the names', async () => {
     const root = await fsp.mkdtemp(path.join(dir, 'join-'))
     const fm = (names) => ({ type: 'object', properties: Object.fromEntries(names.map((n, i) => ['p' + i, { type: 'string', format: n }])) })
-    fs.writeFileSync(path.join(root, 'a.js'), KEPT(fm(['email', 'date', 'date-time']), '{ abortEarly: false }'))
-    fs.writeFileSync(path.join(root, 'b.js'), KEPT(fm(['time', 'uri-template', 'idn-email']), '{ abortEarly: false }').replace('export const check', 'export const checkB'))
+    fs.writeFileSync(path.join(root, 'a.js'), KEPT(fm(['email', 'date', 'date-time', 'ipv6']), '{ abortEarly: false }'))
+    fs.writeFileSync(path.join(root, 'b.js'), KEPT(fm(['time', 'uri-template', 'idn-email', 'duration', 'uuid', 'regex']), '{ abortEarly: false }').replace('export const check', 'export const checkB'))
     fs.writeFileSync(path.join(root, 'page.js'), "export { check } from './a.js'\nexport { checkB } from './b.js'\n")
     fs.writeFileSync(path.join(root, 'solo.js'), "export { check } from './a.js'\n")
     const before = await esbuildPage(root, ['page.js'], false)
