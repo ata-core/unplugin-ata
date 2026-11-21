@@ -324,5 +324,13 @@ export const e = (d: unknown) => schema.safeParse(d).error?.issues.map((i) => i.
       assert.match(text, HAS_ZOD, src)
       assert.ok(log.some((l) => new RegExp(`schema\\.safeParse\\(\\): a refine reads \`${name}\` from outside its own argument`).test(l)), `${src}\n${log.join('\n')}`)
     }
+    // A cast at the end of a line, then a line that opens with a
+    // parenthesis: two statements in TypeScript, a call once the cast is
+    // cut. Here that would turn zod's rejection into an acceptance.
+    const src = `import { z } from 'zod'\nconst schema = z.object({ a: z.string().refine((v) => {\n  const pick = String as unknown\n  (v)\n  return typeof pick !== 'function'\n}) })\nexport const f = (d: unknown) => schema.safeParse(d).success\n`
+    const { text, mod, log } = await build(src)
+    assert.doesNotMatch(text, /__ataZSchema/)
+    assert.ok(log.some((l) => /schema\.safeParse\(\): the schema has TypeScript syntax in a refine the build does not take out/.test(l)), log.join('\n'))
+    assert.equal(mod.f({ a: 'x' }), false, 'zod rejects it')
   })
 })

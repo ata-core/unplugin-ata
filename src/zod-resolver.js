@@ -533,9 +533,30 @@ function eraseTypes (fn, code, cuts) {
   let text = ''; let at = fn.start
   for (const [from, to] of mine) { if (from < at) continue; text += code.slice(at, from); at = to }
   text += code.slice(at, fn.end)
-  try { parseExpression(text) } catch { return false }
+  let js
+  try { js = parseExpression(text) } catch { return false }
+  // Cutting can join what a line break kept apart: `x as T` at the end of a
+  // line, then `(v)` on the next, is two statements in TypeScript and a call
+  // once the cast is gone. The cut text has to read as the same tree as the
+  // written one without its types, or it is refused.
+  if (shapeOf(js) !== shapeOf(fn)) return false
   cuts.push(...mine)
   return true
+}
+// A tree as text without positions, types and the casts around expressions.
+const SHAPE_SKIP = new Set(['start', 'end', 'loc', 'range', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'comments', 'errors', 'tokens', 'parent', ...TS_ONLY, 'predicate'])
+function shapeOf (n) {
+  if (Array.isArray(n)) return '[' + n.map(shapeOf).join(',') + ']'
+  if (!n || typeof n !== 'object') return JSON.stringify(n === undefined ? null : n)
+  if (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression' || n.type === 'TSTypeAssertion' || n.type === 'TSInstantiationExpression') return shapeOf(n.expression)
+  let out = '{'
+  for (const k of Object.keys(n).sort()) {
+    if (SHAPE_SKIP.has(k) || k[0] === '_') continue
+    const v = n[k]
+    if (v === undefined || v === null || v === false) continue
+    out += k + ':' + shapeOf(v) + ';'
+  }
+  return out + '}'
 }
 
 // The source that builds the schema `name` stands for, as the body of a
