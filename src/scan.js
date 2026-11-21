@@ -30,7 +30,7 @@ function sources (root) {
   return out
 }
 
-// { files, zod: { compiled, kept: [{ file, line, reason }] }, parse: { compiled, kept }, validators: { compiled, kept }, failed: [{ file, error }] }
+// { files, zod: { compiled, kept: [{ file, line, reason }] }, parse: { compiled, kept }, validators: { compiled, kept }, zodStays: [file], failed: [{ file, error }] }
 export async function scanProject (root, options = {}) {
   root = path.resolve(root)
   const lines = []
@@ -44,7 +44,7 @@ export async function scanProject (root, options = {}) {
     try { await hooks.transform.call({}, code, file) } catch (e) { failed.push({ file: path.relative(root, file), error: String(e && e.message).split('\n')[0] }) }
   }
   await hooks.buildEnd.call({})
-  const out = { files: files.length, zod: { compiled: 0, kept: [] }, parse: { compiled: 0, kept: [] }, validators: { compiled: 0, kept: [] }, failed }
+  const out = { files: files.length, zod: { compiled: 0, kept: [] }, parse: { compiled: 0, kept: [] }, validators: { compiled: 0, kept: [] }, zodStays: [], failed }
   for (const [, m] of lines) {
     let x
     if ((x = /zodResolver: (\d+) of \d+ calls? compiled/.exec(m))) out.zod.compiled = Number(x[1])
@@ -53,6 +53,7 @@ export async function scanProject (root, options = {}) {
     else if ((x = /compileAway: (\d+) validators? compiled/.exec(m))) out.validators.compiled = Number(x[1])
     else if ((x = /^\[unplugin-ata\] left as written: (.*?):(\d+|\?) (zodResolver\([^)]*\): .*)$/.exec(m))) out.zod.kept.push({ file: x[1], line: x[2], reason: x[3] })
     else if ((x = /^\[unplugin-ata\] kept on the runtime: (.*?):(\d+|\?) (.*)$/.exec(m))) out.validators.kept.push({ file: x[1], line: x[2], reason: x[3] })
+    else if ((x = /^\[unplugin-ata\] zod stays in (.*): a compiled refine there calls zod$/.exec(m))) out.zodStays.push(x[1])
   }
   return out
 }
@@ -74,6 +75,7 @@ export function render (r) {
     out.push(`new Validator / ataResolver / rjsf validator: ${r.validators.compiled} of ${v} would be compiled at build time.`)
     for (const k of r.validators.kept) out.push(`  ${k.file}:${k.line}  ${k.reason}`)
   }
+  for (const f of r.zodStays || []) out.push(`  zod stays in ${f}: a compiled refine there calls zod.`)
   for (const f of r.failed) out.push(`  ${f.file}  could not be read: ${f.error}`)
   out.push(`${r.files} file${r.files === 1 ? '' : 's'} read. Nothing was written.`)
   return out.join('\n')

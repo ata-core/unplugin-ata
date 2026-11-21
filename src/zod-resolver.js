@@ -25,6 +25,7 @@
 // between two checks, loose and catchall objects, zod 3.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import { parseExpression } from '@babel/parser'
 import { closesOver } from './zod.js'
 
 export const ZOD_RESOLVERS = '@hookform/resolvers/zod'
@@ -72,7 +73,10 @@ function typeEntry (node, expected, probes) {
   return { x: expected }
 }
 
-export function planZod (schema) {
+// `opts.zodNames`: the names zod is bound to in the modules the schema was
+// read from. A refine may read those, and the caller hands it zod under them
+// (src/compile-away.js, zodBound).
+export function planZod (schema, opts = {}) {
   const table = {}      // schemaPath -> [rank, code, message] | { type entries }
   const paths = {}      // instancePath -> { o: order, u: [code, message] when undefined }
   let order = 0
@@ -97,7 +101,7 @@ export function planZod (schema) {
   const refine = (d, rank, ip, owner) => {
     if (typeof d.fn !== 'function' || d.when) no('a check written with check() or superRefine() is not carried')
     if (d.fn.constructor && d.fn.constructor.name !== 'Function') no('an async refine is not carried')
-    const outside = closesOver(String(d.fn))
+    const outside = closesOver(String(d.fn), opts.zodNames || null)
     if (outside.length) no(`a refine that reads ${outside.map((n) => '`' + n + '`').join(', ')} from outside its own argument is not carried`)
     // Its message: its own, or the one the schema it stands on was given
     // (z.string({ error })), which zod uses for a check that has none.
@@ -508,6 +512,32 @@ export function readModule (file, parse) {
   return info
 }
 
+// The TypeScript in a refine's function that says nothing at run time, as
+// ranges to cut from its text: casts (`as`, `satisfies`, `<T>x`), `!`, and
+// annotations and type arguments. Anything else of TypeScript, or a text that
+// is not JavaScript once cut, is refused (false).
+const TS_ONLY = new Set(['typeAnnotation', 'returnType', 'typeParameters', 'typeArguments'])
+function eraseTypes (fn, code, cuts) {
+  const mine = []
+  let ok = true
+  walk(fn, (n, up) => {
+    if (!ok) return false
+    if (up && TS_ONLY.has(up[1])) { mine.push([n.start, n.end]); return false }
+    if (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression') { mine.push([n.expression.end, n.end]); return }
+    if (n.type === 'TSTypeAssertion') { mine.push([n.start, n.expression.start]); return }
+    if (n.type === 'TSInstantiationExpression') return
+    if (n.type.startsWith('TS') || (n.type === 'Identifier' && n.optional) || n.definite || n.declare || n.abstract || n.accessibility) { ok = false; return false }
+  })
+  if (!ok) return false
+  mine.sort((a, b) => a[0] - b[0])
+  let text = ''; let at = fn.start
+  for (const [from, to] of mine) { if (from < at) continue; text += code.slice(at, from); at = to }
+  text += code.slice(at, fn.end)
+  try { parseExpression(text) } catch { return false }
+  cuts.push(...mine)
+  return true
+}
+
 // The source that builds the schema `name` stands for, as the body of a
 // function of zod's local name, with the constants it is made of before it;
 // null where it names anything else (a value from outside, a function, a
@@ -538,8 +568,10 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
       // A function is read where it is what refine() is given and reads
       // nothing but its own argument; its body is not walked.
       if (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && up[0].callee.property.name === 'refine') {
-        const outside = closesOver(code.slice(n.start, n.end))
-        if (outside.length) ok = fail(`a refine reads ${outside.map((x) => '`' + x + '`').join(', ')} from outside its own argument, which the build does not carry`)
+        // zod's own name is read where the build hands the function zod.
+        const outside = closesOver(code.slice(n.start, n.end), zLocal ? new Set([zLocal]) : null)
+        if (outside.length) { ok = fail(`a refine reads ${outside.map((x) => '`' + x + '`').join(', ')} from outside its own argument, which the build does not carry`); return false }
+        if (!eraseTypes(n, code, cuts)) ok = fail('the schema has TypeScript syntax in a refine the build does not take out (only casts, `!` and annotations are)')
         return false
       }
       // A cast says nothing at run time: the expression under it is read,
@@ -618,7 +650,7 @@ function moduleSource (source, exported, ctx, out, fail) {
     return fail(`\`${exported}\` is not a constant \`${source}\` exports`)
   }
   out.found = true
-  if (mod.zod) ctx.zods.push({ file, source: mod.zod.source, kind: mod.zod.kind })
+  if (mod.zod) ctx.zods.push({ file, source: mod.zod.source, kind: mod.zod.kind, local: mod.zod.local })
   ctx.stack.add(key)
   const sub = schemaSource(local, mod, mod.code, true, out, inner)
   ctx.stack.delete(key)

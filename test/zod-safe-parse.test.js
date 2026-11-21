@@ -273,4 +273,56 @@ export const e = (d: unknown) => schema.safeParse(d).error?.issues.map((i) => i.
     assert.doesNotMatch(text, /__ataZSchema/)
     assert.ok(!log.some((l) => /safeParse/.test(l)), log.join('\n'))
   })
+  it('compiles a refine whose only TypeScript is a cast, an annotation or `!`, and answers as zod', async () => {
+    // Record is a type here, not a read: the refine is carried, the
+    // TypeScript cut from its text.
+    const SRC = `z.object({ items: z.array(z.object({ role: z.string(), parts: z.array(z.string()).optional() })).refine((data: Array<{ role: string }>): boolean => !data.some((m) => Array.isArray((m as Record<string, unknown>).parts!)), 'No parts') })`
+    const { text, mod, log } = await build(`import { z } from 'zod'\nconst schema = ${SRC}\nexport const check = ${READ}\n`)
+    assert.match(text, /__ataZSchema/)
+    assert.doesNotMatch(text, HAS_ZOD, 'zod is still in the bundle')
+    assert.ok(log.some((l) => /safeParse: 1 of 1 zod schema compiled/.test(l)), log.join('\n'))
+    const schema = new Function('z', `return ${SRC.replace(/: Array<\{ role: string \}>\): boolean/, ')').replace(' as Record<string, unknown>', '').replace('parts!', 'parts')}`)(z)
+    const docs = [{ items: [{ role: 'a' }] }, { items: [{ role: 'a', parts: [] }] }, { items: [{ role: 'a' }, { role: 'b', parts: ['x'] }] }, { items: [{ role: 'a', parts: 1 }] }, {}]
+    assert.deepEqual(docs.map((d) => schema.safeParse(clone(d)).success), [true, false, false, false, false], 'the refine decides some of these')
+    sameAs(mod.check, schema, docs)
+  })
+  it('compiles a refine that calls zod, hands it the file\'s zod, and says zod stays', async () => {
+    const REFINE = `(value) => value.startsWith('@') ? value.length > 3 : ZOD.email().safeParse(value).success`
+    const SENDERS = ['a@b.co', 'nope', '@ab.c', '@a', 'x@y']
+    const expect = (schema) => SENDERS.map((s) => schema.safeParse({ sender: s }).success)
+    // In the file, with no other use of zod left once it is compiled.
+    const SRC = `z.object({ sender: z.string().refine(${REFINE.replace('ZOD', 'z')}, 'Enter a sender') })`
+    const one = await build(`import { z } from 'zod'\nconst schema = ${SRC}\nexport const check = ${READ}\n`)
+    assert.match(one.text, /__ataZSchema/)
+    assert.ok(one.log.some((l) => /safeParse: 1 of 1 zod schema compiled/.test(l)), one.log.join('\n'))
+    assert.ok(one.log.some((l) => /zod stays in page\.ts: a compiled refine there calls zod/.test(l)), one.log.join('\n'))
+    const schema = real(SRC)
+    assert.deepEqual(expect(schema), [true, false, true, false, false], 'the zod call inside the refine decides some of these')
+    sameAs(one.mod.check, schema, SENDERS.map((sender) => ({ sender })).concat([{}, { sender: 1 }]))
+    // A part imported from a module that names zod otherwise.
+    const two = await build(`import { z } from 'zod'\nimport { sender } from './filter'\nconst schema = z.object({ sender })\nexport const check = ${READ}\n`, { 'filter.ts': `import * as zod from 'zod'\nexport const sender = zod.string().refine(${REFINE.replace('ZOD', 'zod')}, 'Enter a sender')\n` })
+    assert.match(two.text, /__ataZSchema/)
+    assert.ok(two.log.some((l) => /zod stays in page\.ts/.test(l)), two.log.join('\n'))
+    sameAs(two.mod.check, schema, SENDERS.map((sender) => ({ sender })).concat([{}, null]))
+    // A file with no import of zod has none to hand the refine: refused.
+    const three = await build(`import { form } from './filter'\nexport const f = (d: unknown) => form.safeParse(d).success\n`, { 'filter.ts': `import * as zod from 'zod'\nexport const form = zod.object({ sender: zod.string().refine(${REFINE.replace('ZOD', 'zod')}) })\n` })
+    assert.doesNotMatch(three.text, /__ataZSchema/)
+    assert.ok(three.log.some((l) => /form\.safeParse\(\): a refine calls zod \(`zod`\), and this file has no import of zod to hand it/.test(l)), three.log.join('\n'))
+  })
+  it('still refuses a refine that reads a value from outside, through a cast, a default or an annotation too', async () => {
+    for (const [decl, fn, name] of [
+      ['const LIMIT = 3', '(v) => v.length < LIMIT', 'LIMIT'],
+      ['function short (v: string) { return v.length < 3 }', '(v) => short(v)', 'short'],
+      ['const limit: unknown = 3', '(v) => v.length < (limit as number)', 'limit'],
+      ['const LIMIT = 3', '(v, lim = LIMIT) => v.length < lim', 'LIMIT'],
+      ['const Max = 3\ntype Max = number', '(v: string, n: Max = 0) => v.length + n < Max', 'Max'],
+      ['const z2 = { ok: (v: string) => v.length < 3 }', '(v) => z2.ok(v)', 'z2'],
+    ]) {
+      const src = `import { z } from 'zod'\n${decl}\nconst schema = z.object({ a: z.string().refine(${fn}) })\nexport const f = (d: unknown) => schema.safeParse(d).success\n`
+      const { text, log } = await build(src)
+      assert.doesNotMatch(text, /__ataZSchema/, src)
+      assert.match(text, HAS_ZOD, src)
+      assert.ok(log.some((l) => new RegExp(`schema\\.safeParse\\(\\): a refine reads \`${name}\` from outside its own argument`).test(l)), `${src}\n${log.join('\n')}`)
+    }
+  })
 })

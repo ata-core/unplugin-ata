@@ -9,7 +9,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { compileZod, unrepresentable } from '../src/zod.js'
+import { compileZod, unrepresentable, closesOver } from '../src/zod.js'
 import { compileAway } from '../src/compile-away.js'
 import { __internal, compile } from '../src/core.js'
 import unplugin from '../src/index.js'
@@ -480,5 +480,26 @@ export const slug = Type.Object({ s: Type.String({ format: 'slug' }) })
     // Measured 3930 B: three schemas, one of them a union of objects, plain errors.
     assert.ok(sizes.ata < 4500, `the compiled page is small (${sizes.ata} B)`)
     assert.ok(sizes.zod > sizes.ata * 5, 'zod itself is what the page sheds')
+  })
+})
+
+describe('closesOver: the names a function reads from outside', () => {
+  it('does not count a name in a type, and counts one in a default value, a cast\'s expression or a type annotation\'s neighbour', () => {
+    const cases = [
+      ['(d) => !d.some((m) => (m as Record<string, unknown>).parts)', []],
+      ['(v: string): v is string => typeof v === "string"', []],
+      ['(v) => g<number>(v)', ['g']],
+      ['(v) => v!.a?.b', []],
+      ['({ a, b: [c, ...d] }, ...e) => [a, c, d, e]', []],
+      ['(v) => { lab: for (;;) { break lab } }', []],
+      ['(v: Max) => v < Max', ['Max']],
+      ['(v, lim = LIMIT) => v < lim', ['LIMIT']],
+      ['(v) => { const { x = Y } = v; return x }', ['Y']],
+      ['(v) => v < (limit as number)', ['limit']],
+      ['(v) => z.email().safeParse(v).success', ['z']],
+    ]
+    for (const [text, want] of cases) assert.deepEqual(closesOver(text), want, text)
+    assert.deepEqual(closesOver('(v) => z.email().safeParse(v).success', new Set(['z'])), [])
+    assert.deepEqual(closesOver('(v) => z.email().safeParse(v).success && w(v)', new Set(['z'])), ['w'])
   })
 })

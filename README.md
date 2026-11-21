@@ -466,7 +466,11 @@ fields, nested objects and arrays of any of these (`min`, `max`, `length`,
 but its own argument (`(v) => v.password === v.confirm`, with its message,
 `path` and `abort`), and strict objects (`z.strictObject`, `.strict()`), whose
 unknown keys are named in one issue as zod names them, with zod 4. A refine's
-function goes into the page as it is written. Not carried, so the call stays as
+function goes into the page as it is written, with TypeScript casts, `!` and
+annotations taken out (`(m as Record<string, unknown>).parts` reads nothing
+from outside). A refine that calls zod itself (`z.email().safeParse(v).success`)
+is carried too, and gets the copy of zod the file imports; zod then stays in
+that file, and the report says so. Not carried, so the call stays as
 written and zod stays on that page: unions, `nullable`, `url()` with
 `hostname`, `protocol` or `normalize` or with a check after it,
 a `refine` that reads a value from outside, an async one, `superRefine`,

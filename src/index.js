@@ -382,7 +382,7 @@ export const unpluginFactory = (userOptions = {}) => {
       const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
       const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut })
-      if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, core: out && out.core ? out.core : null })
+      if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null })
       return out ? { code: out.code, map: out.map } : null
     },
 
@@ -432,17 +432,20 @@ export const unpluginFactory = (userOptions = {}) => {
       // Schemas whose safeParse the build answers, counted apart again.
       let parsed = 0
       const parseKept = []
+      // Files that keep zod for a compiled refine that calls it.
+      const zodStays = []
       for (const [file, r] of session.report) {
         if (r.core) core++
         replaced += r.replaced
         zod += r.zod || 0
         parsed += r.zodParse || 0
+        if (r.zodBound) zodStays.push(path.relative(session.root || process.cwd(), file))
         if (r.kinds) for (const k of Object.keys(kinds)) kinds[k] += r.kinds[k] || 0
         for (const k of r.kept) (k.parse ? parseKept : k.zod ? zodKept : kept).push(`${path.relative(session.root || process.cwd(), file)}:${k.line ?? '?'} ${k.reason}`)
       }
       session.report.clear()
       if (zod + zodKept.length > 0) {
-        session.logger?.info?.(`[unplugin-ata] zodResolver: ${zod} of ${zod + zodKept.length} call${zod + zodKept.length === 1 ? '' : 's'} compiled at build time${zodKept.length ? `, ${zodKept.length} left as written with zod` : ', zod is out of those files'}`)
+        session.logger?.info?.(`[unplugin-ata] zodResolver: ${zod} of ${zod + zodKept.length} call${zod + zodKept.length === 1 ? '' : 's'} compiled at build time${zodKept.length ? `, ${zodKept.length} left as written with zod` : zodStays.length ? '' : ', zod is out of those files'}`)
         for (const line of zodKept) session.logger?.info?.(`[unplugin-ata] left as written: ${line}`)
       }
       if (core > 0) session.logger?.info?.(`[unplugin-ata] ${core} file${core === 1 ? '' : 's'} with validators left on the runtime load ata-validator's 2.0 core with only the features those validators need`)
@@ -451,6 +454,7 @@ export const unpluginFactory = (userOptions = {}) => {
         session.logger?.info?.(`[unplugin-ata] safeParse: ${parsed} of ${n} zod schema${n === 1 ? '' : 's'} compiled at build time${parseKept.length ? `, ${parseKept.length} left as written with zod` : ''}`)
         for (const line of parseKept) session.logger?.info?.(`[unplugin-ata] left as written: ${line}`)
       }
+      for (const file of zodStays) session.logger?.info?.(`[unplugin-ata] zod stays in ${file}: a compiled refine there calls zod`)
       if (replaced === 0 && kept.length === 0) return
       // What each compiled validator carries, so a reader can tell whether the
       // bundle holds an error pipeline and for which calls.

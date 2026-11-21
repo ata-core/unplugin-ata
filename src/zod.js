@@ -93,24 +93,41 @@ const GLOBALS = new Set(['Number', 'Date', 'Math', 'RegExp', 'JSON', 'Object', '
 const TYPE_GUARD = { string: 's', number: 'n', int: 'n', bigint: 'n', object: 'o', array: 'a', boolean: 'b' }
 
 // The names a function's text reads that it did not declare: none means the
-// function can be written into another module as it is.
-export function closesOver(text) {
+// function can be written into another module as it is. A name in a type
+// (`x as Record<string, unknown>`, a parameter's annotation) is not a read:
+// the keys that hold types are not walked. Only the names a parameter or a
+// declaration binds count as declared; a default value or a type beside them
+// is walked as what it is. `allow` names a caller may bind itself (zod's
+// local name, see src/zod-resolver.js).
+const TYPE_KEYS = new Set(['typeAnnotation', 'returnType', 'typeParameters', 'typeArguments', 'superTypeParameters', 'predicate'])
+export function closesOver(text, allow = null) {
   let fn
   try { fn = parseExpression(text, { plugins: ['typescript'] }) } catch { return ['(unparsed)'] }
   const declared = new Set(); const used = new Set(); const props = new Set()
-  const walk = (n, cb) => { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach((x) => walk(x, cb)); return } cb(n); for (const k of Object.keys(n)) if (k !== 'loc' && k !== 'extra' && k !== 'leadingComments' && k !== 'trailingComments' && k !== 'innerComments') walk(n[k], cb) }
-  const bind = (p) => walk(p, (n) => { if (n.type === 'Identifier') declared.add(n.name) })
+  const walk = (n, cb) => { if (!n || typeof n !== 'object') return; if (Array.isArray(n)) { n.forEach((x) => walk(x, cb)); return } cb(n); for (const k of Object.keys(n)) if (k !== 'loc' && k !== 'extra' && k !== 'leadingComments' && k !== 'trailingComments' && k !== 'innerComments' && !TYPE_KEYS.has(k)) walk(n[k], cb) }
+  const bind = (p) => {
+    if (!p) return
+    switch (p.type) {
+      case 'Identifier': declared.add(p.name); break
+      case 'ObjectPattern': for (const q of p.properties) bind(q.type === 'RestElement' ? q.argument : q.value); break
+      case 'ArrayPattern': for (const q of p.elements) bind(q); break
+      case 'AssignmentPattern': bind(p.left); break
+      case 'RestElement': bind(p.argument); break
+      case 'TSParameterProperty': bind(p.parameter); break
+    }
+  }
   walk(fn, (n) => {
     if (n.type === 'VariableDeclarator') bind(n.id)
-    if (n.type === 'FunctionDeclaration' && n.id) declared.add(n.id.name)
-    if (/Function/.test(n.type)) n.params.forEach(bind)
+    if ((n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ClassDeclaration' || n.type === 'ClassExpression') && n.id) declared.add(n.id.name)
+    if (/Function|Method/.test(n.type) && Array.isArray(n.params)) n.params.forEach(bind)
     if (n.type === 'CatchClause' && n.param) bind(n.param)
-    if (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier') props.add(n.property)
-    if ((n.type === 'ObjectProperty' || n.type === 'ObjectMethod') && !n.computed && n.key.type === 'Identifier' && !n.shorthand) props.add(n.key)
+    if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && !n.computed && n.property.type === 'Identifier') props.add(n.property)
+    if ((n.type === 'ObjectProperty' || n.type === 'ObjectMethod' || n.type === 'ClassProperty' || n.type === 'ClassMethod') && !n.computed && n.key.type === 'Identifier' && !n.shorthand) props.add(n.key)
+    if ((n.type === 'LabeledStatement' || n.type === 'BreakStatement' || n.type === 'ContinueStatement') && n.label) props.add(n.label)
     if (n.type === 'ThisExpression') used.add('this')
   })
   walk(fn, (n) => { if (n.type === 'Identifier' && !props.has(n)) used.add(n.name) })
-  return [...used].filter((u) => !declared.has(u) && !GLOBALS.has(u))
+  return [...used].filter((u) => !declared.has(u) && !GLOBALS.has(u) && !(allow && allow.has(u)))
 }
 
 // One check of a node: a refine the page can carry goes to `refines` as an

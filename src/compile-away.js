@@ -65,6 +65,7 @@ import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
 import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid } from './error-use.js'
 import { featureImport } from './feature-core.js'
+import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
 
@@ -1501,6 +1502,8 @@ export function compileAway(code, id, ata, options) {
   // for them in the file, written after the compiled modules.
   let parseDone = 0
   let zodFlat = false
+  // A compiled refine calls zod: the file imports it once more for that.
+  let zodBound = false
   const zodSchemas = []
   const parseKeep = (call, name, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `${name}.safeParse(): ${reason}`, zod: true, parse: true }) }
   if (zodFile && !virtual) {
@@ -1539,7 +1542,8 @@ export function compileAway(code, id, ata, options) {
         else if (!z) why.why = 'zod was not found from this file'
         else {
           const imp = name !== null && !zodFile.consts.has(name) ? src.imports.find((x) => x.name === name) : null
-          from = { z, local: zodFile.zod ? zodFile.zod.local : null, text: src.text, names: src.names, imp: imp || null, parts: src.imports.filter((x) => x !== imp) }
+          const zodNames = new Set([...(zodFile.zod ? [zodFile.zod.local] : []), ...(ctx ? ctx.zods.map((m) => m.local) : [])])
+          from = { z, local: zodFile.zod ? zodFile.zod.local : null, zodNames, text: src.text, names: src.names, imp: imp || null, parts: src.imports.filter((x) => x !== imp) }
         }
       }
       return from ? { from } : {
@@ -1549,6 +1553,18 @@ export function compileAway(code, id, ata, options) {
             : named.has(name) ? 'the schema is imported and the build has no resolver for it here'
               : `\`${name}\` is not a constant the build can read (a \`const\` of one name, at the top of the file or in a function)`,
       }
+    }
+    // A refine that calls zod (`z.email().safeParse(v)`) is written into the
+    // file with zod handed to it, from an import of the copy the file itself
+    // imports and the build checked against (zodBound). Without that import
+    // it is refused: the function would read a name nothing binds.
+    const zodReadsOf = (plan) => new Set(plan.fns.flatMap((fn) => closesOver(String(fn))))
+    const zodRefusal = (plan, from) => {
+      const reads = zodReadsOf(plan)
+      if (reads.size === 0) return null
+      if ([...reads].some((n) => !from.zodNames.has(n))) return `a refine reads ${[...reads].map((n) => '`' + n + '`').join(', ')} from outside its own argument, which the build does not carry`
+      if (!zodFile.zod || zHere === null || zHere.object !== from.z.object) return `a refine calls zod (${[...reads].map((n) => '`' + n + '`').join(', ')}), and this file has no import of zod to hand it`
+      return null
     }
     // The schema, built here from its source with the application's zod.
     const build = (from) => new Function('__ataZ', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z)
@@ -1566,7 +1582,9 @@ export function compileAway(code, id, ata, options) {
       try {
         const schema = build(from)
         if (!schema || !schema._zod) { zodKeep(call, 'the schema is not a zod 4 schema'); continue }
-        plan = planZod(schema)
+        plan = planZod(schema, { zodNames: from.zodNames })
+        const zodNo = zodRefusal(plan, from)
+        if (zodNo) { zodKeep(call, zodNo); continue }
         const check = new ata.Validator(plan.json, { richErrors: false })
         const differs = selfCheck(schema, plan, (d) => check.validate(d))
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
@@ -1605,8 +1623,8 @@ export function compileAway(code, id, ata, options) {
         try {
           const schema = build(from)
           if (!schema || !schema._zod) { parseKeep(first, name, 'the schema is not a zod 4 schema'); continue }
-          plan = planZod(schema)
-          const refused = parseRefusal(plan)
+          plan = planZod(schema, { zodNames: from.zodNames })
+          const refused = parseRefusal(plan) || zodRefusal(plan, from)
           if (refused) { parseKeep(first, name, refused); continue }
           const check = new ata.Validator(plan.json, { richErrors: false })
           // The safeParse mode alone: it makes the documents the resolver mode
@@ -1640,6 +1658,15 @@ export function compileAway(code, id, ata, options) {
     if (take.length) {
       const { removed, calls, uses } = state()
       const lit = (v) => JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
+      // A refine's function as it is written, and one that calls zod as a
+      // function of the names it reads zod by, given the file's zod.
+      const fnsOf = (fns) => `[${fns.map((fn) => {
+        const text = String(fn)
+        const reads = closesOver(text)
+        if (reads.length === 0) return `(${text})`
+        zodBound = true
+        return `((${reads.join(', ')}) => (${text}))(${reads.map(() => '__ataZod').join(', ')})`
+      }).join(', ')}]`
       for (const f of take) {
         const index = modules.length
         f.ir.place(index, f.ir.src, false)
@@ -1650,7 +1677,7 @@ export function compileAway(code, id, ata, options) {
           // The schema becomes a constant that answers safeParse, and each
           // use names it; a schema nothing calls any more leaves the bundle.
           const local = `__ataZS${index}`
-          zodSchemas.push(`const ${local} = /*#__PURE__*/ __ataZSchema(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, ${lit(f.plan.refines)}, [${f.plan.fns.map((fn) => `(${String(fn)})`).join(', ')}]` : ''});\n`)
+          zodSchemas.push(`const ${local} = /*#__PURE__*/ __ataZSchema(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, ${lit(f.plan.refines)}, ${fnsOf(f.plan.fns)}` : ''});\n`)
           for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
           // error.flatten() and z.flattenError(error) become one call on the error.
           for (const x of f.flat) {
@@ -1662,7 +1689,7 @@ export function compileAway(code, id, ata, options) {
           continue
         }
         // A refine's function goes into the file as it is written.
-        s.overwrite(f.call.start, f.call.end, `__ataZodResolver(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, undefined, ${lit(f.plan.refines)}, [${f.plan.fns.map((fn) => `(${String(fn)})`).join(', ')}]` : ''})`)
+        s.overwrite(f.call.start, f.call.end, `__ataZodResolver(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, undefined, ${lit(f.plan.refines)}, ${fnsOf(f.plan.fns)}` : ''})`)
         done.add(f.call)
         zodDone++
       }
@@ -1969,6 +1996,10 @@ export function compileAway(code, id, ata, options) {
   // bundle.
   for (const call of ctx.tCalls) s.appendLeft(call.start, '/*#__PURE__*/ ')
   if (resolverCalls.size) addImport(resolverKind === 'own' ? OWN_RESOLVER : `import { ataCompiledResolver as __ataCompiledResolver } from '${RESOLVERS}';\n`)
+  if (zodBound) {
+    const zs = JSON.stringify(zodFile.zod.source)
+    addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
+  }
   if (zodDone || parseDone) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseDone > 0, zodFlat))
   if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from 'ata-validator/compiled-verdict';\n`)
   if (wrappers.full) addImport(`import { fromCompiled as __ataFromCompiled } from 'ata-validator/compiled';\n`)
@@ -1994,5 +2025,5 @@ export function compileAway(code, id, ata, options) {
     if (lines.length) addImport(lines.join('\n') + '\n')
   }
   s.appendLeft(lastImportEnd, '\n' + modules.join('') + zodSchemas.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, core: plan ? plan.names : null }
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: plan ? plan.names : null }
 }
