@@ -1000,7 +1000,7 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced) {
     for (const n of got) need.add(n)
   }
   if (need.has('richErrors')) return skip('richErrors, which registered would give every validator of the bundle the rich error fields')
-  for (const n of need) if (!core.files.has(n)) return skip(`the feature ${n} has no file the build can import`)
+  for (const n of need) if (!core.files.has(n)) return skip(`the feature ${n} has no ata-validator/features export`)
   return { names: [...need].sort(), validators, resolvers }
 }
 
@@ -1679,8 +1679,8 @@ export function compileAway(code, id, ata, options) {
     const lines = []
     if (plan.resolvers.length || plan.names.length) lines.push(`import { Validator as __ataCore } from '${core.specifier}';`)
     const feats = plan.names.map((n) => featureImport(core, n))
-    feats.forEach((f, i) => lines.push(`import __ataF${i} from ${JSON.stringify(f.spec)};`))
-    if (feats.length) lines.push(`__ataCore.use(${feats.map((f, i) => `__ataF${i}.${f.prop}`).join(', ')});`)
+    feats.forEach((f, i) => lines.push(`import { ${f.name} as __ataF${i} } from '${f.spec}';`))
+    if (feats.length) lines.push(`__ataCore.use(${feats.map((f, i) => `__ataF${i}`).join(', ')});`)
     if (lines.length) addImport(lines.join('\n') + '\n')
   }
   s.appendLeft(lastImportEnd, '\n' + modules.join(''))

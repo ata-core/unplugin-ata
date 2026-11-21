@@ -4,7 +4,8 @@
 // the build can read entirely, but which compile-away keeps on the runtime,
 // imports that core instead of the full entry and registers, with
 // Validator.use(), the union of what ata's own featuresFor() names for each
-// of its validators (src/compile-away.js coreRewrite).
+// of its validators (src/compile-away.js planCore), imported from
+// `ata-validator/features/<name>`.
 //
 // Everything here is asked of the ata-validator copy the module itself
 // resolves to, never of the one the plugin loaded: that is the copy the
@@ -55,22 +56,6 @@ function rootIsV2(root) {
   return typeof t === 'string' && path.posix.normalize(t.replace(/^\.\//, '')) === V2_BROWSER_ENTRY
 }
 
-// The features by the name featuresFor() gives them: the file of each and
-// the property of its module.exports, read from the module that defines
-// featuresFor (`import x from './lib/features/<file>'`, then
-// `export const <name> = x.<prop>`). A name this does not find is not
-// rewritten to.
-function featureFiles(dir, src) {
-  const imports = new Map()
-  for (const m of src.matchAll(/^import\s+(\w+)\s+from\s+'(\.\/lib\/features\/[\w.-]+\.js)';?$/gm)) imports.set(m[1], m[2])
-  const out = new Map()
-  for (const m of src.matchAll(/^export\s+const\s+(\w+)\s*=\s*(\w+)\.(\w+);?$/gm)) {
-    const rel = imports.get(m[2])
-    if (rel) out.set(m[1], { file: path.join(dir, rel), prop: m[3] })
-  }
-  return out
-}
-
 // The core of the copy `file` resolves to: featuresFor(), a check that a
 // Validator built on the core with every feature registered takes the
 // schema, and where each feature lives. Null where the copy has no core.
@@ -87,39 +72,49 @@ export async function featureCoreFor(file) {
     // browser build takes is still the 1.x entry, moving a file to the core
     // would change the Validator it gets.
     if (!rootIsV2(pkg.exports['.'])) return null
-    const featuresFile = path.join(dir, 'index.v2.features.mjs')
-    let src
-    try { src = fs.readFileSync(featuresFile, 'utf8') } catch { return null }
+    // featuresFor() from `ata-validator/features`, and each feature from
+    // `ata-validator/features/<name>`, the names featuresFor() gives.
+    const index = importTarget(pkg.exports['./features'])
+    const pattern = importTarget(pkg.exports['./features/*'])
+    if (!index || !pattern || pattern.split('*').length !== 2) return null
+    const [pre, post] = pattern.split('*')
     let F, C
     try {
-      F = await import(pathToFileURL(featuresFile).href)
+      F = await import(pathToFileURL(path.join(dir, index)).href)
       C = await import(pathToFileURL(path.join(dir, target)).href)
     } catch { return null }
     if (typeof F.featuresFor !== 'function' || !C.Validator || typeof C.Validator.use !== 'function') return null
-    const files = featureFiles(dir, src)
+    // Every feature the pattern's folder holds, by its name.
+    const features = new Map()
+    const folder = path.join(dir, pre.slice(0, pre.lastIndexOf('/') + 1))
+    const lead = pre.slice(pre.lastIndexOf('/') + 1)
+    let names = []
+    try { names = fs.readdirSync(folder).filter((f) => f.startsWith(lead) && f.endsWith(post)).map((f) => f.slice(lead.length, f.length - post.length)) } catch { return null }
+    for (const name of names) {
+      let m
+      try { m = await import(pathToFileURL(path.join(dir, pre + name + post)).href) } catch { continue }
+      if (m[name] && typeof m[name] === 'object') features.set(name, m[name])
+    }
     // The check: the core in this process with every feature registered, so
     // that a schema the core refuses for something no feature gives (a
     // keyword its engine does not build, an option it does not know) keeps
     // the module on the full entry. featuresFor() stops before the engine is
     // built and does not see those.
-    const all = [...files.keys()].map((n) => F[n]).filter((f) => f && typeof f === 'object')
-    try { C.Validator.use(...all) } catch { return null }
+    try { C.Validator.use(...features.values()) } catch { return null }
     const check = (schema, options, schemas) => {
       const v = new C.Validator(schema, options)
       if (schemas) for (const s of schemas) v.addSchema(s)
       if (typeof v._build === 'function') v._build()
       else v.isValidObject(null)
     }
+    const files = new Set(features.keys())
     return { dir, featuresFor: F.featuresFor, check, files, specifier: CORE_SPECIFIER }
   })()
   copies.set(dir, p)
   return p
 }
 
-// Import specifiers for the features `names` from the copy at `core`,
-// written as paths: the package exports only the core, not the files of its
-// features. Forward slashes, so the specifier is the same on Windows.
+// The import of feature `name`: its own export, `ata-validator/features/<name>`.
 export function featureImport(core, name) {
-  const f = core.files.get(name)
-  return f ? { spec: f.file.split(path.sep).join('/'), prop: f.prop } : null
+  return core.files.has(name) ? { spec: `ata-validator/features/${name}`, name } : null
 }

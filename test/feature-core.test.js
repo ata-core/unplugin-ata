@@ -31,7 +31,7 @@ const needsV2 = V2 && fs.existsSync(path.join(V2, 'index.v2.core.mjs')) ? false 
 function copyAta(dest, rootV2 = true) {
   fs.mkdirSync(dest, { recursive: true })
   for (const e of fs.readdirSync(V2, { withFileTypes: true })) {
-    if (e.isDirectory() ? !['lib', 'bin'].includes(e.name) : !/^(package\.json|.*\.(m?js|cjs|d\.ts))$/.test(e.name)) continue
+    if (e.isDirectory() ? !['lib', 'bin', 'features'].includes(e.name) : !/^(package\.json|.*\.(m?js|cjs|d\.ts))$/.test(e.name)) continue
     fs.cpSync(path.join(V2, e.name), path.join(dest, e.name), { recursive: true })
   }
   if (!rootV2) return
@@ -53,7 +53,7 @@ before(async () => {
   dir = await fsp.mkdtemp(path.join(here, 'fixtures', 'tmp-core-'))
   copyAta(path.join(dir, 'node_modules', 'ata-validator'))
   core = await featureCoreFor(file('probe.js'))
-  F = await import(pathToFileURL(path.join(dir, 'node_modules', 'ata-validator', 'index.v2.features.mjs')).href)
+  F = await import(pathToFileURL(path.join(dir, 'node_modules', 'ata-validator', 'features', 'index.mjs')).href)
 })
 after(async () => { if (dir) await fsp.rm(dir, { recursive: true, force: true }) })
 
@@ -62,7 +62,15 @@ const rewrite = (src, opts = {}) => {
   const out = compileAway(src, file(), ata, { featureCore: core, coreOut, ir: true, ...opts })
   return { code: out ? out.code : src, out: coreOut }
 }
-const registered = (code) => { const m = /__ataCore\.use\(([^)]*)\)/.exec(code); return m ? m[1].split(',').map((x) => x.trim().split('.').pop()).sort() : [] }
+// The features a rewritten file registers: each imported from its own export.
+const registered = (code) => {
+  const imports = [...code.matchAll(/^import \{ (\w+) as (__ataF\d+) \} from 'ata-validator\/features\/(\w+)';$/gm)]
+  for (const m of imports) assert.equal(m[1], m[3])
+  const m = /__ataCore\.use\(([^)]*)\)/.exec(code)
+  const used = m ? m[1].split(',').map((x) => x.trim()) : []
+  assert.deepEqual(used.sort(), imports.map((x) => x[2]).sort())
+  return imports.map((x) => x[1]).sort()
+}
 
 const SCHEMA = { type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' }, tags: { type: 'array', items: { type: 'string' }, uniqueItems: true }, site: { type: 'string', format: 'uri' } } }
 const KEPT = (schema, opts) => `import { Validator } from 'ata-validator'
@@ -198,7 +206,7 @@ const FULL = () => path.join(dir, 'node_modules', 'ata-validator', 'index.v2.bro
 const fullShim = () => {
   const p = path.join(dir, 'full-entry.mjs')
   const own = ['verbose', 'metaschemas', 'errorMessages', 'coerceTypes', 'removeAdditional']
-  if (!fs.existsSync(p)) fs.writeFileSync(p, `import { Validator } from ${JSON.stringify(FULL())}\nimport { ${own.join(', ')} } from ${JSON.stringify(path.join(dir, 'node_modules', 'ata-validator', 'index.v2.features.mjs'))}\nValidator.use(${own.join(', ')})\nexport { Validator }\n`)
+  if (!fs.existsSync(p)) fs.writeFileSync(p, `import { Validator } from ${JSON.stringify(FULL())}\n${own.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}Validator.use(${own.join(', ')})\nexport { Validator }\n`)
   return p
 }
 const asFull = () => ({ name: 'ata-full', setup(b) { b.onResolve({ filter: /^ata-validator$/ }, () => ({ path: fullShim() })) } })
