@@ -94,6 +94,18 @@ describe('compile-away with build options', { skip }, () => {
     }
   })
 
+  it('formats with validate() read through valid alone: the module without error functions still takes the caller\'s formats', async () => {
+    const code = `import { Validator } from 'ata-validator'\nconst v = new Validator(${WIDGETS}, { formats: ${FORMATS} })\nexport const run = (d) => v.validate(d).valid\n`
+    const { out, kept, original, rewritten } = await load(code)
+    assert.deepEqual(kept, [])
+    assert.ok(out && !out.code.includes('new Validator('), 'the call is replaced')
+    assert.match(out.code, /__ataCompiled0 = \(F\) => \{/, 'a module of the formats object')
+    assert.match(out.code, /validate: \(d\) => \(\{ valid: isValid\(d\) \}\)/, 'validate() answers with the verdict alone')
+    assert.match(out.code, /__ataCompiled0\(\{ color: \(s\) => /, 'the formats literal is handed to the module where it is written')
+    for (const d of ONLY_FORMAT) assert.equal(rewritten.run(structuredClone(d)), false, `rejects ${JSON.stringify(d)}`)
+    for (const d of [...ONLY_FORMAT, ...OTHERS]) assert.equal(rewritten.run(structuredClone(d)), original.run(structuredClone(d)), JSON.stringify(d))
+  })
+
   it('a hole taken out of the module is caught by the same comparison', async () => {
     const code = `import { Validator } from 'ata-validator'\nconst v = new Validator(${WIDGETS}, { formats: ${FORMATS} })\nexport const ok = (d) => v.isValidObject(d)\n`
     const { out, original } = await load(code)
