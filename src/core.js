@@ -364,6 +364,11 @@ async function loadAta() {
     // The Validator options fromCompiled() reproduces, from ata-validator
     // 1.37.0; before it, only calls without options are replaced.
     compiledOptions: canCompileAway && Array.isArray(build.compiledOptions) ? build.compiledOptions : [],
+    // The options a module of ata-validator/ir reproduces at build time
+    // (`formats` as calls to the caller's functions, `schemas`,
+    // `assertFormat`); an ata-validator without the list keeps such calls on
+    // the runtime.
+    compiledBuildOptions: canCompileAway && Array.isArray(build.compiledBuildOptions) ? build.compiledBuildOptions : [],
     compiledVerdict,
     compiledObject,
     compiledPlain,

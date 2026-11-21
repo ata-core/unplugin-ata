@@ -749,11 +749,12 @@ const __ataCompiledResolver = (c, ro = {}) => async (values, _, o) => { if (c.ap
 // The resolver's options as source for ataCompiledResolver's second argument:
 // '' for none, the literal's text for `{ raw: <boolean> }`, NOT_STATIC for
 // anything else, which keeps the call on the runtime.
-function resolverOptionsArg(args, code, ctx) {
+// `schemaOptionsRead`: the second argument is options buildOptionsOf took.
+function resolverOptionsArg(args, code, ctx, schemaOptionsRead = false) {
   if (args.length === 1) return ''
   const isUndefined = (n) => n.type === 'Identifier' && n.name === 'undefined' && !ctx.declared.has('undefined')
   const schemaOptions = args[1]
-  if (!isUndefined(schemaOptions)) {
+  if (!schemaOptionsRead && !isUndefined(schemaOptions)) {
     const v = staticValue(schemaOptions, ctx)
     if (v === NOT_STATIC || v === null || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length !== 0) return NOT_STATIC
   }
@@ -786,10 +787,123 @@ function compiledOptionsArg(node, ctx, supported, plainOk, out) {
   return parts.length ? `{${parts.join(',')}}` : ''
 }
 
+// Options a module of ata-validator/ir reproduces at build time
+// (ata.compiledBuildOptions): `formats`, `schemas` and `assertFormat`.
+//   - `formats` has to be an object literal whose every value is a function
+//     written there (an arrow, a function expression or a method). The module
+//     calls each one where the runtime calls it: the literal stays where it
+//     is written and is handed to the module there, so a function keeps
+//     every name it closes over and the build never reads its body. Anything
+//     else (a name, a spread, a regular expression, a getter) keeps the
+//     runtime.
+//   - `schemas` has to be documents the build reads; they are resolved while
+//     compiling, with the same base-URI rules, and a reference that resolves
+//     to nothing keeps the runtime (strictRefs).
+//   - `assertFormat` has to be true or false as written.
+// null when the options name none of them, { keep } with the reason the call
+// stays on the runtime, or what the IR is given: { optionsArg, ir, formats,
+// holes }.
+const BUILD_KEYS = new Set(['assertFormat', 'formats', 'schemas'])
+function buildOptionsOf(node, ctx, ata, plainOk, out, consumers) {
+  const n = unwrapTS(node)
+  if (!n || n.type !== 'ObjectExpression') return null
+  const named = n.properties.some((p) => (p.type === 'ObjectProperty' || p.type === 'ObjectMethod') && !p.computed && BUILD_KEYS.has(keyName(p.key)))
+  if (!named) return null
+  const keep = (reason) => ({ keep: reason })
+  const can = Array.isArray(ata.compiledBuildOptions) ? ata.compiledBuildOptions : []
+  const rest = {}
+  const ir = {}
+  let formats = null
+  const holes = []
+  for (const p of n.properties) {
+    if (p.type !== 'ObjectProperty' || p.computed) return keep('the options are not a literal the build can read')
+    const k = keyName(p.key)
+    if (k === null || k === '__proto__') return keep('the options are not a literal the build can read')
+    if (!BUILD_KEYS.has(k)) {
+      const v = staticValue(p.value, ctx)
+      if (v === NOT_STATIC) return keep(`the ${k} option is not a value the build can read`)
+      rest[k] = v
+      continue
+    }
+    if (!can.includes(k)) return keep(`the ${k} option is written into a compiled module only by a later ata-validator`)
+    if (k === 'assertFormat') {
+      const v = staticValue(p.value, ctx)
+      if (typeof v !== 'boolean') return keep('assertFormat is not true or false as written')
+      ir.assertFormat = v
+    } else if (k === 'schemas') {
+      const v = staticValue(p.value, ctx)
+      if (v === NOT_STATIC || v === null || typeof v !== 'object') return keep('the schemas option is not a list or a map of documents the build can read')
+      const docs = Array.isArray(v) ? v : Object.values(v)
+      // A list names each document by its own $id, as the runtime registers it.
+      if (Array.isArray(v) && !docs.every((d) => d !== null && typeof d === 'object' && !Array.isArray(d) && typeof d.$id === 'string')) return keep('a document in the schemas list has no $id to be found by')
+      if (!docs.every((d) => typeof d === 'boolean' || (d !== null && typeof d === 'object' && !Array.isArray(d)))) return keep('a document in the schemas option is not a schema')
+      // A meta-schema with $vocabulary turns keywords off, which the 2.0
+      // runtime refuses; the module would not.
+      if (JSON.stringify(v).includes('"$vocabulary"')) return keep('a document in the schemas option declares $vocabulary')
+      ir.schemas = v
+    } else {
+      const f = unwrapTS(p.value)
+      if (f.type !== 'ObjectExpression') {
+        const v = staticValue(p.value, ctx)
+        if (v !== NOT_STATIC && v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) continue
+        return keep('the formats option is not an object literal whose values are functions written in it')
+      }
+      for (const q of f.properties) {
+        const name = (q.type === 'ObjectProperty' || q.type === 'ObjectMethod') && !q.computed ? keyName(q.key) : null
+        if (name === null || name === '__proto__') return keep('the formats option is not an object literal whose values are functions written in it')
+        if (q.type === 'ObjectMethod') { if (q.kind !== 'method') return keep(`format "${name}" is a getter or setter, not a function written in the options`) }
+        else { const v = unwrapTS(q.value); if (v.type !== 'ArrowFunctionExpression' && v.type !== 'FunctionExpression') return keep(`format "${name}" is not a function written in the options`) }
+        if (!holes.includes(name)) holes.push(name)
+      }
+      // The literal stays in the file; code in it that names the validator
+      // or a consumer would be read as part of the replaced call.
+      if (ctx.refs.some((r) => r.node.start >= f.start && r.node.end <= f.end && consumers.has(r.node.name))) return keep('a format function names the validator or the resolver')
+      if (holes.length) formats = p.value
+    }
+  }
+  for (const [key, value] of Object.entries(rest)) {
+    if (key === 'richErrors' && plainOk && value === false) { out.plain = true; continue }
+    if (!ata.compiledOptions.includes(key)) return keep(`the ${key} option has no compiled form`)
+    if (key === 'useDefaults' && typeof value !== 'boolean') return keep('useDefaults is not true or false as written')
+  }
+  const parts = []
+  if (out.plain) parts.push('"richErrors":false')
+  if (rest.useDefaults === false) parts.push('"useDefaults":false')
+  return { optionsArg: parts.length ? `{${parts.join(',')}}` : '', ir, formats, holes }
+}
+
+// What specialize() is given for build options: the names of the formats
+// with a stand-in each (the IR reads only which names are functions; the
+// module calls the caller's own), the documents, assertFormat, and
+// strictRefs, so a reference that resolves to nothing declines.
+const STAND_IN = () => true
+function buildIR(built) {
+  if (!built) return {}
+  const o = { strictRefs: true }
+  if (built.ir.schemas !== undefined) o.schemas = built.ir.schemas
+  if (built.ir.assertFormat !== undefined) o.assertFormat = built.ir.assertFormat
+  if (built.holes.length) { o.formats = Object.fromEntries(built.holes.map((h) => [h, STAND_IN])); o.holes = true }
+  return o
+}
+// The function `verify` gives every format hole, on the module and on the
+// runtime alike: odd-length strings fail, which no built-in check decides.
+const VERIFY_STAND_IN = (v) => typeof v === 'string' && v.length % 2 === 0
+// Why a call with build options stays on the runtime.
+function buildKeepReason(options, ata, virtual, notOnlyCalled = false) {
+  if (!(options && options.ir) || !ata.ir) return 'formats, schemas and assertFormat are written into a module by ata-validator/ir, which this build does not use (the ir option)'
+  if (virtual) return 'formats, schemas and assertFormat are not written into a virtual module (a Bun ahead-of-time build)'
+  if (notOnlyCalled) return 'formats, schemas and assertFormat are written into a module only for a validator called through validate() or isValidObject() and not handed over'
+  return 'ata-validator/ir declines the schema with these options (a reference that resolves to nothing, or a keyword it does not cover)'
+}
+
 // Whether the options literal says `richErrors` itself: then it is the
 // author's choice, not the build's.
 function namesRichErrors(node, ctx) {
   if (!node) return false
+  // An object literal by its keys: options with format functions are not a
+  // value the build reads, but whether they name richErrors is.
+  const lit = unwrapTS(node)
+  if (lit.type === 'ObjectExpression') return lit.properties.some((p) => p.type !== 'ObjectProperty' || p.computed || keyName(p.key) === null || keyName(p.key) === 'richErrors')
   const opts = staticValue(node, ctx)
   return opts === NOT_STATIC || opts === null || typeof opts !== 'object' || Object.prototype.hasOwnProperty.call(opts, 'richErrors')
 }
@@ -1213,15 +1327,21 @@ export function compileAway(code, id, ata, options) {
   // Under the `ir` option: the helpers of ata-validator/kernels the file's IR
   // modules use, imported once under aliases.
   const irKernels = new Set()
-  const placeIR = (index, src, verdictOnly) => {
+  // A module with format holes (ata-validator/ir `holes`) is a function of
+  // the caller's formats object: it binds them with setFormats() and returns
+  // the validator, and the call that replaces `new Validator(...)` hands it
+  // the literal written there.
+  const placeIR = (index, src, verdictOnly, holes = false) => {
     const m = /^import \{([^}]*)\} from "ata-validator\/kernels"\n/.exec(src)
-    const body = pruneModule((m ? src.slice(m[0].length) : src).replace(/^export function /gm, 'function '), verdictOnly ? ['isValid'] : ['validate', 'isValid'])
+    const body = pruneModule((m ? src.slice(m[0].length) : src).replace(/^export (function|const) /gm, '$1 '), (verdictOnly ? ['isValid'] : ['validate', 'isValid']).concat(holes ? ['setFormats'] : []))
     // The helpers the pruned body still names (a verdict module drops the
     // error constructor with the error procedures).
     const names = (m ? m[1].split(',').filter(Boolean) : []).filter((n) => new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(body))
     for (const n of names) irKernels.add(n)
     const alias = names.length ? `const ${names.map((n) => `${n} = __ataK_${n}`).join(', ')};\n` : ''
-    modules.push(`const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'};\n})();\n`)
+    const ret = verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'
+    if (holes) { modules.push(`const __ataCompiled${index} = (F) => {\n${alias}${body}\nsetFormats(F);\nreturn ${ret};\n};\n`); return }
+    modules.push(`const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${ret};\n})();\n`)
   }
   // A table plan: data and the kernels it names, each read as the import the
   // file gets (__ataK_), outside string literals; no aliases to repeat per
@@ -1247,22 +1367,36 @@ export function compileAway(code, id, ata, options) {
   // it reads another way shows in this one. Before this the list was filled
   // on the standalone path only, and a build on the IR, the default from
   // ata-validator 1.63.1, verified nothing.
-  const holdIR = (schema, at) => {
+  // With build options (buildOptionsOf) the module is written with the same
+  // ones, and verify builds the runtime with them too: each format hole is
+  // given one stand-in function on both sides, which answers unlike any
+  // built-in check, so a hole the module skips or binds to a built-in shows.
+  const holdIR = (schema, at, built = null) => {
     if (!(options && options.verifying instanceof Map) || !ata.kernelsUrl) return
     let full = null
-    try { full = ata.ir.specialize(schema, { verdict: true, fillSource: ata.defaultsSource || undefined }) } catch { full = null }
+    try { full = ata.ir.specialize(schema, { verdict: true, fillSource: ata.defaultsSource || undefined, ...buildIR(built) }) } catch { full = null }
     if (!full) return
     // Two validators written on one line keep an entry each.
     const base = `${id}:${at && at.loc ? at.loc.start.line : '?'}`
     let key = base
     for (let n = 2; options.verifying.has(key); n++) key = `${base}#${n}`
-    options.verifying.set(key, { schema, src: full.replace(/(['"])ata-validator\/kernels\1/g, () => JSON.stringify(ata.kernelsUrl)) })
+    const entry = { schema, src: full.replace(/(['"])ata-validator\/kernels\1/g, () => JSON.stringify(ata.kernelsUrl)) }
+    if (built) {
+      const o = {}
+      if (built.ir.schemas !== undefined) o.schemas = built.ir.schemas
+      if (built.ir.assertFormat !== undefined) o.assertFormat = built.ir.assertFormat
+      if (built.holes.length) o.formats = Object.fromEntries(built.holes.map((h) => [h, VERIFY_STAND_IN]))
+      entry.options = o
+    }
+    options.verifying.set(key, entry)
   }
-  const irFor = (schema, opts, verdictOnly, at) => {
+  const irFor = (schema, opts, verdictOnly, at, built = null) => {
     let irSrc = null
-    try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats }) } catch { irSrc = null }
+    try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null }
     if (!irSrc) return null
-    holdIR(schema, at)
+    holdIR(schema, at, built)
+    // A module with holes has setFormats(), and the formats object goes to it.
+    if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v) => placeIR(i, x, v, holes) } }
     if (table && typeof ata.ir.tableModule === 'function') {
       let tab = null
       try { tab = ata.ir.tableModule(schema, opts) } catch { tab = null }
@@ -1270,6 +1404,10 @@ export function compileAway(code, id, ata, options) {
     }
     return { src: irSrc, place: (i, x, v) => placeIR(i, x, v) }
   }
+  // Names a format function written in the options must not use (buildOptionsOf).
+  const buildConsumers = new Set([validatorName, resolverName, defineSchema, schemaOfName].filter(Boolean))
+  // An ataResolver call left as written, with the reason, in the report.
+  const resolverKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `ataResolver: ${reason}` }) }
   const resolverCalls = new Set()
   if (resolverName) {
     for (const r of refs) {
@@ -1277,25 +1415,35 @@ export function compileAway(code, id, ata, options) {
       const call = r.parent
       if (!call || call.type !== 'CallExpression' || r.key !== 'callee' || call.arguments.length < 1 || call.arguments.length > 3) continue
       if (call.arguments.some((a) => a.type === 'SpreadElement')) continue
-      const extra = resolverOptionsArg(call.arguments, code, ctx)
-      if (extra === NOT_STATIC) continue
+      // The Validator's options with `formats`, `schemas` or `assertFormat`:
+      // only those, and only into a module of ata-validator/ir.
+      const built = call.arguments.length >= 2 ? buildOptionsOf(call.arguments[1], ctx, ata, false, { plain: false }, buildConsumers) : null
+      if (built && built.keep) { resolverKeep(call, built.keep); continue }
+      if (built && built.optionsArg !== '') { resolverKeep(call, 'ataResolver options beside formats, schemas and assertFormat have no compiled form'); continue }
+      const extra = resolverOptionsArg(call.arguments, code, ctx, built !== null)
+      if (extra === NOT_STATIC) { resolverKeep(call, 'the options are not a literal the build can read, or name an option a compiled module cannot reproduce'); continue }
       const schema = staticValue(call.arguments[0], ctx)
-      if (schema === NOT_STATIC || schema === null || typeof schema !== 'object' || Array.isArray(schema)) continue
+      if (schema === NOT_STATIC || schema === null || typeof schema !== 'object' || Array.isArray(schema)) { resolverKeep(call, 'the schema is not a value the build can read'); continue }
       // With ata-validator/ir (the `ir` option): a module with plain errors. A
       // resolver reads keyword, instancePath, params and message of each
       // error, in order, and those are the same in the plain shape, which
       // leaves the error enrichment out of the bundle.
       if (options && options.ir && ata.ir && !virtual) {
-        const ir = irFor(schema, { richErrors: false }, false, call)
+        const ir = irFor(schema, { richErrors: false }, false, call, built)
         if (ir) {
           const index = modules.length
           ir.place(index, ir.src, false)
-          s.overwrite(call.start, call.end, `__ataCompiledResolver(__ataCompiled${index}${extra})`)
+          if (ir.holes) {
+            s.overwrite(call.start, built.formats.start, `__ataCompiledResolver(__ataCompiled${index}(`)
+            s.overwrite(built.formats.end, call.end, `)${extra})`)
+          } else s.overwrite(call.start, call.end, `__ataCompiledResolver(__ataCompiled${index}${extra})`)
           resolverCalls.add(call)
           done.add(call)
           continue
         }
       }
+      // Never the standalone module below: it is written without them.
+      if (built) { resolverKeep(call, buildKeepReason(options, ata, virtual)); continue }
       let src = null
       try { src = compiledModuleFor(schema, { format: 'esm', order: true }) } catch { src = null }
       if (!src || !src.includes('function _ataOrder(')) continue
@@ -1468,9 +1616,15 @@ export function compileAway(code, id, ata, options) {
     if (expr.arguments.length !== 1 && expr.arguments.length !== 2) { keep(expr, `the call has ${expr.arguments.length} arguments; one schema and at most one options object are replaced`); continue }
     let optionsArg = ''
     const shape = { plain: false }
+    let built = null
     if (expr.arguments.length === 2) {
-      optionsArg = compiledOptionsArg(expr.arguments[1], ctx, supportedOptions, ata.compiledPlain === true, shape)
-      if (optionsArg === NOT_STATIC) { keep(expr, 'the options are not a literal the build can read, or name an option a compiled module cannot reproduce'); continue }
+      built = buildOptionsOf(expr.arguments[1], ctx, ata, ata.compiledPlain === true, shape, buildConsumers)
+      if (built && built.keep) { keep(expr, built.keep); continue }
+      if (built) optionsArg = built.optionsArg
+      else {
+        optionsArg = compiledOptionsArg(expr.arguments[1], ctx, supportedOptions, ata.compiledPlain === true, shape)
+        if (optionsArg === NOT_STATIC) { keep(expr, 'the options are not a literal the build can read, or name an option a compiled module cannot reproduce'); continue }
+      }
     }
     const binding = replaceableBinding(expr, ctx)
     if (!binding) { keep(expr, 'the validator is not a const used only through validate(), isValidObject(), validateJSON(), isValidJSON() or handed over as a value; a property read, an export, a return or a reassignment keeps the runtime'); continue }
@@ -1515,17 +1669,24 @@ export function compileAway(code, id, ata, options) {
         // fillSource: the runtime's generated defaults pass, written in where
         // the IR's own fill declines (on SchemaStore 0.56 of the time on the
         // 22 schemas it changes, slower on none).
-        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: opts.useDefaults !== false, assertFormat: opts.assertFormat !== false }, verdictOnly, expr)
+        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: opts.useDefaults !== false, assertFormat: opts.assertFormat !== false }, verdictOnly, expr, built)
         if (ir) {
           const index = modules.length
           ir.place(index, ir.src, verdictOnly)
           if (verdictOnly) kinds.verdict++; else if (opts.richErrors === false) kinds.plain++; else kinds.errors++
-          s.overwrite(expr.start, expr.end, `__ataCompiled${index}`)
+          if (ir.holes) {
+            s.overwrite(expr.start, built.formats.start, `__ataCompiled${index}(`)
+            s.overwrite(built.formats.end, expr.end, ')')
+          } else s.overwrite(expr.start, expr.end, `__ataCompiled${index}`)
           done.add(expr)
           continue
         }
       }
     }
+    // formats, schemas and assertFormat are written into a module of
+    // ata-validator/ir only: the standalone module below is written without
+    // them, so a call that did not take the path above keeps the runtime.
+    if (built) { keep(expr, buildKeepReason(options, ata, virtual, standardOnly || binding.handed || ![...binding.methods].every((m) => m === 'validate' || m === 'isValidObject'))); continue }
     let src = null
     // A verdict wrapper only ever calls isValid: the module is written without
     // its error collector (`verdictOnly`, 1.61.1 on; older versions ignore it).
