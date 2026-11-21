@@ -63,9 +63,10 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
-import { readsOnlyPlainFields } from './error-use.js'
+import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid } from './error-use.js'
 import { featureImport } from './feature-core.js'
-import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, selfCheck, zodFor, readZodFile, readZodModule, schemaSource, usesOf } from './zod-resolver.js'
+import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
+import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1164,7 +1165,8 @@ export function compileAway(code, id, ata, options) {
   }
   const { compiledModuleFor, compiledSchemaFor } = ata
   const supportedOptions = Array.isArray(ata.compiledOptions) ? ata.compiledOptions : []
-  if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes(ZOD_RESOLVERS)) return null
+  const mayParse = !!(options && options.zodSafeParse === true) && code.includes('.safeParse(')
+  if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes(ZOD_RESOLVERS) && !mayParse) return null
   // The scan keeps the tree it parsed for the transform, which takes it and
   // lets it go, so a long dev session holds no old versions of a file.
   let ast = asts.get(code)
@@ -1237,7 +1239,13 @@ export function compileAway(code, id, ata, options) {
   }
   // zodResolver(schema) with zod under one name: read where the IR writes the
   // check and the file resolves what the written resolver imports.
-  const zodFile = options && options.zodResolver !== false && options.ir && ata.ir && ata.Validator && ata.zodResolverReady && ata.zodResolverReady(id) ? readZodFile(ast) : null
+  const zodOn = !!(options && options.ir && ata.ir && ata.Validator)
+  const wantResolver = zodOn && options.zodResolver !== false && !!ata.zodResolverReady && ata.zodResolverReady(id)
+  // schema.safeParse(value) on a zod schema the file can read: no resolver
+  // and nothing of react-hook-form is needed for it.
+  const wantParse = zodOn && mayParse
+  let zodFile = wantResolver || wantParse ? readZodFile(ast, false) : null
+  if (zodFile && !(wantResolver && zodFile.resolver) && !wantParse) zodFile = null
   if (!validatorName && !resolverName && !rjsfName && !schemaOfName && !zodFile) return null
   let tName = null
   for (const stmt of ast.program.body) {
@@ -1331,7 +1339,12 @@ export function compileAway(code, id, ata, options) {
   // the caller's formats object: it binds them with setFormats() and returns
   // the validator, and the call that replaces `new Validator(...)` hands it
   // the literal written there.
-  const placeIR = (index, src, verdictOnly, holes = false) => {
+  // `validOnly`: validate() is called, and every result is read through
+  // `valid` alone. The module is written without its error functions, as for
+  // isValidObject, and validate() answers with the verdict in an object.
+  // Both run the defaults pass and the same verdict function, so the answer
+  // and what is written onto the document are what validate() gave.
+  const placeIR = (index, src, verdictOnly, validOnly, holes = false) => {
     const m = /^import \{([^}]*)\} from "ata-validator\/kernels"\n/.exec(src)
     const body = pruneModule((m ? src.slice(m[0].length) : src).replace(/^export (function|const) /gm, '$1 '), (verdictOnly ? ['isValid'] : ['validate', 'isValid']).concat(holes ? ['setFormats'] : []))
     // The helpers the pruned body still names (a verdict module drops the
@@ -1339,7 +1352,7 @@ export function compileAway(code, id, ata, options) {
     const names = (m ? m[1].split(',').filter(Boolean) : []).filter((n) => new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(body))
     for (const n of names) irKernels.add(n)
     const alias = names.length ? `const ${names.map((n) => `${n} = __ataK_${n}`).join(', ')};\n` : ''
-    const ret = verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'
+    const ret = validOnly ? '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }' : verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'
     if (holes) { modules.push(`const __ataCompiled${index} = (F) => {\n${alias}${body}\nsetFormats(F);\nreturn ${ret};\n};\n`); return }
     modules.push(`const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${ret};\n})();\n`)
   }
@@ -1396,13 +1409,13 @@ export function compileAway(code, id, ata, options) {
     if (!irSrc) return null
     holdIR(schema, at, built)
     // A module with holes has setFormats(), and the formats object goes to it.
-    if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v) => placeIR(i, x, v, holes) } }
+    if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v, only) => placeIR(i, x, v, only, holes) } }
     if (table && typeof ata.ir.tableModule === 'function') {
       let tab = null
       try { tab = ata.ir.tableModule(schema, opts) } catch { tab = null }
       if (tab) return { src: tab, place: placeTable }
     }
-    return { src: irSrc, place: (i, x, v) => placeIR(i, x, v) }
+    return { src: irSrc, place: (i, x, v, only) => placeIR(i, x, v, only) }
   }
   // Names a format function written in the options must not use (buildOptionsOf).
   const buildConsumers = new Set([validatorName, resolverName, defineSchema, schemaOfName].filter(Boolean))
@@ -1467,6 +1480,13 @@ export function compileAway(code, id, ata, options) {
   const zodKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `zodResolver(${call.arguments[0] && call.arguments[0].type === 'Identifier' ? call.arguments[0].name : '...'}): ${reason}`, zod: true }) }
   let zodRewrites = false
   let zodRefines = false
+  let zodStrict = false
+  // Schemas whose safeParse the build answers, and the constants that stand
+  // for them in the file, written after the compiled modules.
+  let parseDone = 0
+  let zodFlat = false
+  const zodSchemas = []
+  const parseKeep = (call, name, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `${name}.safeParse(): ${reason}`, zod: true, parse: true }) }
   if (zodFile && !virtual) {
     const zHere = zodFile.zod ? zodFor(id, zodFile.zod.source, zodFile.zod.kind) : null
     // A schema the file imports by name is read from the module it comes
@@ -1477,7 +1497,46 @@ export function compileAway(code, id, ata, options) {
     const named = new Map()
     for (const stmt of ast.program.body) if (stmt.type === 'ImportDeclaration' && stmt.importKind !== 'type') for (const sp of stmt.specifiers) if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type') named.set(sp.local.name, { stmt, sp, imported: sp.imported.name || sp.imported.value })
     const found = []
-    for (const r of refs) {
+    // Where a schema's source comes from: the call itself, a constant of
+    // the file, or a module the file imports it from by name; and the parts
+    // any of those takes from other modules of the project, by name, read as
+    // text through the build's resolver (src/zod-resolver.js schemaSource).
+    // Every module on the way has to build with the same copy of zod.
+    const sourceOf = (name, arg) => {
+      const why = {}
+      const ctx = options.resolveImport ? { resolve: (spec, from) => options.resolveImport(spec, from) || relativeResolve(spec, from) || workspaceResolve(spec, from), read: (file) => { if (typeof options.watch === 'function') options.watch(file); return readModule(file, parse) }, file: id, depth: 0, stack: new Set(), zods: [] } : null
+      const known = name === null || zodFile.consts.has(name) || (ctx !== null && zodFile.imports.has(name))
+      const src = known ? schemaSource(name === null ? arg : name, zodFile, code, false, why, ctx) : null
+      // Whether zod had a part in what was read: a name that comes from a
+      // module with no zod in it is not a schema to report on.
+      const zodModule = !!ctx && ctx.zods.length > 0
+      let from = null
+      if (src) {
+        let z = zHere
+        let same = !zodFile.zod || zHere !== null
+        for (const m of ctx ? ctx.zods : []) {
+          const zm = zodFor(m.file, m.source, m.kind)
+          if (!zm || (z && zm.object !== z.object)) { same = false; break }
+          z = z || zm
+        }
+        if (!same) why.why = zodFile.zod && zHere === null ? 'zod was not found from this file' : 'the schema is put together from modules that do not share one copy of zod'
+        else if (!z) why.why = 'zod was not found from this file'
+        else {
+          const imp = name !== null && !zodFile.consts.has(name) ? src.imports.find((x) => x.name === name) : null
+          from = { z, local: zodFile.zod ? zodFile.zod.local : null, text: src.text, names: src.names, imp: imp || null, parts: src.imports.filter((x) => x !== imp) }
+        }
+      }
+      return from ? { from } : {
+        zodModule,
+        why: why.why !== undefined ? why.why
+          : name === null || zodFile.consts.has(name) ? (zodFile.zod ? 'zod was not found from this file' : 'zod is not imported under one name (`import { z } from \'zod\'`)')
+            : named.has(name) ? 'the schema is imported and the build has no resolver for it here'
+              : `\`${name}\` is not a constant the build can read (a \`const\` of one name, at the top of the file or in a function)`,
+      }
+    }
+    // The schema, built here from its source with the application's zod.
+    const build = (from) => new Function('__ataZ', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z)
+    for (const r of zodFile.resolver && wantResolver ? refs : []) {
       if (r.node.name !== zodFile.resolver.local || declared.get(zodFile.resolver.local) !== 1) continue
       const call = r.parent
       if (!call || call.type !== 'CallExpression' || r.key !== 'callee' || call.arguments.length < 1 || call.arguments[0].type === 'SpreadElement') continue
@@ -1485,39 +1544,11 @@ export function compileAway(code, id, ata, options) {
       const arg = call.arguments[0]
       const name = arg.type === 'Identifier' ? arg.name : null
       if (name !== null && declared.get(name) !== 1) { zodKeep(call, `\`${name}\` is declared more than once`); continue }
-      let from = null
-      const why = {}
-      if (name === null) {
-        // The schema written in the call: zodResolver(z.object({ ... })).
-        const src = zHere ? schemaSource(arg, zodFile, code, false, why) : null
-        if (src) from = { z: zHere, local: zodFile.zod.local, text: src.text, names: src.names, imp: null }
-      } else if (zodFile.consts.has(name)) {
-        const src = zHere ? schemaSource(name, zodFile, code, false, why) : null
-        if (src) from = { z: zHere, local: zodFile.zod.local, text: src.text, names: src.names, imp: null }
-      } else if (named.has(name) && options.resolveImport) {
-        const imp = named.get(name)
-        let file = null
-        try { file = options.resolveImport(imp.stmt.source.value, id) } catch { file = null }
-        const mod = file ? readZodModule(file, parse) : null
-        if (!file) why.why = `its module \`${imp.stmt.source.value}\` was not found among the project's files`
-        else if (!mod) why.why = `its module \`${imp.stmt.source.value}\` does not import zod under one name`
-        else if (!mod.exports.has(imp.imported)) why.why = `\`${imp.imported}\` is not a constant \`${imp.stmt.source.value}\` exports`
-        if (mod && mod.exports.has(imp.imported)) {
-          const src = schemaSource(mod.exports.get(imp.imported), mod, mod.code, true, why)
-          const zm = src ? zodFor(file, mod.zod.source, mod.zod.kind) : null
-          if (zm) from = { z: zm, local: mod.zod.local, text: src.text, names: [], imp: { stmt: imp.stmt, sp: imp.sp, name } }
-        }
-      }
-      if (!from) {
-        zodKeep(call, why.why !== undefined ? why.why
-          : name === null || zodFile.consts.has(name) ? (zodFile.zod ? 'zod was not found from this file' : 'zod is not imported under one name (`import { z } from \'zod\'`)')
-            : named.has(name) ? 'the schema is imported and the build has no resolver for it here'
-              : `\`${name}\` is not a constant the build can read (a \`const\` of one name, at the top of the file or in a function)`)
-        continue
-      }
+      const { from, why } = sourceOf(name, arg)
+      if (!from) { zodKeep(call, why); continue }
       let plan = null; let ir = null
       try {
-        const schema = new Function(from.local, from.text)(from.z)
+        const schema = build(from)
         if (!schema || !schema._zod) { zodKeep(call, 'the schema is not a zod 4 schema'); continue }
         plan = planZod(schema)
         const check = new ata.Validator(plan.json, { richErrors: false })
@@ -1526,7 +1557,52 @@ export function compileAway(code, id, ata, options) {
         ir = irFor(plan.json, { richErrors: false }, false)
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
-      found.push({ call, names: from.names, imp: from.imp, plan, ir })
+      found.push({ call, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
+    }
+    // name.safeParse(value): every use of the schema in the file has to be
+    // such a call, and what each returns has to be read only through the
+    // fields the page can give (src/error-use.js). The plan is then held to
+    // zod's own safeParse, paths as zod writes them.
+    if (wantParse) {
+      const byName = new Map()
+      for (const r of refs) {
+        const m = r.parent
+        if (!m || m.type !== 'MemberExpression' || r.key !== 'object' || m.computed || m.property.name !== 'safeParse') continue
+        const call = m.__parent
+        if (!call || call.type !== 'CallExpression' || call.callee !== m) continue
+        const name = r.node.name
+        if (!zodFile.consts.has(name) && !named.has(name)) continue
+        if (!byName.has(name)) byName.set(name, [])
+        byName.get(name).push({ ref: r.node, member: m, call })
+      }
+      for (const [name, uses] of byName) {
+        const first = uses[0].call
+        if (declared.get(name) !== 1) { parseKeep(first, name, `\`${name}\` is declared more than once`); continue }
+        if (uses.some((u) => u.call.arguments.length !== 1 || u.call.arguments[0].type === 'SpreadElement')) { parseKeep(first, name, 'safeParse is called with other than one argument'); continue }
+        const { from, why, zodModule } = sourceOf(name, null)
+        // A name that is not a schema the build reads (an import from a
+        // package, a value made at run time) is not zod's to report on.
+        if (!from) { if (zodFile.consts.has(name) ? (!!zodFile.zod || zodModule) && !/^(?:Object|Array|(?:Arrow)?Function|Class|New)Expression$|Literal$/.test(zodFile.consts.get(name).init.type) : zodModule) parseKeep(first, name, why); continue }
+        const flat = readsOnlyIssueFields(uses.map((u) => u.call), scan, zodFile.zod && declared.get(zodFile.zod.local) === 1 ? zodFile.zod.local : null)
+        if (flat === null) { parseKeep(first, name, 'what it returns is used in a way the build does not follow: read through more than `success`, `data`, the `code`, `path` and `message` of each of `error.issues` and `error.flatten()`, or returned, stored or handed to a call'); continue }
+        let plan = null; let ir = null
+        try {
+          const schema = build(from)
+          if (!schema || !schema._zod) { parseKeep(first, name, 'the schema is not a zod 4 schema'); continue }
+          plan = planZod(schema)
+          const refused = parseRefusal(plan)
+          if (refused) { parseKeep(first, name, refused); continue }
+          const check = new ata.Validator(plan.json, { richErrors: false })
+          // The safeParse mode alone: it makes the documents the resolver mode
+          // makes and more, and compares each issue with its path, which holds
+          // everything the other comparison does.
+          const differs = selfCheck(schema, plan, (d) => check.validate(d), true)
+          if (differs !== null) { parseKeep(first, name, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
+          ir = irFor(plan.json, { richErrors: false }, false)
+        } catch (e) { parseKeep(first, name, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
+        if (!ir) { parseKeep(first, name, 'ata-validator wrote no module for the schema'); continue }
+        found.push({ parse: true, name, uses, flat, call: first, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
+      }
     }
     // A constant or an import something else in the file uses as a value
     // cannot go, and neither can a call whose schema it is.
@@ -1534,14 +1610,15 @@ export function compileAway(code, id, ata, options) {
     const state = () => {
       const names = new Set(take.flatMap((f) => f.names))
       const removed = new Set([...names].map((n) => zodFile.consts.get(n).stmt))
-      const calls = new Set(take.map((f) => f.call))
-      return { names, removed, calls, uses: usesOf(ast, new Set([...names, ...take.filter((f) => f.imp).map((f) => f.imp.name)]), removed, calls) }
+      // A z.flattenError(...) the build rewrites no longer names zod.
+      const calls = new Set(take.flatMap((f) => f.parse ? [...f.uses.map((u) => u.member), ...f.flat.filter((x) => x.call.arguments.length === 1).map((x) => x.call.callee)] : [f.call]))
+      return { names, removed, calls, uses: usesOf(ast, new Set([...names, ...take.filter((f) => f.imp).map((f) => f.imp.name), ...take.flatMap((f) => f.parts.map((x) => x.name))]), removed, calls) }
     }
     for (;;) {
       const { uses } = state()
       const kept = take.filter((f) => f.names.every((n) => uses.get(n).values === 0 && declared.get(n) === 1) && (!f.imp || uses.get(f.imp.name).values === 0))
       if (kept.length === take.length) break
-      for (const f of take) if (!kept.includes(f)) zodKeep(f.call, 'the schema is also used as a value elsewhere in this file, so it cannot leave it')
+      for (const f of take) if (!kept.includes(f)) { if (f.parse) parseKeep(f.call, f.name, 'the schema is also used elsewhere in this file as a value (handed to a call, exported, or read through another method), so zod stays'); else zodKeep(f.call, 'the schema is also used as a value elsewhere in this file, so it cannot leave it') }
       take = kept
     }
     if (take.length) {
@@ -1550,12 +1627,28 @@ export function compileAway(code, id, ata, options) {
       for (const f of take) {
         const index = modules.length
         f.ir.place(index, f.ir.src, false)
+        if (f.plan.rewrites) zodRewrites = true
+        if (f.plan.refines) zodRefines = true
+        if (f.plan.strict) zodStrict = true
+        if (f.parse) {
+          // The schema becomes a constant that answers safeParse, and each
+          // use names it; a schema nothing calls any more leaves the bundle.
+          const local = `__ataZS${index}`
+          zodSchemas.push(`const ${local} = /*#__PURE__*/ __ataZSchema(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, ${lit(f.plan.refines)}, [${f.plan.fns.map((fn) => `(${String(fn)})`).join(', ')}]` : ''});\n`)
+          for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
+          // error.flatten() and z.flattenError(error) become one call on the error.
+          for (const x of f.flat) {
+            if (x.call.arguments.length === 1) s.overwrite(x.call.callee.start, x.call.callee.end, '__ataZFlat')
+            else { s.appendLeft(x.error.start, '__ataZFlat('); s.overwrite(x.error.end, x.call.end, ')') }
+            zodFlat = true
+          }
+          parseDone++
+          continue
+        }
         // A refine's function goes into the file as it is written.
         s.overwrite(f.call.start, f.call.end, `__ataZodResolver(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, undefined, ${lit(f.plan.refines)}, [${f.plan.fns.map((fn) => `(${String(fn)})`).join(', ')}]` : ''})`)
         done.add(f.call)
         zodDone++
-        if (f.plan.rewrites) zodRewrites = true
-        if (f.plan.refines) zodRefines = true
       }
       for (const stmt of removed) s.remove(stmt.start, stmt.end)
       // An imported schema: its name leaves the import, or stays as a type
@@ -1563,6 +1656,11 @@ export function compileAway(code, id, ata, options) {
       // types becomes a type import, so the module is not loaded for them.
       const byStmt = new Map()
       for (const f of take) if (f.imp) { if (!byStmt.has(f.imp.stmt)) byStmt.set(f.imp.stmt, new Map()); byStmt.get(f.imp.stmt).set(f.imp.sp, uses.get(f.imp.name).types > 0) }
+      // A part a schema took from another module: its name leaves the import
+      // too where nothing else in the file uses it as a value, or the module
+      // it comes from, and zod with it, would stay on the page for a name
+      // nothing reads.
+      for (const f of take) for (const x of f.parts) if (uses.get(x.name).values === 0 && declared.get(x.name) === 1) { if (!byStmt.has(x.stmt)) byStmt.set(x.stmt, new Map()); byStmt.get(x.stmt).set(x.sp, uses.get(x.name).types > 0) }
       for (const [stmt, taken] of byStmt) {
         if (!stmt.specifiers.every((sp) => sp.type === 'ImportSpecifier')) continue
         const kept = stmt.specifiers.filter((sp) => !taken.has(sp) || taken.get(sp)).map((sp) => { const imported = sp.imported.name || JSON.stringify(sp.imported.value); return { type: taken.has(sp) || sp.importKind === 'type', text: imported === sp.local.name ? imported : `${imported} as ${sp.local.name}` } })
@@ -1572,7 +1670,7 @@ export function compileAway(code, id, ata, options) {
       }
       // zod's import: gone where the file no longer names it, a type import
       // where only types do.
-      const left = usesOf(ast, new Set([zodFile.resolver.local, ...(zodFile.zod ? [zodFile.zod.local] : [])]), removed, calls)
+      const left = usesOf(ast, new Set([...(zodFile.resolver ? [zodFile.resolver.local] : []), ...(zodFile.zod ? [zodFile.zod.local] : [])]), removed, calls)
       if (zodFile.zod) {
         const zu = left.get(zodFile.zod.local)
         if (zu.values === 0 && declared.get(zodFile.zod.local) === 1) {
@@ -1580,7 +1678,7 @@ export function compileAway(code, id, ata, options) {
           else s.overwrite(zodFile.zod.stmt.start, zodFile.zod.stmt.start + 6, 'import type')
         }
       }
-      const ru = left.get(zodFile.resolver.local)
+      const ru = zodFile.resolver ? left.get(zodFile.resolver.local) : { values: 1, types: 0 }
       if (ru.values === 0 && ru.types === 0 && zodFile.resolver.stmt.specifiers.length === 1) s.remove(zodFile.resolver.stmt.start, zodFile.resolver.stmt.end)
     }
   }
@@ -1659,7 +1757,8 @@ export function compileAway(code, id, ata, options) {
       let opts = null
       try { opts = optionsArg ? JSON.parse(optionsArg) : {} } catch { opts = null }
       if (opts && Object.keys(opts).every((k) => (k === 'richErrors' || k === 'useDefaults' || k === 'assertFormat') && typeof opts[k] === 'boolean')) {
-        const verdictOnly = [...binding.methods].every((m) => m === 'isValidObject')
+        const callsOnly = [...binding.methods].every((m) => m === 'isValidObject')
+        const validOnly = !callsOnly && errorFields !== 'all' && binding.validateCalls.length > 0 && readsOnlyValid(binding.validateCalls, scan)
         // Verdict functions always: validate() answers a valid document with
         // them before it gathers any error, and without them that answer
         // runs the error-gathering functions with no list. On SchemaStore's
@@ -1669,10 +1768,12 @@ export function compileAway(code, id, ata, options) {
         // fillSource: the runtime's generated defaults pass, written in where
         // the IR's own fill declines (on SchemaStore 0.56 of the time on the
         // 22 schemas it changes, slower on none).
-        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: opts.useDefaults !== false, assertFormat: opts.assertFormat !== false }, verdictOnly, expr, built)
+        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: opts.useDefaults !== false, assertFormat: opts.assertFormat !== false }, callsOnly, expr, built)
         if (ir) {
           const index = modules.length
-          ir.place(index, ir.src, verdictOnly)
+          // A table plan runs on one interpreter that has its errors anyway.
+          const verdictOnly = callsOnly || (validOnly && ir.place !== placeTable)
+          ir.place(index, ir.src, verdictOnly, validOnly && !callsOnly)
           if (verdictOnly) kinds.verdict++; else if (opts.richErrors === false) kinds.plain++; else kinds.errors++
           if (ir.holes) {
             s.overwrite(expr.start, built.formats.start, `__ataCompiled${index}(`)
@@ -1774,7 +1875,7 @@ export function compileAway(code, id, ata, options) {
     if (options.coreOut && typeof options.coreOut === 'object') { if (plan.skip) options.coreOut.skip = plan.skip; else options.coreOut.names = plan.names }
     if (plan.skip) plan = null
   }
-  if (done.size === 0 && !plan) return null
+  if (done.size === 0 && parseDone === 0 && !plan) return null
   // ataResolver(schema, options, resolverOptions) becomes the resolver around
   // a core Validator built from the same arguments, as ataResolver builds it.
   const coreDone = new Set()
@@ -1837,7 +1938,7 @@ export function compileAway(code, id, ata, options) {
   // bundle.
   for (const call of ctx.tCalls) s.appendLeft(call.start, '/*#__PURE__*/ ')
   if (resolverCalls.size) addImport(resolverKind === 'own' ? OWN_RESOLVER : `import { ataCompiledResolver as __ataCompiledResolver } from '${RESOLVERS}';\n`)
-  if (zodDone) addImport(ZOD_RUNTIME_IMPORTS + zodRuntimeFor(zodRewrites, zodRefines))
+  if (zodDone || parseDone) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseDone > 0, zodFlat))
   if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from 'ata-validator/compiled-verdict';\n`)
   if (wrappers.full) addImport(`import { fromCompiled as __ataFromCompiled } from 'ata-validator/compiled';\n`)
   if (wrappers.object) addImport(`import { fromCompiledObject as __ataFromCompiledObject } from 'ata-validator/compiled-object';\n`)
@@ -1861,6 +1962,6 @@ export function compileAway(code, id, ata, options) {
     if (feats.length) lines.push(`__ataCore.use(${feats.map((f, i) => `__ataF${i}`).join(', ')});`)
     if (lines.length) addImport(lines.join('\n') + '\n')
   }
-  s.appendLeft(lastImportEnd, '\n' + modules.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, core: plan ? plan.names : null }
+  s.appendLeft(lastImportEnd, '\n' + modules.join('') + zodSchemas.join(''))
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, core: plan ? plan.names : null }
 }

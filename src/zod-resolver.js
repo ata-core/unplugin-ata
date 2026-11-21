@@ -20,9 +20,9 @@
 // toLowerCase and toUpperCase before the checks or after them), numbers (int, min, max, gt, lt,
 // positive and the like), booleans, enums, literals, optional fields and
 // nested objects, arrays of these, and refine where its function reads only
-// its argument. Refused: unions, nullable, url, a refine that reads more, transform,
-// default, coerce, a rewrite between two checks, strict and passthrough
-// objects, zod 3.
+// its argument, and strict objects. Refused: unions, nullable, a refine that
+// reads more, transform, default, coerce on anything but a number, a rewrite
+// between two checks, loose and catchall objects, zod 3.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { closesOver } from './zod.js'
@@ -34,17 +34,17 @@ export const ZOD_RUNTIME = bare(RT_TEXT)
 // Without the part that rewrites strings, for a file none of whose forms has
 // a trim or a case rewrite: the rest only reaches it through a plan that
 // says so (plan.rewrites).
-const without = (text, part) => text.replace(new RegExp(`//<${part}>\\n[\\s\\S]*?//</${part}>\\n`), '')
+const without = (text, part) => text.replace(new RegExp(`//<${part}>\\n[\\s\\S]*?//</${part}>\\n`, 'g'), '')
 // The run-time text for a file: the part that rewrites strings and the part
 // that runs refine functions only where a plan of the file needs them. The
 // rest reaches them only through a plan that says so.
-export const zodRuntimeFor = (rewrites, refines) => bare(without(without(RT_TEXT, rewrites ? '-' : 'rewrites'), refines ? '-' : 'refines'))
-export const ZOD_RUNTIME_PLAIN = zodRuntimeFor(false, false)
+export const zodRuntimeFor = (rewrites, refines, strict, resolver = true, parse = false, flat = false) => bare([['rewrites', rewrites], ['refines', refines], ['strict', strict], ['resolver', resolver], ['parse', parse], ['flat', flat]].reduce((text, [part, kept]) => kept ? text : without(text, part), RT_TEXT))
+export const ZOD_RUNTIME_PLAIN = zodRuntimeFor(false, false, false)
 export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validateFieldsNatively as __ataZNative } from '@hookform/resolvers';\nimport { appendErrors as __ataZAppend } from 'react-hook-form';\n"
 // The same text as functions of this process: selfCheck uses the issue list
 // and the returned data, and a test builds the whole resolver from it with
 // the real toNestErrors, validateFieldsNatively and appendErrors.
-export const zodRuntime = (nest, native, append) => new Function('__ataZNest', '__ataZNative', '__ataZAppend', ZOD_RUNTIME + '\nreturn { run: __ataZRun, resolver: __ataZodResolver }')(nest, native, append)
+export const zodRuntime = (nest, native, append) => new Function('__ataZNest', '__ataZNative', '__ataZAppend', ZOD_RUNTIME + '\nreturn { run: __ataZRun, resolver: __ataZodResolver, schema: __ataZSchema, flat: __ataZFlat }')(nest, native, append)
 const RT = zodRuntime(null, null, null)
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER
@@ -80,6 +80,9 @@ export function planZod (schema) {
   // refine(): [pattern, rank, function, message, path, stops], in the order
   // zod runs them (a node's children before the node), and the functions.
   const refines = []; const fns = []
+  // A refine whose path names an index: a resolver joins a path into one
+  // name, where 0 and '0' are the same; an issue's path keeps them apart.
+  let indexed = false
   // url(): zod trims the value and asks the platform's URL parser, the
   // parser the page will ask too; it is run on the page as a refine is, and
   // the value it hands back is the trimmed one.
@@ -106,6 +109,7 @@ export function planZod (schema) {
       message = said[0]
     }
     if (!Array.isArray(d.path || []) || (d.path || []).some((x) => typeof x !== 'string' && typeof x !== 'number')) no('a refine with a path that is not names and indexes is not carried')
+    if ((d.path || []).some((x) => typeof x === 'number')) indexed = true
     refines.push([ip, rank, fns.push(d.fn) - 1, message, (d.path || []).map((x) => '/' + esc(String(x))).join(''), d.abort ? 1 : 0])
   }
   // A refusal names the field it is about, as the form names it.
@@ -185,22 +189,28 @@ export function planZod (schema) {
       })
     } else if (def.type === 'number') {
       const fmt = checks.filter((c) => c._zod.def.check === 'number_format')
-      if (fmt.length > 1 || (fmt.length === 1 && fmt[0]._zod.def.format !== 'safeint')) no('a number format other than int')
-      out.type = fmt.length ? 'integer' : 'number'
+      // z.int(): the format is the schema itself and is checked before its
+      // checks, as z.email() is.
+      const head = def.check === 'number_format'
+      if (fmt.length + (head ? 1 : 0) > 1 || (fmt.length === 1 && fmt[0]._zod.def.format !== 'safeint') || (head && def.format !== 'safeint')) no('a number format other than int')
+      out.type = fmt.length || head ? 'integer' : 'number'
       // z.coerce.number(): zod takes Number(value) first, of whatever came,
       // so the only wrong type left is NaN. The same is done to a copy of the
       // document before the check.
       if (def.coerce) { here.w = [3]; paths[''].p = 1; rewrites = true }
       const t = { t: typeEntry(node, 'number', def.coerce ? ['a', {}, 'x y'] : [null, 'a', true, {}]) }
-      if (fmt.length) t.i = [checks.indexOf(fmt[0]), ...one(node, 0.5, (i) => i.code === 'invalid_type' && i.expected === 'int', 'int')]
+      if (fmt.length || head) t.i = [head ? -0.5 : checks.indexOf(fmt[0]), ...one(node, 0.5, (i) => i.code === 'invalid_type' && i.expected === 'int', 'int')]
       table[`${sp}/type`] = t
+      const safe = (rank) => {
+        put('maximum', MAX_SAFE, [rank, ...one(node, 2 ** 60, (i) => i.code === 'too_big' && i.maximum === MAX_SAFE, 'int upper')])
+        put('minimum', -MAX_SAFE, [rank, ...one(node, -(2 ** 60), (i) => i.code === 'too_small' && i.minimum === -MAX_SAFE, 'int lower')])
+      }
+      if (head) safe(-0.5)
       checks.forEach((c, rank) => {
         const d = c._zod.def
         if (d.check === 'custom') { refine(d, rank, ip, def); return }
-        if (d.check === 'number_format') {
-          put('maximum', MAX_SAFE, [rank, ...one(node, 2 ** 60, (i) => i.code === 'too_big' && i.maximum === MAX_SAFE, 'int upper')])
-          put('minimum', -MAX_SAFE, [rank, ...one(node, -(2 ** 60), (i) => i.code === 'too_small' && i.minimum === -MAX_SAFE, 'int lower')])
-        } else if (d.check === 'greater_than' && typeof d.value === 'number') put(d.inclusive ? 'minimum' : 'exclusiveMinimum', d.value, [rank, ...one(node, d.value - 1, (i) => i.code === 'too_small' && i.minimum === d.value, 'min')])
+        if (d.check === 'number_format') safe(rank)
+        else if (d.check === 'greater_than' && typeof d.value === 'number') put(d.inclusive ? 'minimum' : 'exclusiveMinimum', d.value, [rank, ...one(node, d.value - 1, (i) => i.code === 'too_small' && i.minimum === d.value, 'min')])
         else if (d.check === 'less_than' && typeof d.value === 'number') put(d.inclusive ? 'maximum' : 'exclusiveMaximum', d.value, [rank, ...one(node, d.value + 1, (i) => i.code === 'too_big' && i.maximum === d.value, 'max')])
         else no(d.check === 'custom' ? 'refine() is not carried' : `the number check ${d.check} is not carried`)
       })
@@ -240,7 +250,19 @@ export function planZod (schema) {
       out.items = walk(el, `${sp}/items`, `${ip}/*`)
       checks.forEach((c, rank) => { if (c._zod.def.check === 'custom') refine(c._zod.def, rank, ip, def) })
     } else if (def.type === 'object') {
-      if (def.catchall) no('a strict, loose or catchall object is not carried')
+      // A strict object (z.strictObject, .strict()): zod names every key it
+      // was not told about in one issue of the object, after what it says
+      // about the fields. The page finds those keys itself, as zod does
+      // (every enumerable key, an inherited one and one holding undefined
+      // included), so the written schema says nothing about them.
+      if (def.catchall) {
+        if (def.catchall._zod.def.type !== 'never') no('a loose or catchall object is not carried')
+        const said = [['\u0000a'], ['\u0000a', '\u0000b']].map((keys) => { const hit = issuesOf(node, Object.fromEntries(keys.map((k) => [k, 1]))).filter((i) => i.path.length === 0 && i.code === 'unrecognized_keys'); if (hit.length !== 1) no('zod did not report an unknown key of a strict object the way the build expects'); return hit[0].message })
+        if (said[0] === 'Unrecognized key: "\u0000a"' && said[1] === 'Unrecognized keys: "\u0000a", "\u0000b"') here.s = 1
+        else if (said[0] === said[1]) here.s = said[0]
+        else no('a strict object whose message is a function of the keys is not carried')
+        paths[''].z = 1
+      }
       if (checks.some((c) => c._zod.def.check !== 'custom')) no('a check on an object other than refine() is not carried')
       out.type = 'object'; table[`${sp}/type`] = { t: typeEntry(node, 'object', [null, 'a', 1, true]) }
       out.properties = {}; const required = []; here.k = Object.keys(def.shape)
@@ -257,7 +279,23 @@ export function planZod (schema) {
   }
   if (schema._zod.def.type !== 'object') no(schema._zod.def.type === 'pipe' ? 'the schema is a transform or a pipe, which is not carried' : 'the schema is not an object')
   const json = walk(schema, '#', '')
-  return { json, table, paths, rewrites, refines: refines.length ? refines : null, fns }
+  return { json, table, paths, rewrites, refines: refines.length ? refines : null, fns, strict: paths[''].z === 1, indexed }
+}
+
+// Why a plan cannot answer safeParse, where it can answer a resolver: an
+// issue's path is rebuilt on the page from the place of the issue, a key as a
+// string and an item of an array as a number, and a refine's own `path` is
+// only known as text. So one that names an index, or that leads through an
+// array, is refused; null where there is none.
+export function parseRefusal (plan) {
+  if (plan.indexed) return 'a refine whose path names an index is not carried for safeParse'
+  for (const r of plan.refines || []) {
+    let pat = r[0]
+    if (r[4] === '') continue
+    if (plan.paths[pat] && plan.paths[pat].a) return 'a refine with a path, written on an array, is not carried for safeParse'
+    for (const seg of r[4].slice(1).split('/')) { pat += '/' + seg; if (plan.paths[pat] && plan.paths[pat].a) return 'a refine whose path leads into an array is not carried for safeParse' }
+  }
+  return null
 }
 
 // The zod a file imports, as that file resolves it: the value its local name
@@ -279,23 +317,23 @@ const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefin
 // that document with each field in turn missing and holding each value of
 // the pool, and on documents with several fields wrong. `validate` is the
 // check compiled from plan.json with plain errors.
-export function selfCheck (schema, plan, validate) {
-  const leaves = []; const arrays = []
+export function selfCheck (schema, plan, validate, parse = false) {
+  const leaves = []; const arrays = []; const objects = []
   const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) o[k] = copyOf(d[k]); return o }
   const good = (node, ip) => {
     let def = node._zod.def; let optional = false
     if (def.type === 'optional') { optional = true; node = def.innerType; def = node._zod.def }
-    if (def.type === 'object') { const out = {}; for (const [k, child] of Object.entries(def.shape)) out[k] = good(child, ip.concat(k)); return out }
+    if (def.type === 'object') { objects.push(ip); const out = {}; for (const [k, child] of Object.entries(def.shape)) out[k] = good(child, ip.concat(k)); return out }
     if (def.type === 'array') {
       // Two items where the bounds allow, the first of them varied below.
       const bound = (kind) => { const c = (def.checks || []).map((x) => x._zod.def).find((d) => d.check === kind || d.check === 'length_equals'); return c === undefined ? undefined : c.check === 'length_equals' ? c.length : kind === 'min_length' ? c.minimum : c.maximum }
       const min = bound('min_length') || 0; const max = bound('max_length')
       const n = Math.max(min, Math.min(2, max === undefined ? 2 : max))
       if (n > 50) throw new ZodRefused('an array that needs many items')
-      const before = [leaves.length, arrays.length]
+      const before = [leaves.length, arrays.length, objects.length]
       const item = good(def.element, ip.concat(0))
       // An array that has to be empty has no first item to vary.
-      if (n === 0) { leaves.length = before[0]; arrays.length = before[1] }
+      if (n === 0) { leaves.length = before[0]; arrays.length = before[1]; objects.length = before[2] }
       arrays.push({ ip, item, n, min, max })
       return Array.from({ length: n }, () => copyOf(item))
     }
@@ -309,7 +347,16 @@ export function selfCheck (schema, plan, validate) {
   const copy = copyOf
   const set = (d, ip, v, drop) => { const o = copy(d); let at = o; for (let i = 0; i < ip.length - 1; i++) at = at[ip[i]]; if (drop) delete at[ip[ip.length - 1]]; else at[ip[ip.length - 1]] = v; return o }
   const docs = [base, {}, { ...copy(base), ['\u0000extra']: 1 }]
+  // safeParse is handed anything, not only what a form holds.
+  if (parse) docs.push(undefined, null, 'a', '', 0, 1, NaN, true, false, [], [base], new Date(0), Object.assign(Object.create({ inherited: 1 }), copy(base)))
   for (const ip of leaves) { docs.push(set(base, ip, undefined, true)); for (const v of POOL) docs.push(set(base, ip, v, false)) }
+  // A value of the pool in the first item of an array that is also one short
+  // of its minimum: what zod says about the item decides whether it still
+  // says the array is short.
+  for (const ip of leaves) for (const a of arrays) {
+    if (a.min < 2 || a.ip.length >= ip.length || ip[a.ip.length] !== 0 || !a.ip.every((k, i) => ip[i] === k) || a.ip.some((x) => typeof x === 'number')) continue
+    for (const v of POOL) { const d = set(base, ip, v, false); let at = d; for (const k of a.ip) at = at[k]; at.length = a.min - 1; docs.push(d) }
+  }
   // An array empty, one short of its minimum, one over its maximum, long, and
   // with an item that is not there.
   for (const { ip, item, n, min, max } of arrays) {
@@ -322,9 +369,33 @@ export function selfCheck (schema, plan, validate) {
   // Parents of leaves, wrong as a whole.
   const parents = new Set(leaves.filter((ip) => ip.length > 1).map((ip) => JSON.stringify(ip.slice(0, -1))))
   for (const p of parents) for (const v of [undefined, null, 'a', 1, [], {}]) docs.push(set(base, JSON.parse(p), v, false))
+  // Keys the schema does not name, in every object: one, two, one that
+  // holds undefined, one that is inherited, and one beside a field that is
+  // wrong or missing. A strict object names them; any other drops them.
+  const at = (d, ip) => { let v = d; for (const k of ip) v = v[k]; return v }
+  const extra = (d, ip, keys) => { const o = copy(d); const v = at(o, ip); for (const [k, x] of keys) v[k] = x; return o }
+  for (const ip of objects) {
+    docs.push(extra(base, ip, [['\u0000extra', 1]]), extra(base, ip, [['zz', 1], ['\u0000extra', 'a']]), extra(base, ip, [['\u0000extra', undefined]]))
+    const first = leaves.find((l) => l.length === ip.length + 1 && ip.every((k, i) => l[i] === k))
+    if (first) { docs.push(extra(set(base, first, null, false), ip, [['\u0000extra', 1]]), extra(set(base, first, undefined, true), ip, [['\u0000extra', 1]])) }
+    if (ip.length) { const o = copy(base); const parent = at(o, ip.slice(0, -1)); parent[ip[ip.length - 1]] = Object.assign(Object.create({ inherited: 1 }), at(o, ip)); docs.push(o) }
+  }
   // Several fields wrong at once, by a fixed sequence.
   let seed = 7; const next = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 8) % n }
-  for (let i = 0; i < 60 && leaves.length > 1; i++) { let d = base; for (const ip of leaves) if (next(3) === 0) d = set(d, ip, POOL[next(POOL.length)], next(5) === 0); docs.push(d) }
+  for (let i = 0; i < 60 && leaves.length > 1; i++) { let d = base; for (const ip of leaves) if (next(3) === 0) d = set(d, ip, POOL[next(POOL.length)], next(5) === 0); for (const ip of objects) if (next(4) === 0) d = extra(d, ip, [['\u0000extra', 1]]); docs.push(d) }
+  // The answer of safeParse itself: success, the data, and each issue's
+  // code, path and message, the path as zod gives it (a number for an index).
+  if (parse) {
+    const mine = RT.schema({ validate }, plan.table, plan.paths, plan.refines, plan.fns)
+    for (const d of docs) {
+      const want = schema.safeParse(copy(d)); const got = mine.safeParse(copy(d))
+      if (want.success !== got.success) return `verdict on ${show(d)}`
+      if (want.success) { if (show(want.data) !== show(got.data)) return `data on ${show(d)}`; continue }
+      const theirs = want.error.issues.map((i) => ({ code: i.code, path: i.path, message: i.message }))
+      if (show(got.error.issues) !== show(theirs)) return `issues on ${show(d)}: zod ${show(theirs)}, the build ${show(got.error.issues)}`
+    }
+    return null
+  }
   for (const d of docs) {
     const want = schema.safeParse(copy(d))
     const got = RT.run(validate, plan.table, plan.paths, copy(d), plan.refines, plan.fns)
@@ -376,6 +447,9 @@ const isName = (n, up) => {
 export function readZodFile (ast, needResolver = true) {
   let zod = null; let resolver = null
   const consts = new Map(); const exports = new Map()
+  // What the file imports by name as a value, and what it hands on from
+  // other modules without naming it (`export { x } from`, `export * from`).
+  const imports = new Map(); const reexports = { named: new Map(), star: [] }
   const one = (stmt, decl, exported) => {
     if (decl.type !== 'VariableDeclaration' || decl.kind !== 'const' || decl.declarations.length !== 1 || decl.declarations[0].id.type !== 'Identifier' || !decl.declarations[0].init) return
     const name = decl.declarations[0].id.name
@@ -384,6 +458,7 @@ export function readZodFile (ast, needResolver = true) {
   }
   for (const stmt of ast.program.body) {
     if (stmt.type === 'ImportDeclaration' && stmt.importKind !== 'type') {
+      for (const sp of stmt.specifiers) if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type') imports.set(sp.local.name, { stmt, sp, imported: sp.imported.name || sp.imported.value, source: stmt.source.value })
       if (stmt.source.value === ZOD_RESOLVERS) {
         for (const sp of stmt.specifiers) if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && (sp.imported.name || sp.imported.value) === 'zodResolver') resolver = { stmt, local: sp.local.name }
       } else if ((stmt.source.value === 'zod' || stmt.source.value === 'zod/v4') && stmt.specifiers.length === 1) {
@@ -394,8 +469,9 @@ export function readZodFile (ast, needResolver = true) {
     } else if (stmt.type === 'VariableDeclaration') one(stmt, stmt, false)
     else if (stmt.type === 'ExportNamedDeclaration' && stmt.exportKind !== 'type') {
       if (stmt.declaration) one(stmt, stmt.declaration, true)
-      else if (!stmt.source) for (const sp of stmt.specifiers) if (sp.type === 'ExportSpecifier' && sp.exportKind !== 'type' && sp.local.type === 'Identifier') { exports.set(sp.exported.name || sp.exported.value, sp.local.name); const c = consts.get(sp.local.name); if (c) c.exported = true }
-    }
+      else if (!stmt.source) { for (const sp of stmt.specifiers) if (sp.type === 'ExportSpecifier' && sp.exportKind !== 'type' && sp.local.type === 'Identifier') { exports.set(sp.exported.name || sp.exported.value, sp.local.name); const c = consts.get(sp.local.name); if (c) c.exported = true } }
+      else { for (const sp of stmt.specifiers) if (sp.type === 'ExportSpecifier' && sp.exportKind !== 'type' && sp.local.type === 'Identifier') reexports.named.set(sp.exported.name || sp.exported.value, { source: stmt.source.value, imported: sp.local.name }) }
+    } else if (stmt.type === 'ExportAllDeclaration' && stmt.exportKind !== 'type' && !stmt.exported) reexports.star.push(stmt.source.value)
   }
   // A constant declared inside a function, a component's body say: read like
   // one at the top of the file where the file declares that name once (the
@@ -409,32 +485,56 @@ export function readZodFile (ast, needResolver = true) {
   })
   // `export { x }` written before the constant it names.
   for (const local of exports.values()) { const c = consts.get(local); if (c) c.exported = true }
-  return resolver || !needResolver ? { zod, resolver, consts, exports } : null
+  return resolver || !needResolver ? { zod, resolver, consts, exports, imports, reexports } : null
 }
 
-// A module a form imports its schema from, read as text and never run: its
-// zod import, constants and exports, with the source they are cut from.
-export function readZodModule (file, parse) {
-  let code
-  try { if (fs.statSync(file).size > 1 << 18) return null; code = fs.readFileSync(file, 'utf8') } catch { return null }
-  if (!code.includes('zod')) return null
-  let ast
-  try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return null }
-  const info = readZodFile(ast, false)
-  return info.zod ? { ...info, code } : null
+// A module a schema takes a part from, read as text and never run: its zod
+// import where it has one, its constants, imports and exports, with the
+// source they are cut from. Read once per version of the file.
+const modules = new Map()
+export function readModule (file, parse) {
+  let stat
+  try { stat = fs.statSync(file) } catch { return null }
+  if (stat.size > 1 << 18) return null
+  const had = modules.get(file)
+  if (had && had.mtime === stat.mtimeMs) return had.info
+  let info = null
+  try {
+    const code = fs.readFileSync(file, 'utf8')
+    const ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false })
+    info = { ...readZodFile(ast, false), code, file }
+  } catch { info = null }
+  modules.set(file, { mtime: stat.mtimeMs, info })
+  return info
 }
 
 // The source that builds the schema `name` stands for, as the body of a
 // function of zod's local name, with the constants it is made of before it;
 // null where it names anything else (a value from outside, a function, a
 // TypeScript expression): then it cannot be built outside the file.
-export function schemaSource (name, info, code, exportedToo = false, out = {}) {
+export function schemaSource (name, info, code, exportedToo = false, out = {}, ctx = null) {
+  // What the schema is made of, in the order it has to be written: a
+  // constant of the file ({ name, text }), or a part imported by name from
+  // another module ({ name, text, imp }), written as a function of zod that
+  // holds that module's own constants, so two modules may use one name.
   const order = []; const seen = new Set()
   const fail = (why) => { if (out.why === undefined) out.why = why; return false }
-  const readable = (node) => {
+  const zLocal = info.zod ? info.zod.local : null
+  // The source of a constant without the TypeScript that only says what it
+  // is: `as const`, `as T`, `satisfies T` and `!` are cut from the text.
+  const textOf = (node) => {
+    const cuts = []
+    const ok = readable(node, cuts)
+    if (!ok) return null
+    cuts.sort((a, b) => a[0] - b[0])
+    let text = ''; let at = node.start
+    for (const [from, to] of cuts) { if (from < at) continue; text += code.slice(at, from); at = to }
+    return text + code.slice(at, node.end)
+  }
+  const readable = (node, cuts) => {
     let ok = true
-    walk(node, (n, up) => {
-      if (!ok) return
+    const visitNode = (n, up) => {
+      if (!ok) return false
       // A function is read where it is what refine() is given and reads
       // nothing but its own argument; its body is not walked.
       if (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && up[0].callee.property.name === 'refine') {
@@ -442,30 +542,88 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}) {
         if (outside.length) ok = fail(`a refine reads ${outside.map((x) => '`' + x + '`').join(', ')} from outside its own argument, which the build does not carry`)
         return false
       }
-      if (n.type.startsWith('TS') || n.type.startsWith('JSX') || /Function|Class|Await|Yield|Assignment|Update|New|This|Import|TaggedTemplate|Sequence/.test(n.type)) { ok = fail(/Function/.test(n.type) ? 'the schema has a function in it (a refine, a transform or a message function), which the build does not carry' : n.type.startsWith('TS') ? 'the schema has TypeScript syntax in it (a cast or a type argument)' : `the schema has a ${n.type} in it, which the build does not read`); return }
+      // A cast says nothing at run time: the expression under it is read,
+      // and the cast leaves the text.
+      if (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression') {
+        cuts.push([n.expression.end, n.end])
+        if (n.expression.start > n.start) cuts.push([n.start, n.expression.start])
+        walk(n.expression, visitNode)
+        return false
+      }
+      if (n.type.startsWith('TS') || n.type.startsWith('JSX') || /Function|Class|Await|Yield|Assignment|Update|New|This|Import|TaggedTemplate|Sequence/.test(n.type)) { ok = fail(/Function/.test(n.type) ? 'the schema has a function in it (a refine, a transform or a message function), which the build does not carry' : n.type.startsWith('TS') ? 'the schema has TypeScript syntax in it (a type argument)' : `the schema has a ${n.type} in it, which the build does not read`); return }
       // Nothing but zod's own methods by name: no computed member, and none
       // of the names that reach a function constructor.
       if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && (n.computed || /^(?:constructor|prototype|__proto__|call|apply|bind)$/.test(n.property.name))) { ok = fail('the schema reads a member the build does not follow'); return }
-      if (n.type === 'Identifier' && isName(n, up) && n.name !== info.zod.local && n.name !== 'undefined') { if (!info.consts.has(n.name)) ok = fail(`the schema uses \`${n.name}\`, which is not zod or a constant of the file (a prop, a translation function and the like cannot be read)`); else if (!visit(n.name)) ok = false }
-    })
+      if (n.type === 'Identifier' && isName(n, up) && n.name !== zLocal && n.name !== 'undefined') {
+        if (!info.consts.has(n.name) && !(ctx && info.imports && info.imports.has(n.name))) ok = fail(`the schema uses \`${n.name}\`, which is not zod, a constant of the file or a constant imported by name (a prop, a translation function and the like cannot be read)`)
+        else if (!visit(n.name)) ok = false
+      }
+    }
+    walk(node, visitNode)
     return ok
   }
   const visit = (nm) => {
     if (seen.has(nm)) return true
     seen.add(nm)
     const c = info.consts.get(nm)
+    if (!c) {
+      const imp = ctx && info.imports ? info.imports.get(nm) : undefined
+      if (!imp) return fail(`\`${nm}\` is not a constant the build can read`)
+      const part = moduleSource(imp.source, imp.imported, ctx, out, fail)
+      if (!part) return false
+      order.push({ name: nm, imp, text: `const ${nm} = ((${part.local}) => {\n${part.text}\n})(__ataZ);\n` })
+      return true
+    }
     // In the file of the call an exported constant has readers the build
     // does not see, so it cannot be taken out and is not read.
-    if (!c) return fail(`\`${nm}\` is not a constant the build can read`)
     if (c.exported && !exportedToo) return fail(`\`${nm}\` is exported, so other files may read it and it cannot leave this one`)
-    if (!readable(c.init)) return false
-    order.push(nm)
+    const text = textOf(c.init)
+    if (text === null) return false
+    order.push({ name: nm, text: `const ${nm} = ${text};\n` })
     return true
   }
   // A name, or the expression written in the call itself.
-  if (typeof name === 'string') { if (!visit(name)) return null } else if (!readable(name)) return null
-  const body = order.map((nm) => `const ${nm} = ${code.slice(info.consts.get(nm).init.start, info.consts.get(nm).init.end)};\n`).join('')
-  return { names: order, text: body + (typeof name === 'string' ? `return ${name};` : `return (${code.slice(name.start, name.end)});`) }
+  let last
+  if (typeof name === 'string') { if (!visit(name)) return null; last = `return ${name};` } else { const text = textOf(name); if (text === null) return null; last = `return (${text});` }
+  return { names: order.filter((o) => !o.imp).map((o) => o.name), imports: order.filter((o) => o.imp).map((o) => ({ name: o.name, stmt: o.imp.stmt, sp: o.imp.sp })), text: order.map((o) => o.text).join('') + last }
+}
+
+// The source of what a module exports under `exported`, as the body of a
+// function of that module's name for zod: its constants, and what it takes
+// from other modules in turn. The module is found by the build's resolver
+// and read as text; `export { x } from` and `export * from` are followed.
+// `ctx` is { resolve, read, file, depth, stack, zods }: `zods` collects the
+// zod import of every module read, for the caller to hold them to one copy.
+function moduleSource (source, exported, ctx, out, fail) {
+  if (ctx.depth >= 8) return fail('the schema is put together from more modules than the build follows')
+  const file = ctx.resolve(source, ctx.file)
+  if (!file) return fail(`its module \`${source}\` was not found among the project's files`)
+  const mod = ctx.read(file)
+  if (!mod) return fail(`its module \`${source}\` could not be read`)
+  const key = file + '\u0000' + exported
+  if (ctx.stack.has(key)) return fail(`\`${exported}\` of \`${source}\` is made of itself`)
+  const inner = { ...ctx, file, depth: ctx.depth + 1 }
+  const local = mod.exports.get(exported)
+  if (local === undefined) {
+    const re = mod.reexports.named.get(exported)
+    if (re) return moduleSource(re.source, re.imported, inner, out, fail)
+    // `export * from`: the first of them that has the name. A miss in one
+    // is not the reason to give, so each is asked with a reason of its own.
+    for (const star of mod.reexports.star) {
+      const quiet = {}
+      const hit = moduleSource(star, exported, inner, quiet, (why) => { if (quiet.why === undefined) quiet.why = why; return false })
+      if (hit) return hit
+      if (quiet.found) return fail(quiet.why)
+    }
+    return fail(`\`${exported}\` is not a constant \`${source}\` exports`)
+  }
+  out.found = true
+  if (mod.zod) ctx.zods.push({ file, source: mod.zod.source, kind: mod.zod.kind })
+  ctx.stack.add(key)
+  const sub = schemaSource(local, mod, mod.code, true, out, inner)
+  ctx.stack.delete(key)
+  if (!sub) return null
+  return { text: sub.text, local: mod.zod ? mod.zod.local : '__ataNoZod' }
 }
 
 // Where the file still uses `names` once `removed` statements and `replaced`

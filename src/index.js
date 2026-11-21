@@ -262,6 +262,12 @@ export const unpluginFactory = (userOptions = {}) => {
     async buildStart() {
       // Outside a bundler (src/scan.js) the caller passes the logger.
       if (!session.logger && userOptions.logger) session.logger = userOptions.logger
+      // Rollup and Rolldown hand a plugin no logger of its own, only the
+      // plugin context's info() and warn(), which follow the build's logLevel.
+      // Without this the report at the end of the build was never printed
+      // there. The context is taken again at every build start, since a
+      // watch build makes a new one.
+      if ((!session.logger || session.logger.ofContext) && this && typeof this.warn === 'function' && typeof this.info === 'function') session.logger = { ofContext: true, info: (m) => this.info(m), warn: (m) => this.warn(m) }
       const { files, results } = await session.compileAll()
       const changed = results.filter((r) => r.changed).length
       session.logger?.info?.(`[unplugin-ata] compiled ${files.length} schema(s), ${changed} file(s) written`)
@@ -298,7 +304,7 @@ export const unpluginFactory = (userOptions = {}) => {
       // plans for one shared interpreter where that makes what a page loads
       // smaller (src/compile-away.js tableFormsPay), compiled code otherwise.
       // A file the scan did not see keeps compiled code.
-      session.zodConfigured = userOptions.compileAway !== false && userOptions.zodResolver !== false ? scanOnce(session).zodConfigured === true : false
+      session.zodConfigured = userOptions.compileAway !== false && (userOptions.zodResolver !== false || userOptions.zodSafeParse !== false) ? scanOnce(session).zodConfigured === true : false
       // The 2.0 core for the validators left on the runtime, where the
       // installed ata-validator has it (src/feature-core.js); `features:
       // false` keeps the full entry.
@@ -342,8 +348,16 @@ export const unpluginFactory = (userOptions = {}) => {
     },
 
     async transform(code, id, hook) {
-      if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes('@hookform/resolvers/zod')) return null
+      const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
+      if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes('@hookform/resolvers/zod') && !mayParse) return null
       if (session.ready) await session.ready
+      // A module a schema's parts were read from is a dependency of this
+      // file the bundler no longer sees once the import has left it: it is
+      // named to the bundler, so a change to it rebuilds this file in a
+      // watch or dev build.
+      const watchFile = this && typeof this.addWatchFile === 'function' ? (f) => { try { this.addWatchFile(f) } catch {} } : undefined
+      // Known only once the build's scan for a zod locale has run.
+      const parseOn = mayParse && session.zodConfigured === false
       const api = await session.api()
       if (!api.compiledModuleFor) {
         // Only a caller who asked for it hears that it could not happen; on
@@ -367,8 +381,8 @@ export const unpluginFactory = (userOptions = {}) => {
       const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
       const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
-      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut })
-      if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, core: out && out.core ? out.core : null })
+      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut })
+      if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, core: out && out.core ? out.core : null })
       return out ? { code: out.code, map: out.map } : null
     },
 
@@ -415,12 +429,16 @@ export const unpluginFactory = (userOptions = {}) => {
       let zod = 0
       const zodKept = []
       let core = 0
+      // Schemas whose safeParse the build answers, counted apart again.
+      let parsed = 0
+      const parseKept = []
       for (const [file, r] of session.report) {
         if (r.core) core++
         replaced += r.replaced
         zod += r.zod || 0
+        parsed += r.zodParse || 0
         if (r.kinds) for (const k of Object.keys(kinds)) kinds[k] += r.kinds[k] || 0
-        for (const k of r.kept) (k.zod ? zodKept : kept).push(`${path.relative(session.root || process.cwd(), file)}:${k.line ?? '?'} ${k.reason}`)
+        for (const k of r.kept) (k.parse ? parseKept : k.zod ? zodKept : kept).push(`${path.relative(session.root || process.cwd(), file)}:${k.line ?? '?'} ${k.reason}`)
       }
       session.report.clear()
       if (zod + zodKept.length > 0) {
@@ -428,6 +446,11 @@ export const unpluginFactory = (userOptions = {}) => {
         for (const line of zodKept) session.logger?.info?.(`[unplugin-ata] left as written: ${line}`)
       }
       if (core > 0) session.logger?.info?.(`[unplugin-ata] ${core} file${core === 1 ? '' : 's'} with validators left on the runtime load ata-validator's 2.0 core with only the features those validators need`)
+      if (parsed + parseKept.length > 0) {
+        const n = parsed + parseKept.length
+        session.logger?.info?.(`[unplugin-ata] safeParse: ${parsed} of ${n} zod schema${n === 1 ? '' : 's'} compiled at build time${parseKept.length ? `, ${parseKept.length} left as written with zod` : ''}`)
+        for (const line of parseKept) session.logger?.info?.(`[unplugin-ata] left as written: ${line}`)
+      }
       if (replaced === 0 && kept.length === 0) return
       // What each compiled validator carries, so a reader can tell whether the
       // bundle holds an error pipeline and for which calls.
@@ -464,6 +487,14 @@ export const unpluginFactory = (userOptions = {}) => {
         session.entries = entryList(build.initialOptions && build.initialOptions.entryPoints)
         session.esbuildPlatform = (build.initialOptions && build.initialOptions.platform) || 'browser'
         session.entryBase = cwd || process.cwd()
+        // esbuild gives a plugin no logger either. The report goes to the
+        // console as esbuild's own lines do, by the build's logLevel
+        // ('warning' where none is set): warnings from 'warning' up, the
+        // rest from 'info' up.
+        if (!session.logger && !userOptions.logger) {
+          const level = ['silent', 'error', 'warning', 'info', 'debug', 'verbose'].indexOf((build.initialOptions && build.initialOptions.logLevel) || 'warning')
+          session.logger = { info: level >= 3 ? (m) => console.log(m) : undefined, warn: level >= 2 ? (m) => console.warn(m) : undefined }
+        }
       },
     },
 

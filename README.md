@@ -267,6 +267,7 @@ prints the same as data. A build prints the same lines in its report.
 | `smallFormats` | `'auto'` | A written module checks `email`, `uri` and `uri-reference` with ata-validator's smaller regular expressions, which give the same answers as its scanners in fewer bytes and take about 20 to 35 ns longer a check. `'auto'` takes them where the build knows the code goes to a browser: webpack and Rspack by the compiler's target, Vite outside an ssr build, esbuild by `platform`, Turbopack by the loader's target. Rollup, Rolldown and Bun keep the scanners unless you pass `true`. Needs ata-validator 1.64.0; an older one keeps the scanners. |
 | `features` | `true` | With an ata-validator that has the 2.0 core (`ata-validator/v2/plugin-core`) and whose root import resolves, for a browser, to its 2.0 browser entry, a file whose validators stay on the runtime, but whose schemas, options and `addSchema()` documents the build can read, imports the core and registers only the features ata-validator's `featuresFor()` names for them (each format, draft7, defaults, uniqueItems, branchCollapse, verbose and the rest), plus `standardSchema` where a validator is handed to a Standard Schema consumer, which reads `~standard`. `ataResolver(schema, options)` is rewritten to the same resolver around a core Validator. Only in a browser build, only where nothing else on the same page loads the full entry, and never for a file that passes `richErrors: true`, hands an instance to code the build does not know, or keeps an rjsf form on its runtime validator. On three measured pages that kept a validator on the runtime the first load was 3,497 to 5,772 bytes gzipped smaller than with the 2.0 full entry, in Vite and esbuild, measured on ata-validator's unpublished 2.0 branch with the root import pointed at its browser entry. Not under the Vite dev server, which serves the feature files as CommonJS. An ata-validator without the core, or whose root is still the 1.x entry, is left as it is. `false` keeps the full entry. |
 | `zodResolver` | `true` | Compile `zodResolver(schema)` from `@hookform/resolvers/zod` away where the schema is written in the file from parts the build carries, so zod leaves that page. See [react-hook-form with zod](#react-hook-form-with-zod-zodresolverschema). |
+| `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
 | `sharedErrors` | `'auto'` | Where a compiled validator's error detail comes from. A compact module carries its verdict and its schema and takes its errors from `ata-validator/error-runtime`, which the bundle holds once. `'auto'` scans the project's sources at build start (skipping `node_modules`, build output and test files), adds up what the replaceable calls a page loads together would save, and uses the runtime when the total pays for it; a file the scan did not see decides alone, which takes a schema of several hundred properties. Measured on projects of 1 to 40 SchemaStore schemas, no bundle came out bigger than with `false`, and 40 schemas went from 724 KB to 405 KB gzipped, on ata-validator 1.51.0. `true` writes every schema that allows it compact, and `false` never. The scan adds little to the build, measured in separate processes with esbuild: 84 to 85 ms for three validators, 681 to 715 ms for forty. Errors and verdicts are the same either way; a rejected document costs more, since its errors come from an interpreted walk. Needs ata-validator 1.50.0; with an older one every module stays self-contained, as before. |
 
 ## compileAway: keep `new Validator`, drop the compiler
@@ -425,12 +426,25 @@ alone is 12.3 KB.
 
 The schema can be a constant of the file, at the top or inside the component,
 built from zod and other constants of the file, or written in the call itself.
-One built from a prop or a translation function cannot be read. It can also come from another module of the project, imported by
-name (`import { formSchema } from '@/lib/schemas'`). That module is read as
-text and never run: it has to import zod under one name and build the schema
-from zod and its own constants. A module that builds it from another module's
-parts, or with a function, keeps the call. Under webpack and Rspack this
-needs the build's source scan to have finished, which it has from 0.17.0.
+One built from a prop, a hook or a translation function cannot be read.
+
+It can also be put together from other modules. A name the schema uses, or the
+schema itself, may be imported by name (`import { formSchema } from
+'@/lib/schemas'`, `import { MAX_NAME, zEmail } from './limits'`): a constant
+(`export const ROLES = ['admin', 'user'] as const`), a schema, or a schema
+derived from an imported one (`account.pick({ email: true })`). Each module on
+the way is read as text and never run. It has to hold the name as a `const`,
+built from zod and constants in turn; `export { x } from` and `export * from`
+are followed, a cast is dropped from what is read, and two modules may use one
+name for different things. The module can be a file of the project, found by
+the build's own resolver and the aliases of `tsconfig.json`, or a package of
+the same repository linked into `node_modules`, read by its `exports` map
+where that leads to source; an installed dependency is never read. A part
+that is a function, a hook or a class, modules that do not share one copy of
+zod, and a package that exports built CommonJS keep the call. Under webpack
+and Rspack this needs the build's source scan to have finished, which it has
+from 0.17.0. A part whose import nothing else in the file uses leaves the
+import, so its module does not stay on the page for it.
 
 Nothing is replaced on trust. Before a call is replaced, the build runs the
 written check beside the real schema on documents made for that form (each
@@ -444,23 +458,110 @@ Carried: an object of strings (`min`, `max`, `length`, `email`, `regex`,
 as the schema itself, `z.email()`; several `regex` checks on one field; `url()`, checked
 with the browser's own URL parser as zod checks it, as the last check of its
 field; `trim`, `toLowerCase` and `toUpperCase`
-written before the checks or after them), numbers (`int`,
+written before the checks or after them), numbers (`int`, written as a check or
+as the schema itself, `z.int()`;
 `min`, `max`, `gt`, `lt`, `positive`, and `z.coerce.number()`), booleans, enums, literals, optional
 fields, nested objects and arrays of any of these (`min`, `max`, `length`,
 `nonempty`), and `refine` on any of them where its function reads nothing
 but its own argument (`(v) => v.password === v.confirm`, with its message,
-`path` and `abort`), with zod 4. A refine's function goes into the page as
-it is written. Not carried, so the call stays as
+`path` and `abort`), and strict objects (`z.strictObject`, `.strict()`), whose
+unknown keys are named in one issue as zod names them, with zod 4. A refine's
+function goes into the page as it is written. Not carried, so the call stays as
 written and zod stays on that page: unions, `nullable`, `url()` with
 `hostname`, `protocol` or `normalize` or with a check after it,
 a `refine` that reads a value from outside, an async one, `superRefine`,
 `transform`, `default`, `coerce` on anything but a number, a
-rewrite such as `trim` between two checks, strict objects, a schema
+rewrite such as `trim` between two checks, loose and catchall objects
+(`z.looseObject`, `.passthrough()`, `.catchall()`), a strict object whose
+message is a function of the keys, number formats other than `int`, a schema
 exported from the file of the call or used elsewhere in it as a value, a schema built from anything but zod and constants of the file,
 and a call that passes options. An application that changes zod's messages
 as a whole (`z.config(...)`, a locale, a global error map) gets no call
 replaced, since the build would learn messages the page does not show.
 `zodResolver: false` turns the rewrite off.
+
+### zod without a form library: `schema.safeParse(value)`
+
+A file that checks a value with zod itself is compiled the same way:
+
+```ts
+import { z } from 'zod'
+
+const signup = z.strictObject({
+  email: z.email(),
+  password: z.string().min(8).max(72),
+  age: z.int().min(13).optional(),
+  terms: z.literal(true),
+})
+
+export function check (values: unknown) {
+  const result = signup.safeParse(values)
+  if (result.success) return { data: result.data }
+  const errors: Record<string, string> = {}
+  for (const issue of result.error.issues) errors[issue.path.join('.')] = issue.message
+  return { errors }
+}
+```
+
+The schema becomes a constant with a `safeParse` of its own, the calls stay as
+they are written, and the zod import leaves the file. What comes back is what
+zod gives for the parts the file reads: `success`, `data` (unknown keys
+dropped, strings rewritten as the schema says), and for each issue its `code`,
+its `path` (a key as a string, an item of an array as a number) and its
+`message`, in zod's order.
+
+That is also the limit. The object is not a `ZodError` and an issue has no
+other field, so a schema is replaced only where the build can see that nothing
+else is read: every use of the schema in the file is `name.safeParse(one
+argument)`, and each result is read through `success`, `data`, `error.issues`
+and those three fields of an issue, directly, through a `const`, a
+destructuring pattern, a `for...of`, or `map`, `filter`, `find`, `some`,
+`every` and `forEach` with an arrow function. `error.flatten()` and
+`z.flattenError(error)` without a mapper are carried too: each becomes a call
+that makes the same `{ formErrors, fieldErrors }` from the issues, so
+`result.error.flatten().fieldErrors` works as written. A result that is
+returned, stored, spread or handed to a call keeps zod, and so do a flatten
+with a mapper, `z.treeifyError(error)`, `z.prettifyError(error)`,
+`error.format()`, `error.message`, `schema.parse()`, `safeParseAsync` and a
+schema that is exported or used as a value. The report names each schema left
+as written and why, and `unplugin-ata scan` lists them without building.
+
+The schemas carried are the ones `zodResolver` carries, above, read from the
+file or from a module of the project the same way. Two more are refused here,
+because a path is an array and not a joined name: a `refine` whose `path`
+names an index, and one whose `path` leads into an array. An application that
+sets zod's messages as a whole gets nothing replaced.
+
+Before a schema is replaced the build holds it to zod's `safeParse` on the
+documents it makes for a resolver and on values that are not objects at all,
+comparing the verdict, the data and every issue with its path. A schema with a
+field named like something every object inherits (`toString`, `constructor`)
+fails that check, since zod reads such a field from the prototype, and is kept.
+`test/zod-safe-parse.test.js` does the same on generated schemas and through
+real builds.
+
+Measured on a six-field signup form read as above (esbuild, minified,
+gzipped, zod 4.6.7): 93,079 B as written, 3,329 B through the plugin. The
+example above comes to 3,048 B with esbuild, 3,370 B with Vite, 3,047 B with
+webpack and 3,109 B with Rspack, each without zod in the bundle.
+
+In a Next.js 16.4.6 application with two client pages, one with that schema
+and one that imports its schema from `lib/` and reads
+`error.flatten().fieldErrors`, the chunk that held zod (30,489 B under
+Turbopack, 24,430 B under webpack) is gone, and all the client JavaScript of
+the build together goes from 205,915 B to 180,859 B gzipped under Turbopack
+and from 309,323 B to 290,142 B under webpack. Driven in Chrome with 23
+documents typed into the two forms, the pages show the same result with and
+without the plugin under both bundlers, and the JavaScript the signup page
+loads over the wire goes from 166,420 B to 138,291 B under Turbopack and from
+158,862 B to 136,282 B under webpack.
+
+It costs build time: each schema is built with the application's zod and held
+to it on a few hundred documents. On 200 files of one six-field schema each,
+an esbuild build took 82 ms with `zodSafeParse: false` and about 1.4 s with
+it, 7 ms a schema. A file whose `safeParse` is not zod's costs the parse it
+would otherwise have been spared, 0.2 ms a file on 200 files.
+`zodSafeParse: false` turns the rewrite off.
 
 ### rjsf: `<Form schema={schema} validator={validator} />`
 
@@ -646,6 +747,16 @@ reference the official meta-schema or use a location-independent identifier,
 differ from the runtime either way on ata-validator 1.63.1, which is not
 this option's doing and is not fixed by it.
 
+The same reading decides one more thing. Where every `validate()` result of a
+validator is read through `valid` and nothing else (`v.validate(d).valid`, a
+`const` or a `{ valid }` pattern whose other fields are never touched), no
+error is ever read, and the validator is written without its error functions,
+as one that only calls `isValidObject()` is. `validate()` then answers
+`{ valid }` from the verdict function, after the same defaults pass. On the
+signup form above, esbuild minified, ata-validator 1.64.0: 1,905 B gzipped
+before, 1,123 B now, against 1,107 B for the same file written with
+`isValidObject()`. `errorFields: 'all'` keeps the error functions here too.
+
 ### The report: what stayed on the runtime, and why
 
 A kept `new Validator(...)` is the one thing that keeps the runtime compiler
@@ -664,6 +775,13 @@ two arguments; ata-validator declines to compile the schema standalone. With
 every call replaced the last line says so: `the runtime compiler is out of the
 bundle`. `report: false` turns the lines off. Programmatically, `compileAway()`
 returns `kept` as `[{ line, reason }]` beside `replaced`.
+
+A kept call is a warning and the other lines are informational. They go to the
+bundler's own log: Vite's logger, webpack's and Rspack's infrastructure log,
+the plugin context of Rollup and Rolldown, and under esbuild the console, by
+the build's `logLevel` (a warning from `warning` up, the rest from `info` up;
+a build that sets none is read as `warning`). A `zodResolver` call left as
+written is listed the same way, with its reason, as an informational line.
 
 ### Bun, compiled ahead of time
 
