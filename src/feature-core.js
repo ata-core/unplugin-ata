@@ -34,6 +34,27 @@ function importTarget(target) {
   return null
 }
 
+// The file ata-validator ships as its 2.0 browser entry, the one every
+// schema-decided group is wired into (index.v2.core.mjs names it as the
+// entry the core stands in for).
+const V2_BROWSER_ENTRY = 'index.v2.browser.mjs'
+
+// Whether the root export, under the browser and import conditions a browser
+// build resolves, is that entry.
+function rootIsV2(root) {
+  if (!root || typeof root !== 'object') return false
+  const pick = (node) => {
+    if (typeof node === 'string') return node
+    if (!node || typeof node !== 'object') return null
+    if ('browser' in node) return pick(node.browser)
+    if ('import' in node) return pick(node.import)
+    if ('default' in node) return pick(node.default)
+    return null
+  }
+  const t = pick(root)
+  return typeof t === 'string' && path.posix.normalize(t.replace(/^\.\//, '')) === V2_BROWSER_ENTRY
+}
+
 // The features by the name featuresFor() gives them: the file of each and
 // the property of its module.exports, read from the module that defines
 // featuresFor (`import x from './lib/features/<file>'`, then
@@ -62,6 +83,10 @@ export async function featureCoreFor(file) {
     try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) } catch { return null }
     const target = pkg && pkg.exports && typeof pkg.exports === 'object' ? importTarget(pkg.exports['./v2/plugin-core']) : null
     if (!target) return null
+    // The core only stands in for the 2.0 Validator: where the root import a
+    // browser build takes is still the 1.x entry, moving a file to the core
+    // would change the Validator it gets.
+    if (!rootIsV2(pkg.exports['.'])) return null
     const featuresFile = path.join(dir, 'index.v2.features.mjs')
     let src
     try { src = fs.readFileSync(featuresFile, 'utf8') } catch { return null }

@@ -25,12 +25,20 @@ const V2 = process.env.ATA_V2_TEST || null
 const needsV2 = V2 && fs.existsSync(path.join(V2, 'index.v2.core.mjs')) ? false : 'set ATA_V2_TEST to an ata-validator checkout with ./v2/plugin-core'
 
 // The files of the package as a project installs them, from a checkout.
-function copyAta(dest) {
+// With `rootV2` the root export a browser build takes is the 2.0 browser
+// entry, as it will be in 2.0; the checkout still points it at 1.x, which
+// the plugin does not rewrite.
+function copyAta(dest, rootV2 = true) {
   fs.mkdirSync(dest, { recursive: true })
   for (const e of fs.readdirSync(V2, { withFileTypes: true })) {
     if (e.isDirectory() ? !['lib', 'bin'].includes(e.name) : !/^(package\.json|.*\.(m?js|cjs|d\.ts))$/.test(e.name)) continue
     fs.cpSync(path.join(V2, e.name), path.join(dest, e.name), { recursive: true })
   }
+  if (!rootV2) return
+  const pj = path.join(dest, 'package.json')
+  const pkg = JSON.parse(fs.readFileSync(pj, 'utf8'))
+  pkg.exports['.'].browser = { import: './index.v2.browser.mjs', require: pkg.exports['.'].browser.require }
+  fs.writeFileSync(pj, JSON.stringify(pkg, null, 2))
 }
 
 let dir
@@ -402,6 +410,24 @@ export const raw = ataResolver(schema, { formats: { phone: (s) => /^\\+?[0-9 ]{7
       assert.ok(!JSON.stringify(rows(after.mod)).includes('ata2:'))
     })
   }
+})
+
+describe('an ata-validator whose root is still 1.x', { skip: needsV2 }, () => {
+  it('has the plugin core and is left as it is', async () => {
+    const root = await fsp.mkdtemp(path.join(here, 'fixtures', 'tmp-core-root1x-'))
+    try {
+      copyAta(path.join(root, 'node_modules', 'ata-validator'), false)
+      assert.ok(JSON.parse(fs.readFileSync(path.join(root, 'node_modules', 'ata-validator', 'package.json'), 'utf8')).exports['./v2/plugin-core'])
+      const f = path.join(root, 'b.js')
+      assert.equal(await featureCoreFor(f), null)
+      fs.writeFileSync(f, KEPT(SCHEMA, "{ formats: { color: (s) => s[0] === '#' } }"))
+      const { build } = await import('esbuild')
+      const out = async (features) => (await build({ entryPoints: [f], absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir: root + '-out', write: false, logLevel: 'silent', plugins: [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, features })] })).outputFiles.map((o) => o.text).join('\n')
+      const on = await out(undefined)
+      assert.equal(on, await out(false))
+      assert.doesNotMatch(on, /plugin-core|validator-small/)
+    } finally { await fsp.rm(root, { recursive: true, force: true }) }
+  })
 })
 
 describe('an ata-validator without the 2.0 core', () => {
