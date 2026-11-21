@@ -594,6 +594,13 @@ form stays on the runtime validator. Importing `createPrecompiledValidator` leav
 the runtime validator out of the bundle from @rjsf/validator-ata 6.11.0. Once
 no other use of `validator` is left, its import goes too.
 
+Every use of the import that stays on the runtime is in the report with the
+reason, as a `new Validator(...)` would be: a validator handed to a component
+or an object rather than to a Form in the same file, a Form whose schema the
+build cannot read, and each `customizeValidator()` call, which builds its
+validator at run time. `unplugin-ata scan` reads files that name
+`@rjsf/validator-ata` for the same list.
+
 ### A schema from a TypeScript type: `schemaOf<User>()`
 
 ```ts

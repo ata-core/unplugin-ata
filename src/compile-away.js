@@ -1218,25 +1218,38 @@ export function compileAway(code, id, ata, options) {
   }
   // rjsf: the default import of @rjsf/validator-ata, and the form components
   // of rjsf's packages (the default export, or `Form` by name).
+  // The import is read whether or not a form can be compiled here: a use left
+  // on the runtime is reported with the reason (rjsfWhy), since a file the
+  // build passes over in silence reads as one it had nothing to do in.
+  // customizeValidator() builds its validator at run time and is reported too.
   let rjsfName = null
   let rjsfImport = null
+  let rjsfCustomize = null
   const formNames = new Set()
-  const rjsfCompile = ata.rjsfCompiler ? ata.rjsfCompiler(id) : null
-  if (rjsfCompile) {
-    for (const stmt of ast.program.body) {
-      if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') continue
-      const from = stmt.source.value
-      if (from === '@rjsf/validator-ata') {
-        for (const sp of stmt.specifiers) if (sp.type === 'ImportDefaultSpecifier') { rjsfName = sp.local.name; rjsfImport = stmt }
-      } else if (RJSF_FORMS.test(from)) {
-        for (const sp of stmt.specifiers) {
-          if (sp.type === 'ImportDefaultSpecifier') formNames.add(sp.local.name)
-          else if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && (sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value) === 'Form') formNames.add(sp.local.name)
-        }
+  for (const stmt of ast.program.body) {
+    if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') continue
+    const from = stmt.source.value
+    if (from === '@rjsf/validator-ata') {
+      for (const sp of stmt.specifiers) {
+        if (sp.type === 'ImportDefaultSpecifier') { rjsfName = sp.local.name; rjsfImport = stmt }
+        else if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && (sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value) === 'customizeValidator') rjsfCustomize = sp.local.name
+      }
+    } else if (RJSF_FORMS.test(from)) {
+      for (const sp of stmt.specifiers) {
+        if (sp.type === 'ImportDefaultSpecifier') formNames.add(sp.local.name)
+        else if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && (sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value) === 'Form') formNames.add(sp.local.name)
       }
     }
-    if (formNames.size === 0) rjsfName = null
   }
+  const rjsfCompile = rjsfName && formNames.size > 0 && ata.rjsfCompiler ? ata.rjsfCompiler(id) : null
+  // Why no form of this file can be compiled, or null when one can.
+  // A file with no Form is reported as such first: that holds whatever
+  // @rjsf/validator-ata it resolves.
+  const rjsfFileWhy = formNames.size === 0
+    ? 'it is not given to a Form of @rjsf/core or an rjsf theme imported in this file, so the build does not see the schema it checks'
+    : !rjsfCompile
+      ? 'the @rjsf/validator-ata this file resolves cannot write a precompiled validator here (that needs its lib/createPrecompiledValidator.js, from 6.11.0, compiling with an ata-validator that writes errors in the runtime\'s order, from 1.59.0)'
+      : null
   // zodResolver(schema) with zod under one name: read where the IR writes the
   // check and the file resolves what the written resolver imports.
   const zodOn = !!(options && options.ir && ata.ir && ata.Validator)
@@ -1246,7 +1259,7 @@ export function compileAway(code, id, ata, options) {
   const wantParse = zodOn && mayParse
   let zodFile = wantResolver || wantParse ? readZodFile(ast, false) : null
   if (zodFile && !(wantResolver && zodFile.resolver) && !wantParse) zodFile = null
-  if (!validatorName && !resolverName && !rjsfName && !schemaOfName && !zodFile) return null
+  if (!validatorName && !resolverName && !rjsfName && !rjsfCustomize && !schemaOfName && !zodFile) return null
   let tName = null
   for (const stmt of ast.program.body) {
     if (stmt.type !== 'ImportDeclaration' || stmt.source.value !== 'ata-validator/t' || stmt.importKind === 'type') continue
@@ -1278,6 +1291,7 @@ export function compileAway(code, id, ata, options) {
   if (validatorName && declared.get(validatorName) !== 1) validatorName = null
   if (resolverName && declared.get(resolverName) !== 1) resolverName = null
   if (rjsfName && declared.get(rjsfName) !== 1) rjsfName = null
+  if (rjsfCustomize && declared.get(rjsfCustomize) !== 1) rjsfCustomize = null
   if (schemaOfName && declared.get(schemaOfName) !== 1) schemaOfName = null
   // Every schemaOf<T>() call gets its schema now, or the build stops.
   const typeSchemas = new Map()
@@ -1295,7 +1309,7 @@ export function compileAway(code, id, ata, options) {
       typeSchemas.set(call, typeSchema(id, t.typeName.name))
     }
   }
-  if (!validatorName && !resolverName && !rjsfName && typeSchemas.size === 0 && !zodFile) return null
+  if (!validatorName && !resolverName && !rjsfName && !rjsfCustomize && typeSchemas.size === 0 && !zodFile) return null
   const consumers = new Set([validatorName, resolverName].filter(Boolean))
   // The rjsf forms that can take a precompiled validator: `validator={<the
   // import>}` and `schema={...}` on an rjsf form element without spread
@@ -1303,20 +1317,22 @@ export function compileAway(code, id, ata, options) {
   // not change the schema it is given.
   const forms = []
   const rjsfSchemaAttrs = new Set()
-  if (rjsfName) {
+  // Each use of the import left on the runtime, with the reason, for the
+  // report (written out after the forms are compiled, below).
+  const rjsfWhy = new Map()
+  if (rjsfName && !rjsfFileWhy) {
     for (const r of refs) {
       if (r.node.name !== rjsfName) continue
       const container = r.parent
       const attr = container && container.type === 'JSXExpressionContainer' ? container.__parent : null
-      if (!attr || attr.type !== 'JSXAttribute' || attr.name.type !== 'JSXIdentifier' || attr.name.name !== 'validator') continue
+      if (!attr || attr.type !== 'JSXAttribute' || attr.name.type !== 'JSXIdentifier' || attr.name.name !== 'validator') { rjsfWhy.set(r.node, 'it is used other than as validator={...} on an rjsf Form, so the runtime validator stays'); continue }
       const el = attr.__parent
-      if (!el || el.type !== 'JSXOpeningElement' || el.name.type !== 'JSXIdentifier' || !formNames.has(el.name.name) || declared.get(el.name.name) !== 1) continue
-      if (el.attributes.some((a) => a.type === 'JSXSpreadAttribute')) continue
+      if (!el || el.type !== 'JSXOpeningElement' || el.name.type !== 'JSXIdentifier' || !formNames.has(el.name.name) || declared.get(el.name.name) !== 1) { rjsfWhy.set(r.node, 'the element it is given to is not a Form of @rjsf/core or an rjsf theme imported in this file'); continue }
+      if (el.attributes.some((a) => a.type === 'JSXSpreadAttribute')) { rjsfWhy.set(r.node, 'the Form has a spread attribute, which can set its schema'); continue }
       const schemaAttrs = el.attributes.filter((a) => a.name.type === 'JSXIdentifier' && a.name.name === 'schema')
-      if (schemaAttrs.length !== 1 || !schemaAttrs[0].value || schemaAttrs[0].value.type !== 'JSXExpressionContainer') continue
+      if (schemaAttrs.length !== 1 || !schemaAttrs[0].value || schemaAttrs[0].value.type !== 'JSXExpressionContainer' || schemaAttrs[0].value.expression.type === 'JSXEmptyExpression') { rjsfWhy.set(r.node, 'the Form does not have one schema={...} attribute'); continue }
       const schemaAttr = schemaAttrs[0].value
-      if (schemaAttr.expression.type === 'JSXEmptyExpression') continue
-      forms.push({ container, schemaAttr })
+      forms.push({ container, schemaAttr, ref: r.node })
       rjsfSchemaAttrs.add(schemaAttr)
     }
   }
@@ -1683,13 +1699,13 @@ export function compileAway(code, id, ata, options) {
     }
   }
   const rjsfDone = []
-  for (const { container, schemaAttr } of forms) {
+  for (const { container, schemaAttr, ref } of forms) {
     const schema = staticValue(schemaAttr.expression, ctx)
-    if (schema === NOT_STATIC || schema === null || typeof schema !== 'object' || Array.isArray(schema)) continue
+    if (schema === NOT_STATIC || schema === null || typeof schema !== 'object' || Array.isArray(schema)) { rjsfWhy.set(ref, 'the Form\'s schema is not an object the build can read, or it is changed after it is written'); continue }
     const text = JSON.stringify(schema)
     let src = null
     try { src = rjsfCompile(schema) } catch { src = null }
-    if (typeof src !== 'string' || !src.includes('module.exports')) continue
+    if (typeof src !== 'string' || !src.includes('module.exports')) { rjsfWhy.set(ref, 'rjsf\'s compiler wrote no module for the Form\'s schema'); continue }
     const index = modules.length
     // rjsf's runtime validator checks a copy of the form data
     // (cloneForValidation), so filling defaults never touches the form's own
@@ -1699,6 +1715,21 @@ export function compileAway(code, id, ata, options) {
     s.overwrite(container.expression.start, container.expression.end, `__ataRjsf${index}`)
     rjsfDone.push(container.expression)
     done.add(container.expression)
+  }
+  // The rjsf validators left on the runtime, in the report beside the
+  // validators kept there.
+  if (options && Array.isArray(options.kept)) {
+    // A shorthand property's key and value are one use.
+    const at = new Set()
+    const rjsfKeep = (node, name, reason) => { if (at.has(node.start)) return; at.add(node.start); options.kept.push({ line: node.loc ? node.loc.start.line : null, reason: `rjsf validator \`${name}\`: ${reason}` }) }
+    for (const r of refs) {
+      if (rjsfName && r.node.name === rjsfName) {
+        const why = rjsfFileWhy || rjsfWhy.get(r.node)
+        if (why) rjsfKeep(r.node, rjsfName, why)
+      } else if (rjsfCustomize && r.node.name === rjsfCustomize) {
+        rjsfKeep(r.node, rjsfCustomize, 'customizeValidator() from @rjsf/validator-ata builds its validator at run time; only the default export given to an rjsf Form is compiled')
+      }
+    }
   }
   // Every `new Validator(...)` the file keeps on the runtime, with the reason,
   // for the build's report: the one place a reader learns why the runtime is

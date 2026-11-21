@@ -1,5 +1,5 @@
 // What the build would do with a project, without building it: every
-// `zodResolver(...)` and `new Validator(...)` call under a directory, whether
+// `zodResolver(...)`, `new Validator(...)` and @rjsf/validator-ata use under a directory, whether
 // the plugin compiles it away, and where it does not, why. It runs the
 // plugin's own transform on each source file and throws the output away, so
 // it says what a build says. Nothing is written.
@@ -23,7 +23,7 @@ function sources (root) {
       if (!e.isFile() || !SOURCE.test(e.name)) continue
       let code
       try { if (fs.statSync(p).size > 1 << 20) continue; code = fs.readFileSync(p, 'utf8') } catch { continue }
-      if (code.includes('@hookform/resolvers/zod') || code.includes('ata-validator') || code.includes('.safeParse(')) out.push([p, code])
+      if (code.includes('@hookform/resolvers/zod') || code.includes('ata-validator') || code.includes('@rjsf/validator-ata') || code.includes('.safeParse(')) out.push([p, code])
     }
   }
   walk(root, 0)
@@ -71,7 +71,7 @@ export function render (r) {
   }
   const v = r.validators.compiled + r.validators.kept.length
   if (v) {
-    out.push(`new Validator / ataResolver: ${r.validators.compiled} of ${v} would be compiled at build time.`)
+    out.push(`new Validator / ataResolver / rjsf validator: ${r.validators.compiled} of ${v} would be compiled at build time.`)
     for (const k of r.validators.kept) out.push(`  ${k.file}:${k.line}  ${k.reason}`)
   }
   for (const f of r.failed) out.push(`  ${f.file}  could not be read: ${f.error}`)

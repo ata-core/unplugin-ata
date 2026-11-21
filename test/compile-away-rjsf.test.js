@@ -83,8 +83,10 @@ export { schema }
 
 function rewrite(code, root = dir) {
   const file = path.join(root, `entry-${n++}.jsx`)
-  return { out: compileAway(code, file, ata, {}), file }
+  const kept = []
+  return { out: compileAway(code, file, ata, { kept }), file, kept }
 }
+const rjsfKept = (kept) => kept.filter((k) => k.reason.startsWith('rjsf validator '))
 
 // Bundles the rewritten entry and returns its exports.
 async function run(code, file) {
@@ -99,8 +101,9 @@ const DOCS = [{}, { email: 'a@b.co', name: 'Al' }, { email: 'x', name: 'A', age:
 
 describe('rjsf form validators compiled away', () => {
   it('a form with a schema the build can read gets a precompiled validator, errors in the runtime order', { skip: needsOrder }, async () => {
-    const { out, file } = rewrite(ENTRY())
+    const { out, file, kept } = rewrite(ENTRY())
     assert.ok(out, 'rewritten')
+    assert.deepEqual(rjsfKept(kept), [], 'nothing reported as kept')
     assert.ok(!out.code.includes("from '@rjsf/validator-ata'"), 'the runtime validator import is gone')
     assert.ok(out.code.includes("from '@rjsf/validator-ata/lib/createPrecompiledValidator.js'"))
     const mod = await run(out.code, file)
@@ -150,17 +153,72 @@ export const el = <Form schema={Signup} validator={validator} />
     assert.ok(out.code.includes("import validator from '@rjsf/validator-ata'"))
   })
 
-  for (const [name, opts] of [
-    ['a spread attribute', { attrs: ' {...rest}', before: 'const rest = {}' }],
-    ['a component that is not an rjsf form', { tag: 'MyForm', imports: 'function MyForm() {}' }],
-    ['a schema changed after it is written', { before: "schema.required = ['age']" }],
-    ['a schema the build cannot read', { schema: 'makeSchema()', before: 'function makeSchema() { return {} }' }],
+  for (const [name, opts, why] of [
+    ['a spread attribute', { attrs: ' {...rest}', before: 'const rest = {}' }, /spread attribute/],
+    ['a component that is not an rjsf form', { tag: 'MyForm', imports: 'function MyForm() {}' }, /not given to a Form of @rjsf\/core or an rjsf theme imported in this file/],
+    ['a component that is not an rjsf form, beside one that is', { tag: 'MyForm', imports: "import Form from '@rjsf/core'\nfunction MyForm() {}" }, /element it is given to is not a Form/],
+    ['a schema changed after it is written', { before: "schema.required = ['age']" }, /schema is not an object the build can read, or it is changed/],
+    ['a schema the build cannot read', { schema: 'makeSchema()', before: 'function makeSchema() { return {} }' }, /schema is not an object the build can read/],
   ]) {
-    it(`stays on the runtime for ${name}`, () => {
-      const { out } = rewrite(ENTRY(opts))
+    it(`stays on the runtime for ${name}, and says why`, { skip: needsOrder }, () => {
+      const code = ENTRY(opts)
+      const { out, kept } = rewrite(code)
       assert.ok(!out || !out.code.includes('__ataRjsf'), 'not rewritten')
+      const k = rjsfKept(kept)
+      assert.equal(k.length, 1, JSON.stringify(kept))
+      assert.equal(k[0].line, code.split('\n').findIndex((l) => l.startsWith('export const el')) + 1, 'the line of validator={...}')
+      assert.match(k[0].reason, /^rjsf validator `validator`: /)
+      assert.match(k[0].reason, why)
     })
   }
+
+  it('reports a validator handed on in a file with no rjsf Form, as a playground passes its validators to a component', { skip: needsOrder }, () => {
+    const code = `import { Theme } from '@rjsf/core'
+import ataValidator, { customizeValidator } from '@rjsf/validator-ata'
+const coerce = customizeValidator({ ataOptionsOverrides: { coerceTypes: true } })
+export const validators = { ATA: ataValidator, coerce, Theme }
+`
+    const { out, kept } = rewrite(code)
+    assert.ok(!out || !out.code.includes('__ataRjsf'), 'not rewritten')
+    const k = rjsfKept(kept)
+    assert.equal(k.length, 2, JSON.stringify(kept))
+    assert.equal(k[0].line, 3)
+    assert.match(k[0].reason, /^rjsf validator `customizeValidator`: customizeValidator\(\) from @rjsf\/validator-ata builds its validator at run time/)
+    assert.equal(k[1].line, 4)
+    assert.match(k[1].reason, /^rjsf validator `ataValidator`: it is not given to a Form/)
+  })
+
+  it('reports another use of the validator beside a compiled form, once for a shorthand property', { skip: needsOrder }, () => {
+    const { out, kept } = rewrite(ENTRY({ before: 'export const other = { validator }' }))
+    assert.ok(out && out.code.includes('__ataRjsf0'), 'the form is compiled')
+    const k = rjsfKept(kept)
+    assert.equal(k.length, 1, JSON.stringify(kept))
+    assert.equal(k[0].line, 5)
+    assert.match(k[0].reason, /used other than as validator=\{\.\.\.\} on an rjsf Form/)
+  })
+
+  it('the scan reads a file that names only @rjsf/validator-ata and lists what it leaves on the runtime', { skip: needsOrder }, async () => {
+    const app = path.join(dir, `scan-app-${n++}`)
+    await fs.mkdir(app)
+    await fs.writeFile(path.join(app, 'app.jsx'), `import ataValidator from '@rjsf/validator-ata'
+export const validators = { ATA: ataValidator }
+`)
+    await fs.writeFile(path.join(app, 'form.jsx'), `import Form from '@rjsf/core'
+import validator from '@rjsf/validator-ata'
+const h = (type, props) => ({ type, props })
+const schema = ${SCHEMA}
+export const el = <Form schema={schema} validator={validator} />
+`)
+    const { scanProject, render } = await import('../src/scan.js')
+    const r = await scanProject(app)
+    assert.equal(r.files, 2)
+    assert.equal(r.validators.compiled, 1)
+    assert.equal(r.validators.kept.length, 1, JSON.stringify(r.validators.kept))
+    assert.equal(r.validators.kept[0].file, 'app.jsx')
+    assert.equal(r.validators.kept[0].line, '2')
+    assert.match(r.validators.kept[0].reason, /^rjsf validator `ataValidator`: it is not given to a Form/)
+    assert.match(render(r), /rjsf validator: 1 of 2 would be compiled at build time/)
+  })
 
   it('stays on the runtime where the ata-validator rjsf compiles with cannot write the runtime order', async () => {
     const old = await fs.mkdtemp(path.join(here, 'fixtures', 'tmp-rjsf-old-'))
@@ -170,8 +228,11 @@ export const el = <Form schema={Signup} validator={validator} />
       await fs.writeFile(path.join(fake, 'package.json'), JSON.stringify({ name: 'ata-validator', version: '1.58.1', main: 'index.js' }))
       await fs.writeFile(path.join(fake, 'index.js'), "exports.Validator = { bundleStandalone: () => 'function _cpLen(s) { return s.length }\\nmodule.exports = [function () { return { valid: true, errors: [] } }];' }\n")
       await writePackages(old, fake)
-      const { out } = rewrite(ENTRY(), old)
+      const { out, kept } = rewrite(ENTRY(), old)
       assert.ok(!out || !out.code.includes('__ataRjsf'), 'not rewritten')
+      const k = rjsfKept(kept)
+      assert.equal(k.length, 1, JSON.stringify(kept))
+      assert.match(k[0].reason, /cannot write a precompiled validator here/)
     } finally {
       await fs.rm(old, { recursive: true, force: true })
     }
