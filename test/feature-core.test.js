@@ -194,14 +194,16 @@ const fullShim = () => {
   return p
 }
 const asFull = () => ({ name: 'ata-full', setup(b) { b.onResolve({ filter: /^ata-validator$/ }, () => ({ path: fullShim() })) } })
-async function esbuildPage(root, entries, features) {
+async function esbuildPage(root, entries, features, extra = {}, plugin = {}) {
   const { build } = await import('esbuild')
   // Outside the root: the plugin scans the root, and a built bundle there is
   // read as a source of the application.
   const outdir = `${root}-${features === false ? 'full' : 'core'}`
   await fsp.rm(outdir, { recursive: true, force: true })
-  await build({ entryPoints: entries.map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', plugins: [asFull(), esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, features })] })
-  return (e) => path.join(outdir, e.replace(/\.js$/, '.js'))
+  await build({ entryPoints: entries.map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', ...extra, plugins: [asFull(), esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, features, ...plugin })] })
+  const at = (e) => path.join(outdir, e)
+  at.all = () => fs.readdirSync(outdir).map((f) => fs.readFileSync(path.join(outdir, f), 'utf8')).join('\n')
+  return at
 }
 const answers = (v, docs) => docs.map((d) => {
   try {
@@ -219,19 +221,39 @@ describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
     const entries = []
     const docs = []
     let i = 0
+    let withRemotes = 0
+    // The suite's remotes, by the URL a schema names them with.
+    const remotes = {}
+    ;(function collect(d, prefix) {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.isDirectory()) collect(path.join(d, e.name), prefix + e.name + '/')
+        else if (e.name.endsWith('.json')) remotes['http://localhost:1234/' + prefix + e.name] = JSON.parse(fs.readFileSync(path.join(d, e.name), 'utf8'))
+      }
+    })(path.join(V2, 'tests', 'suite', 'remotes'), '')
     for (const [dialect, uri] of [['draft2020-12', 'https://json-schema.org/draft/2020-12/schema'], ['draft7', 'http://json-schema.org/draft-07/schema#']]) {
       for (const f of fs.readdirSync(path.join(suite, dialect)).filter((x) => x.endsWith('.json')).sort()) {
         const groups = JSON.parse(fs.readFileSync(path.join(suite, dialect, f), 'utf8'))
         for (const g of groups) {
-          if (JSON.stringify(g.schema).includes('localhost:1234') || typeof g.schema !== 'object' || g.schema === null) continue
-          // A sample: every third group, options in turn.
-          if ((i++ % 3) !== 0) continue
+          if (typeof g.schema !== 'object' || g.schema === null) continue
+          // Every group that names a remote, the documents it names in the
+          // `schemas` option or through addSchema() in turn; a sample of every
+          // third of the rest, options in turn.
+          const remote = JSON.stringify(g.schema).includes('localhost:1234')
+          if (!remote && (i++ % 3) !== 0) continue
           const schema = '$schema' in g.schema ? g.schema : { $schema: uri, ...g.schema }
           const name = `e${entries.length}.js`
           // The options keep the validator on the runtime (compile-away
           // reproduces useDefaults alone); the instance is read only through
           // its calls.
-          fs.writeFileSync(path.join(root, name), `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)}, ${OPTS[entries.length % OPTS.length]})\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`)
+          let src
+          if (remote) {
+            const docsFor = Object.entries(remotes).map(([k, d]) => d && typeof d === 'object' && !Array.isArray(d) && !d.$id ? { ...d, $id: k } : d)
+            src = entries.length % 2 === 0
+              ? `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)}, { schemas: ${JSON.stringify(Object.fromEntries(Object.entries(remotes)))} })\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
+              : `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)})\n${docsFor.map((d) => `v.addSchema(${JSON.stringify(d)})`).join('\n')}\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
+            withRemotes++
+          } else src = `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)}, ${OPTS[entries.length % OPTS.length]})\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
+          fs.writeFileSync(path.join(root, name), src)
           entries.push(name)
           docs.push(g.tests.map((t) => t.data))
         }
@@ -241,19 +263,25 @@ describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
     const after = await esbuildPage(root, entries, undefined)
     let rewritten = 0
     let compared = 0
+    let refusedBoth = 0
     for (let k = 0; k < entries.length; k++) {
       const code = fs.readFileSync(after(entries[k]), 'utf8')
       if (code.includes('validator-small')) rewritten++
       const a = answers((await import(pathToFileURL(before(entries[k])).href)).api, docs[k])
       const b = answers((await import(pathToFileURL(after(entries[k])).href)).api, docs[k])
-      assert.ok(!JSON.stringify(b).includes('ata2:'), `${entries[k]}: the core refused: ${JSON.stringify(b).match(/ata2:[^"]*/)}`)
+      // The core never asks for a feature. A schema both entries refuse for
+      // something no feature gives (a meta-schema with $vocabulary) stays on
+      // the full entry and is refused the same way there.
+      assert.ok(!/ata2: [^"]*Validator\.use\(/.test(JSON.stringify(b)), `${entries[k]}: the core refused: ${JSON.stringify(b).match(/ata2:[^"]*/)}`)
+      if (JSON.stringify(b).includes('ata2:')) { assert.ok(!code.includes('validator-small'), `${entries[k]} was moved and refused`); refusedBoth++ }
       assert.deepEqual(b, a, `${entries[k]}`)
       compared += docs[k].length
     }
     // Most entries moved; the rest are schemas the core does not take.
     assert.ok(rewritten > entries.length * 0.9, `${rewritten} of ${entries.length} rewritten`)
     assert.ok(compared > 300, `${compared} documents`)
-    t.diagnostic(`${rewritten} of ${entries.length} suite schemas on the core, ${compared} documents answered as the full entry`)
+    assert.ok(withRemotes > 20, `${withRemotes} schemas with remotes`)
+    t.diagnostic(`${rewritten} of ${entries.length} suite schemas on the core (${withRemotes} with remote documents), ${compared} documents answered as the full entry, ${refusedBoth} refused by both entries for a reason no feature gives`)
   })
 
   it('a page that loads the full entry anyway moves nothing to the core', async () => {
@@ -300,16 +328,96 @@ describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
     assert.deepEqual(rows(after.mod), rows(full.mod))
     assert.ok(!JSON.stringify(rows(after.mod)).includes('ata2:'))
   })
+
+  it('only for a browser target, whatever smallFormats says', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'target-'))
+    fs.writeFileSync(path.join(root, 'b.js'), KEPT(SCHEMA, '{ abortEarly: false }'))
+    const node = await esbuildPage(root, ['b.js'], undefined, { platform: 'node' }, { smallFormats: true })
+    assert.doesNotMatch(node('b.js') && fs.readFileSync(node('b.js'), 'utf8'), /validator-small/)
+    const browser = await esbuildPage(root, ['b.js'], undefined, {}, { smallFormats: false })
+    assert.match(fs.readFileSync(browser('b.js'), 'utf8'), /validator-small/)
+  })
+
+  it('a page reached by import() from one that loads the full entry moves nothing', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'lazy-'))
+    fs.writeFileSync(path.join(root, 'a.js'), `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(SCHEMA)}, { richErrors: true })\nexport const a = (d) => v.validate(d)\n`)
+    fs.writeFileSync(path.join(root, 'b.js'), KEPT(SCHEMA, '{ abortEarly: false }'))
+    fs.writeFileSync(path.join(root, 'page.js'), "import { a } from './a.js'\nexport const later = () => import('./b.js')\nexport { a }\n")
+    fs.writeFileSync(path.join(root, 'other.js'), "export const later = () => import('./b.js')\n")
+    const after = await esbuildPage(root, ['page.js'], undefined, { splitting: true })
+    assert.doesNotMatch(after.all(), /validator-small/)
+    // From a page without the full entry, the lazy page moves.
+    const alone = await esbuildPage(root, ['other.js'], undefined, { splitting: true })
+    assert.match(alone.all(), /validator-small/)
+  })
+
+  it('ataResolver rewritten answers as ataResolver on the full entry', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'resolver-'))
+    fs.writeFileSync(path.join(root, 'form.js'), `import { ataResolver } from '@hookform/resolvers/ata-validator'
+const schema = { type: 'object', required: ['name', 'email', 'phone'], properties: { name: { type: 'string', minLength: 2 }, email: { type: 'string', format: 'email' }, phone: { type: 'string', format: 'phone' }, tags: { type: 'array', items: { type: 'string', minLength: 2 }, uniqueItems: true }, newsletter: { type: 'boolean', default: false } }, additionalProperties: false }
+export const resolver = ataResolver(schema, { formats: { phone: (s) => /^\\+?[0-9 ]{7,15}$/.test(s) } })
+export const raw = ataResolver(schema, { formats: { phone: (s) => /^\\+?[0-9 ]{7,15}$/.test(s) } }, { raw: true })
+`)
+    const before = await esbuildPage(root, ['form.js'], false)
+    const after = await esbuildPage(root, ['form.js'], undefined)
+    assert.doesNotMatch(fs.readFileSync(before('form.js'), 'utf8'), /validator-small/)
+    assert.match(fs.readFileSync(after('form.js'), 'utf8'), /validator-small/)
+    const a = await import(pathToFileURL(before('form.js')).href)
+    const b = await import(pathToFileURL(after('form.js')).href)
+    const values = [{ name: 'Al', email: 'a@b.co', phone: '+90 555 1234567' }, { name: 'A', email: 'nope', phone: 'x', tags: ['ab', 'ab', 'c'] }, { extra: 1 }]
+    for (const criteriaMode of ['firstError', 'all']) {
+      for (const shouldUseNativeValidation of [false, true]) {
+        const o = { fields: {}, criteriaMode, shouldUseNativeValidation }
+        for (const v of values) {
+          for (const k of ['resolver', 'raw']) {
+            const x = await a[k](structuredClone(v), undefined, o)
+            const y = await b[k](structuredClone(v), undefined, o)
+            assert.deepEqual(y, x, `${k} ${criteriaMode} ${JSON.stringify(v)}`)
+            assert.ok(!JSON.stringify(y).includes('ata2:'))
+          }
+        }
+      }
+    }
+  })
+
+  for (const name of ['webpack', 'rspack']) {
+    it(`${name}: a form left on the runtime gets the core and answers as the full entry`, async () => {
+      const root = await fsp.mkdtemp(path.join(dir, `${name}-`))
+      fs.writeFileSync(path.join(root, 'form.js'), KEPT(SCHEMA, "{ formats: { color: (s) => /^#[0-9a-f]{6}$/i.test(s) } }"))
+      const bundler = name === 'rspack' ? (await import('@rspack/core')).rspack : (await import('webpack')).default
+      const unplugin = (await import('../src/index.js')).default
+      const run = async (features) => {
+        const out = `${root}-${features === false ? 'full' : 'core'}`
+        await new Promise((resolve, reject) => bundler({ mode: 'production', context: root, entry: path.join(root, 'form.js'), experiments: { outputModule: true }, output: { path: out, filename: 'out.mjs', library: { type: 'module' } }, optimization: { minimize: false }, resolve: { alias: { 'ata-validator$': fullShim() } }, plugins: [unplugin[name]({ schemas: 'none/*.json', verify: false, report: false, features })] }, (err, stats) => err ? reject(err) : stats.hasErrors() ? reject(new Error(stats.toString({ errors: true, all: false }))) : resolve()))
+        const code = fs.readFileSync(path.join(out, 'out.mjs'), 'utf8')
+        return { code, mod: await import(pathToFileURL(path.join(out, 'out.mjs')).href) }
+      }
+      const full = await run(false)
+      const after = await run(undefined)
+      assert.ok(!/function stubTable/.test(full.code), 'the full entry has no refusal table')
+      assert.ok(/function stubTable/.test(after.code), 'the core bundle has its refusal table')
+      const docs = [{ email: 'a@b.co', tags: ['x', 'y'] }, { email: 'nope', tags: ['x', 'x'], site: 'not a uri' }, {}, null]
+      const rows = (m) => docs.map((d) => { try { const r = m.check(structuredClone(d)); return [r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath, e.message])] } catch (e) { return ['throw', e.message] } })
+      assert.deepEqual(rows(after.mod), rows(full.mod))
+      assert.ok(!JSON.stringify(rows(after.mod)).includes('ata2:'))
+    })
+  }
 })
 
 describe('an ata-validator without the 2.0 core', () => {
-  it('is left as it is', async () => {
-    const f = path.join(here, 'fixtures', 'nm', 'probe.js')
-    assert.equal(await featureCoreFor(f), null)
-    const src = KEPT(SCHEMA, "{ formats: { color: (s) => s[0] === '#' } }")
-    const a = compileAway(src, f, ata, { ir: true })
-    const b = compileAway(src, f, ata, { ir: true, featureCore: await featureCoreFor(f) })
-    assert.equal(a, null)
-    assert.equal(b, null)
+  it('is left as it is: the same bundle with the option on and off', async () => {
+    // The fixture resolves this package's own ata-validator, a 1.x release.
+    const root = await fsp.mkdtemp(path.join(here, 'fixtures', 'tmp-core1x-'))
+    try {
+      const f = path.join(root, 'b.js')
+      assert.equal(await featureCoreFor(f), null)
+      fs.writeFileSync(f, KEPT(SCHEMA, "{ formats: { color: (s) => s[0] === '#' } }"))
+      fs.writeFileSync(path.join(root, 'r.js'), "import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const r = ataResolver({ type: 'object', properties: { e: { type: 'string', format: 'email' } } }, { formats: { x: (s) => true } })\n")
+      const { build } = await import('esbuild')
+      const out = async (features) => (await build({ entryPoints: [f, path.join(root, 'r.js')], absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir: root + '-out', write: false, logLevel: 'silent', plugins: [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, features })] })).outputFiles.map((o) => o.text).join('\n')
+      const on = await out(undefined)
+      assert.equal(on, await out(false))
+      assert.doesNotMatch(on, /plugin-core|validator-small/)
+    } finally { await fsp.rm(root, { recursive: true, force: true }) }
   })
 })

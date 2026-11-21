@@ -133,11 +133,15 @@ async function coreFilesFor(session, api, browser, userOptions) {
     if (files.has(id) || !s.some(keepsFull)) continue
     try { files.set(id, fs.readFileSync(id, 'utf8')) } catch { full.add(id) }
   }
+  // The copy each file resolves; with none that has the core (every 1.x
+  // release), nothing is read further.
+  const cores = new Map()
+  for (const id of files.keys()) { let c = null; try { c = await featureCoreFor(id) } catch { c = null } cores.set(id, c) }
+  if (![...cores.values()].some(Boolean)) return out
   const ir = userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true)
   const ata = cachedApi(session, api)
   for (const [id, code] of files) {
-    let core = null
-    try { core = await featureCoreFor(id) } catch { core = null }
+    const core = cores.get(id)
     const coreOut = {}
     let written = code
     try {
@@ -148,12 +152,32 @@ async function coreFilesFor(session, api, browser, userOptions) {
     if (coreOut.names) out.add(id)
     else if (importsOf(written).s.some(keepsFull)) full.add(id)
   }
+  // A load reached by import() from a load that holds the full entry finds
+  // it loaded already: the core there would come on top of it.
+  const parents = new Map()
+  for (const [root, reach] of session.loads) {
+    for (const f of reach) {
+      const imp = sources.imports.get(f)
+      if (!imp) continue
+      for (const spec of imp.d) {
+        const t = session.resolveImport(spec, f)
+        if (!t || t === root || !session.loads.has(t)) continue
+        if (!parents.has(t)) parents.set(t, new Set())
+        parents.get(t).add(root)
+      }
+    }
+  }
+  const shared = new Set()
   for (let changed = true; changed;) {
     changed = false
-    for (const reach of session.loads.values()) {
-      let shared = false
-      for (const f of reach) if (full.has(f)) { shared = true; break }
-      if (!shared) continue
+    for (const [root, reach] of session.loads) {
+      if (!shared.has(root)) {
+        let has = [...(parents.get(root) || [])].some((p) => shared.has(p))
+        if (!has) for (const f of reach) if (full.has(f)) { has = true; break }
+        if (!has) continue
+        shared.add(root)
+        changed = true
+      }
       for (const f of reach) if (out.has(f)) { out.delete(f); full.add(f); changed = true }
     }
   }
@@ -187,8 +211,10 @@ export const unpluginFactory = (userOptions = {}) => {
   // webpack and Rspack (the compiler's target), Vite (the ssr flag), esbuild
   // (the platform) and Turbopack (the loader's target); elsewhere the
   // scanner stays.
-  const forBrowser = (hook) => {
-    if (typeof userOptions.smallFormats === 'boolean') return userOptions.smallFormats
+  const forBrowser = (hook) => typeof userOptions.smallFormats === 'boolean' ? userOptions.smallFormats : targetsBrowser(hook)
+  // The target alone, whatever smallFormats says: the 2.0 core is for a
+  // browser build (coreFilesFor).
+  const targetsBrowser = (hook) => {
     if (hook && typeof hook.target === 'string') return hook.target === 'web'
     if (session.compiler) {
       const o = session.compiler.options || {}
@@ -250,7 +276,7 @@ export const unpluginFactory = (userOptions = {}) => {
       session.coreFiles = null
       if (userOptions.compileAway !== false && userOptions.features !== false) {
         const api = await session.api()
-        if (api.compiledModuleFor) session.coreFiles = await coreFilesFor(session, api, forBrowser(null), userOptions)
+        if (api.compiledModuleFor) session.coreFiles = await coreFilesFor(session, api, targetsBrowser(null) && !session.viteServe, userOptions)
       }
     session.tableDecision = false
       const apiForTable = userOptions.compileAway !== false && userOptions.ir !== false ? await session.api() : null
@@ -309,7 +335,7 @@ export const unpluginFactory = (userOptions = {}) => {
       // modules (see compile-away.js, `virtual`), served by load() below.
       const virtual = session.onePass ? (src) => { const id = `ata-compiled:${session.virtual.size}.js`; session.virtual.set(id, src); return id } : undefined
       const coreOut = {}
-      const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && forBrowser(hook) ? await featureCoreFor(file) : null
+      const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
       const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, coreOut })
       if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, core: out && out.core ? out.core : null })
@@ -478,6 +504,7 @@ export const unpluginFactory = (userOptions = {}) => {
         if (!userOptions.root) session.root = config.root || session.root
         session.vite = true
         session.viteSsr = !!(config.build && config.build.ssr)
+        session.viteServe = config.command === 'serve'
         const b = config.build || {}
         const lib = b.lib && b.lib.entry
         const input = (b.rollupOptions && b.rollupOptions.input) || (b.rolldownOptions && b.rolldownOptions.input) || lib
