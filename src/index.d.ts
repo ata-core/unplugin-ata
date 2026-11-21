@@ -72,6 +72,17 @@ export interface Options {
    */
   smallFormats?: boolean | 'auto'
   /**
+   * With an ata-validator that has the 2.0 core (`ata-validator/v2/plugin-core`),
+   * a file whose validators stay on the runtime, but whose schemas, options
+   * and addSchema() documents the build can read, imports that core and
+   * registers only the features its validators need, as ata-validator's
+   * featuresFor() names them. Only for a browser build, and only where
+   * nothing else on the same page loads the full entry. An ata-validator
+   * without the core is left as it is. `false` keeps the full entry.
+   * @default true
+   */
+  features?: boolean
+  /**
    * `zodResolver(schema)` from @hookform/resolvers/zod is compiled away where
    * the schema is written in the file from parts the build carries, and zod
    * leaves that page's bundle; the written resolver is held to zod at build

@@ -13,6 +13,7 @@ import { createUnplugin } from 'unplugin'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { compileAway, sharedSavings, sharedPays, tableForms, tableFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts } from './first-load.js'
+import { featureCoreFor } from './feature-core.js'
 
 const SOURCE = /\.[cm]?[jt]sx?$/
 
@@ -24,6 +25,7 @@ const SOURCE = /\.[cm]?[jt]sx?$/
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.git', '.next', '.nuxt', '.output', '.svelte-kit', '.turbo', '.cache'])
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/
 const COMPONENT = /\.(?:vue|svelte|astro)$/
+const REGISTERS = /\bValidator\s*\.\s*use\s*\(|\.\s*use\s*\(\s*(?:[\w$]+\s*\.\s*)?(?:formats|uri|draft7|defaults|uniqueItems|branchCollapse|richErrors|verbose|errorMessages|metaschemas|coerceTypes|removeAdditional|codegen)\b/
 const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(/
 function scanSources(root) {
   const out = []
@@ -45,6 +47,10 @@ function scanSources(root) {
       // error map): what the build learns from zod is then not what the page
       // would say, so no zodResolver call is replaced (src/zod-resolver.js).
       if (!out.zodConfigured && code.includes('zod') && ZOD_CONFIGURED.test(code)) out.zodConfigured = true
+      // A feature registered by the application's own code goes to the
+      // Validator it imported: a module the build moves to the 2.0 core no
+      // longer has it (coreFilesFor).
+      if (!out.registersFeatures && code.includes('use') && REGISTERS.test(code)) out.registersFeatures = true
       if (source && code.includes('ata-validator')) out.push([code, p])
     }
   }
@@ -101,6 +107,57 @@ function entryList(input) {
   if (Array.isArray(input)) return input.flatMap((x) => typeof x === 'string' ? [x] : x && typeof x === 'object' ? entryList(x.in !== undefined ? x.in : x.import) || [null] : [null])
   if (input && typeof input === 'object') return Object.values(input).flatMap((x) => entryList(x && typeof x === 'object' && !Array.isArray(x) ? (x.import !== undefined ? x.import : x.in) : x) || [null])
   return null
+}
+
+// Whether an import keeps ata-validator's full entry in the bundle: the entry
+// itself, its compat entry, or a package that loads it (a form library's
+// adapter, a resolver), named by ata in its name.
+const ATA_PACKAGE = /(?:^|[/@-])ata(?:[/-]|$)|ata-validator/
+const keepsFull = (spec) => spec === 'ata-validator' || spec === 'ata-validator/compat' || (ATA_PACKAGE.test(spec) && !spec.startsWith('ata-validator/'))
+
+// The files whose validators go to the 2.0 core (src/compile-away.js
+// planCore), decided for what loads together: a page that loads the full
+// entry anyway, through a file the build keeps on it or a package that loads
+// it, would carry the core beside it, so no file of that page moves. A file
+// that stays takes the pages it is on with it, so the loads are read again
+// until none changes. Nothing moves where the application registers a
+// feature itself, or where the code does not go to a browser.
+async function coreFilesFor(session, api, browser, userOptions) {
+  const sources = scanOnce(session)
+  const out = new Set()
+  if (!browser || sources.registersFeatures) return out
+  const full = new Set()
+  const files = new Map(sources.map(([code, id]) => [path.resolve(id), code]))
+  // Files that import a package that loads ata-validator without naming it.
+  for (const [id, { s }] of sources.imports) {
+    if (files.has(id) || !s.some(keepsFull)) continue
+    try { files.set(id, fs.readFileSync(id, 'utf8')) } catch { full.add(id) }
+  }
+  const ir = userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true)
+  const ata = cachedApi(session, api)
+  for (const [id, code] of files) {
+    let core = null
+    try { core = await featureCoreFor(id) } catch { core = null }
+    const coreOut = {}
+    let written = code
+    try {
+      if (code.includes('schemaOf')) await session.typeSchemas.ready()
+      const r = compileAway(code, id, ata, { zodResolver: false, resolveImport: session.resolveImport, table: false, sharedErrors: false, errorFields: userOptions.errorFields, typeSchema: session.typeSchemas.schemaFor, standardConsumers: userOptions.standardConsumers, ir, featureCore: core, coreOut })
+      if (r) written = r.code
+    } catch { full.add(id); continue }
+    if (coreOut.names) out.add(id)
+    else if (importsOf(written).s.some(keepsFull)) full.add(id)
+  }
+  for (let changed = true; changed;) {
+    changed = false
+    for (const reach of session.loads.values()) {
+      let shared = false
+      for (const f of reach) if (full.has(f)) { shared = true; break }
+      if (!shared) continue
+      for (const f of reach) if (out.has(f)) { out.delete(f); full.add(f); changed = true }
+    }
+  }
+  return out
 }
 
 // The scan and the transform compile the same schemas: one compile each.
@@ -187,6 +244,14 @@ export const unpluginFactory = (userOptions = {}) => {
       // smaller (src/compile-away.js tableFormsPay), compiled code otherwise.
       // A file the scan did not see keeps compiled code.
       session.zodConfigured = userOptions.compileAway !== false && userOptions.zodResolver !== false ? scanOnce(session).zodConfigured === true : false
+      // The 2.0 core for the validators left on the runtime, where the
+      // installed ata-validator has it (src/feature-core.js); `features:
+      // false` keeps the full entry.
+      session.coreFiles = null
+      if (userOptions.compileAway !== false && userOptions.features !== false) {
+        const api = await session.api()
+        if (api.compiledModuleFor) session.coreFiles = await coreFilesFor(session, api, forBrowser(null), userOptions)
+      }
     session.tableDecision = false
       const apiForTable = userOptions.compileAway !== false && userOptions.ir !== false ? await session.api() : null
       if (apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && (userOptions.table === undefined || userOptions.table === 'auto')) {
@@ -243,9 +308,11 @@ export const unpluginFactory = (userOptions = {}) => {
       // Under the ahead-of-time compile the compiled modules are virtual .js
       // modules (see compile-away.js, `virtual`), served by load() below.
       const virtual = session.onePass ? (src) => { const id = `ata-compiled:${session.virtual.size}.js`; session.virtual.set(id, src); return id } : undefined
+      const coreOut = {}
+      const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && forBrowser(hook) ? await featureCoreFor(file) : null
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
-      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) })
-      if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0 })
+      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, coreOut })
+      if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, core: out && out.core ? out.core : null })
       return out ? { code: out.code, map: out.map } : null
     },
 
@@ -291,7 +358,9 @@ export const unpluginFactory = (userOptions = {}) => {
       // on that page, not ata-validator's runtime.
       let zod = 0
       const zodKept = []
+      let core = 0
       for (const [file, r] of session.report) {
+        if (r.core) core++
         replaced += r.replaced
         zod += r.zod || 0
         if (r.kinds) for (const k of Object.keys(kinds)) kinds[k] += r.kinds[k] || 0
@@ -302,6 +371,7 @@ export const unpluginFactory = (userOptions = {}) => {
         session.logger?.info?.(`[unplugin-ata] zodResolver: ${zod} of ${zod + zodKept.length} call${zod + zodKept.length === 1 ? '' : 's'} compiled at build time${zodKept.length ? `, ${zodKept.length} left as written with zod` : ', zod is out of those files'}`)
         for (const line of zodKept) session.logger?.info?.(`[unplugin-ata] left as written: ${line}`)
       }
+      if (core > 0) session.logger?.info?.(`[unplugin-ata] ${core} file${core === 1 ? '' : 's'} with validators left on the runtime load ata-validator's 2.0 core with only the features those validators need`)
       if (replaced === 0 && kept.length === 0) return
       // What each compiled validator carries, so a reader can tell whether the
       // bundle holds an error pipeline and for which calls.

@@ -64,6 +64,7 @@ import zlib from 'node:zlib'
 import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
 import { readsOnlyPlainFields } from './error-use.js'
+import { featureImport } from './feature-core.js'
 import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, selfCheck, zodFor, readZodFile, readZodModule, schemaSource, usesOf } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
@@ -171,6 +172,8 @@ function readOnlyUse(r, ctx, seen) {
       const c = up.callee
       // `new Validator(...)` and `ataResolver(...)` take the value and end here.
       if (c.type === 'Identifier' && ctx.consumers && ctx.consumers.has(c.name)) return true
+      // `v.addSchema(doc)` on a validator the core rewrite reads (planCore).
+      if (ctx.addSchemaOf && c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && ctx.addSchemaOf.has(c.object.name) && c.property.type === 'Identifier' && c.property.name === 'addSchema') return true
       // `defineSchema(...)` and the t builder hand it on: follow where the call goes.
       const passes = (c.type === 'Identifier' && c.name === ctx.defineSchema) ||
         (ctx.tName && c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && c.object.name === ctx.tName)
@@ -791,6 +794,216 @@ function namesRichErrors(node, ctx) {
   return opts === NOT_STATIC || opts === null || typeof opts !== 'object' || Object.prototype.hasOwnProperty.call(opts, 'richErrors')
 }
 
+// The 2.0 core (src/feature-core.js). A module whose validators compile-away
+// keeps on the runtime, but whose schemas, options and addSchema() documents
+// the build can all read, imports ata-validator's plugin core instead of the
+// full entry and registers, with Validator.use(), the union of what
+// featuresFor() names for each validator. A validator built on the core with
+// exactly those features takes the schema; one without any of them refuses
+// it loudly ("ata2: <name>"), so a set too short would show as an error, but
+// the module is only rewritten where the set cannot be short:
+//   - the module names the full entry only in one import of `Validator` (and
+//     type imports): no other name from it is left in use, no namespace or
+//     default import, no require(), import() or re-export of it, and no
+//     ata-validator subpath but the t builder;
+//   - every use of `Validator` left is `new Validator(schema, options?)`, and
+//     the instance is a const used only through validate(), isValidObject(),
+//     validateJSON(), isValidJSON(), addSchema() with a document the build
+//     reads, or handed to a known Standard Schema consumer. An instance that
+//     escapes (an export, a return, an unknown call) could be given another
+//     document elsewhere;
+//   - `ataResolver(schema, options?, resolverOptions?)` of the hookform
+//     resolvers is modelled here: the resolver below around a core
+//     Validator, as ataResolver builds one. No other wrapper is: rjsf builds
+//     validators for sub-schemas it derives at run time, and a module that
+//     keeps one of its sites (or any other package that loads ata-validator)
+//     stays on the full entry;
+//   - the options are values the build reads, except `formats`, of which only
+//     the names count and only where each is a function written there;
+//   - featuresFor() answers for every validator, a Validator on the core with
+//     every feature registered takes it (a keyword or option no feature
+//     gives keeps the module), and the set has no richErrors: registered,
+//     it would give every other validator in the bundle the rich fields.
+const CORE_METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
+// Packages that load ata-validator themselves: their validators are not the
+// module's to rewrite, and they keep the full entry in the bundle.
+const ATA_PACKAGE = /(?:^|[/@-])ata(?:[/-]|$)|ata-validator/
+const unwrapTS = (n) => { while (n && (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression' || n.type === 'TSTypeAssertion' || n.type === 'ParenthesizedExpression')) n = n.expression; return n }
+const keyName = (k) => k.type === 'Identifier' ? k.name : (k.type === 'StringLiteral' || k.type === 'NumericLiteral') ? String(k.value) : null
+
+// The resolver ataResolver returns, around the Validator it builds: the same
+// field errors from the same error list as src/compile-away.js OWN_RESOLVER,
+// which is ataResolver with the Validator taken out. validate() fills defaults
+// itself, as the resolver's Validator does.
+const CORE_RESOLVER = OWN_RESOLVER.replace(/__ataCompiledResolver/g, '__ataCoreResolver').replace(/__ata(Nest|Native|Append|FieldErrors)\b/g, '__ataR$1')
+
+// The `formats` option as featuresFor() reads it: the names, each with a
+// stand-in check, where every value is a function written in the literal.
+function formatNames(node, ctx) {
+  const n = unwrapTS(node)
+  if (n.type !== 'ObjectExpression') {
+    const v = staticValue(node, ctx)
+    return v !== NOT_STATIC && v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0 ? {} : NOT_STATIC
+  }
+  const out = {}
+  for (const p of n.properties) {
+    const k = (p.type === 'ObjectProperty' || p.type === 'ObjectMethod') && !p.computed ? keyName(p.key) : null
+    if (k === null || k === '__proto__') return NOT_STATIC
+    if (p.type === 'ObjectMethod') { if (p.kind !== 'method') return NOT_STATIC }
+    else { const v = unwrapTS(p.value); if (v.type !== 'ArrowFunctionExpression' && v.type !== 'FunctionExpression') return NOT_STATIC }
+    out[k] = () => true
+  }
+  return out
+}
+
+// Validator options as featuresFor() reads them, undefined for none, or
+// NOT_STATIC.
+function coreOptions(node, ctx) {
+  if (!node) return undefined
+  if (node.type === 'Identifier' && node.name === 'undefined' && !ctx.declared.has('undefined')) return undefined
+  const n = unwrapTS(node)
+  if (n.type === 'ObjectExpression') {
+    const out = {}
+    for (const p of n.properties) {
+      if (p.type !== 'ObjectProperty' || p.computed) return NOT_STATIC
+      const k = keyName(p.key)
+      if (k === null || k === '__proto__') return NOT_STATIC
+      const v = k === 'formats' ? formatNames(p.value, ctx) : staticValue(p.value, ctx)
+      if (v === NOT_STATIC) return NOT_STATIC
+      out[k] = v
+    }
+    return out
+  }
+  const v = staticValue(node, ctx)
+  return v === NOT_STATIC || v === null || typeof v !== 'object' || Array.isArray(v) ? NOT_STATIC : v
+}
+
+// Every string literal of the program, with its parent.
+function stringLiterals(ast, value) {
+  const out = []
+  const visit = (node, parent) => {
+    if (node.type === 'StringLiteral' && node.value === value) out.push({ node, parent })
+    for (const [c] of children(node)) visit(c, node)
+  }
+  visit(ast.program, null)
+  return out
+}
+
+// What the core rewrite would do with the module: { names, validators,
+// resolvers } or { skip: reason }. `replaced(node)` tells whether compile-away
+// already took the node out.
+function planCore(ast, ctx, refs, names, core, ata, id, replaced) {
+  const { validatorName, importDecl, resolverName, resolverImport } = names
+  const skip = (reason) => ({ skip: reason })
+  // How the module names ata-validator and the packages around it.
+  for (const { parent } of stringLiterals(ast, 'ata-validator')) {
+    if (!parent || parent.type !== 'ImportDeclaration' || (parent !== importDecl && parent.importKind !== 'type')) return skip('ata-validator is named here other than by one import of Validator')
+  }
+  for (const stmt of ast.program.body) {
+    if (stmt.type === 'ExportAllDeclaration' || (stmt.type === 'ExportNamedDeclaration' && stmt.source)) {
+      if (ATA_PACKAGE.test(stmt.source.value) && stmt.exportKind !== 'type') return skip(`the module re-exports ${stmt.source.value}`)
+      continue
+    }
+    if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') continue
+    const from = stmt.source.value
+    if (from === 'ata-validator') {
+      for (const sp of stmt.specifiers) {
+        if (sp.importKind === 'type') continue
+        if (sp.type !== 'ImportSpecifier') return skip('ata-validator is imported as a namespace or a default')
+        const imported = sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value
+        if (imported === 'Validator' && sp.local.name === validatorName) continue
+        if (refs.some((r) => r.node.name === sp.local.name && !replaced(r.node))) return skip(`${imported} from ata-validator is used at run time`)
+      }
+      continue
+    }
+    if (from === 'ata-validator/t') continue
+    if (stmt === resolverImport) continue
+    if (ATA_PACKAGE.test(from) && stmt.specifiers.some((sp) => sp.importKind !== 'type' && refs.some((r) => r.node.name === sp.local.name && !replaced(r.node)))) return skip(`${from} keeps its own ata-validator`)
+    if (ATA_PACKAGE.test(from) && stmt.specifiers.length === 0) return skip(`${from} is imported for its effects`)
+  }
+  // The sites: every use of Validator and of ataResolver left.
+  const validators = []
+  const instances = new Map()
+  if (validatorName) {
+    for (const r of refs) {
+      if (r.node.name !== validatorName || replaced(r.node)) continue
+      const expr = r.parent
+      if (!expr || expr.type !== 'NewExpression' || r.key !== 'callee') return skip('Validator is used other than as `new Validator(...)`')
+      if (expr.arguments.length < 1 || expr.arguments.length > 2 || expr.arguments.some((a) => a.type === 'SpreadElement')) return skip('a `new Validator(...)` does not have one schema and at most one options object')
+      const up = expr.__parent
+      if (up && up.type === 'VariableDeclarator' && up.init === expr && up.id.type === 'Identifier' && up.__parent && up.__parent.type === 'VariableDeclaration' && up.__parent.kind === 'const' && !(up.__parent.__parent && up.__parent.__parent.type === 'ExportNamedDeclaration') && ctx.declared.get(up.id.name) === 1) {
+        instances.set(up.id.name, expr)
+        validators.push({ expr, name: up.id.name, docs: [] })
+      } else if (up && (up.type === 'MemberExpression' || up.type === 'OptionalMemberExpression') && up.object === expr && !up.computed && up.property.type === 'Identifier' && CORE_METHODS.has(up.property.name) && up.__parent && up.__parent.type === 'CallExpression' && up.__parent.callee === up) {
+        validators.push({ expr, name: null, docs: [] })
+      } else return skip('a validator is not a const of its own or a call on the new instance')
+    }
+  }
+  // Each instance's uses, and the documents given to addSchema().
+  const addSchemaOf = new Set(instances.keys())
+  const vctx = { ...ctx, addSchemaOf }
+  for (const v of validators) {
+    if (v.name === null) continue
+    for (const r of refs) {
+      if (r.node.name !== v.name) continue
+      const p = r.parent
+      const member = p && (p.type === 'MemberExpression' || p.type === 'OptionalMemberExpression') && r.key === 'object' && !p.computed && p.property.type === 'Identifier'
+      const call = member && p.__parent && (p.__parent.type === 'CallExpression' || p.__parent.type === 'OptionalCallExpression') && p.__parent.callee === p ? p.__parent : null
+      if (call && CORE_METHODS.has(p.property.name)) continue
+      if (call && p.property.name === 'addSchema' && call.arguments.length === 1 && call.arguments[0].type !== 'SpreadElement') { v.docs.push(call.arguments[0]); continue }
+      const to = handedTo(r)
+      if (to !== null && isStandardConsumer(to.callee, ctx)) continue
+      return skip(`\`${v.name}\` is used other than through validate(), isValidObject(), validateJSON(), isValidJSON() or addSchema(), so another document could reach it`)
+    }
+  }
+  const resolvers = []
+  if (resolverImport) {
+    for (const sp of resolverImport.specifiers) {
+      if (sp.importKind === 'type') continue
+      if (sp.local.name !== resolverName && refs.some((r) => r.node.name === sp.local.name && !replaced(r.node))) return skip(`${resolverImport.source.value} is used other than through ataResolver`)
+    }
+    if (resolverName) {
+      for (const r of refs) {
+        if (r.node.name !== resolverName || replaced(r.node)) continue
+        const call = r.parent
+        if (!call || call.type !== 'CallExpression' || r.key !== 'callee' || call.arguments.length < 1 || call.arguments.length > 3 || call.arguments.some((a) => a.type === 'SpreadElement')) return skip('ataResolver is used other than as a call with a schema and options')
+        const ro = call.arguments[2]
+        if (ro && !(ro.type === 'Identifier' && ro.name === 'undefined' && !ctx.declared.has('undefined'))) {
+          const v = staticValue(ro, ctx)
+          if (v === NOT_STATIC || v === null || typeof v !== 'object' || Array.isArray(v) || Object.entries(v).some(([k, x]) => k !== 'raw' || typeof x !== 'boolean')) return skip("ataResolver's own options are not a literal `{ raw: <boolean> }`")
+        }
+        resolvers.push({ call, expr: call, docs: [] })
+      }
+      if (resolvers.length && !(ata.zodResolverReady && ata.zodResolverReady(id))) return skip('@hookform/resolvers and react-hook-form do not resolve from this file')
+    }
+  }
+  if (validators.length === 0 && resolvers.length === 0) return skip('no validator is left on the runtime')
+  // What each one needs.
+  const need = new Set()
+  for (const site of validators.concat(resolvers)) {
+    const args = site.expr.arguments
+    const schema = staticValue(args[0], vctx)
+    if (schema === NOT_STATIC) return skip('a schema is not a value the build can read')
+    const opts = coreOptions(args[1], vctx)
+    if (opts === NOT_STATIC) return skip('the options are not values the build can read (custom formats count only as functions written in the literal)')
+    const docs = []
+    for (const d of site.docs) {
+      const doc = staticValue(d, vctx)
+      if (doc === NOT_STATIC) return skip('a document given to addSchema() is not a value the build can read')
+      docs.push(doc)
+    }
+    let got
+    try {
+      core.check(structuredClone(schema), opts && { ...opts }, docs.map((d) => structuredClone(d)))
+      got = core.featuresFor(schema, opts, docs.length ? docs : undefined)
+    } catch (e) { return skip(`ata-validator refuses a schema: ${String(e && e.message).slice(0, 120)}`) }
+    for (const n of got) need.add(n)
+  }
+  if (need.has('richErrors')) return skip('richErrors, which registered would give every validator of the bundle the rich error fields')
+  for (const n of need) if (!core.files.has(n)) return skip(`the feature ${n} has no file the build can import`)
+  return { names: [...need].sort(), validators, resolvers }
+}
+
 export function compileAway(code, id, ata, options) {
   const errorFields = options && options.errorFields === 'all' ? 'all' : 'auto'
   const sharedErrors = options && options.sharedErrors !== undefined ? options.sharedErrors : 'auto'
@@ -1371,12 +1584,35 @@ export function compileAway(code, id, ata, options) {
     s.overwrite(call.start, call.end, `JSON.parse(${JSON.stringify(JSON.stringify(schema))})`)
     done.add(call)
   }
-  if (done.size === 0) return null
+  // The validators left on the runtime: the 2.0 core and the features they
+  // need, where the copy of ata-validator the file resolves has the core
+  // (options.featureCore, src/feature-core.js) and the module qualifies
+  // (planCore). `options.coreOut` hears what was decided.
+  const core = options && options.featureCore && !virtual ? options.featureCore : null
+  let plan = null
+  if (core) {
+    const inDone = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
+    plan = planCore(ast, ctx, refs, { validatorName, importDecl, resolverName, resolverImport }, core, ata, id, inDone)
+    if (options.coreOut && typeof options.coreOut === 'object') { if (plan.skip) options.coreOut.skip = plan.skip; else options.coreOut.names = plan.names }
+    if (plan.skip) plan = null
+  }
+  if (done.size === 0 && !plan) return null
+  // ataResolver(schema, options, resolverOptions) becomes the resolver around
+  // a core Validator built from the same arguments, as ataResolver builds it.
+  const coreDone = new Set()
+  if (plan) {
+    for (const { call } of plan.resolvers) {
+      s.overwrite(call.callee.start, call.callee.end, '__ataCoreResolver')
+      s.appendLeft(call.arguments[0].start, 'new __ataCore(')
+      s.appendRight((call.arguments[1] || call.arguments[0]).end, ')')
+      coreDone.add(call.callee)
+    }
+  }
 
   // `Validator`, and `defineSchema` when it only wrapped a replaced schema,
   // leave the import once nothing else uses them, and the import goes when it
   // is left empty, so no bundler has to prove the runtime unused.
-  const inReplaced = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
+  const inReplaced = (node) => { if (coreDone.has(node)) return true; for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
   const prune = (decl, names) => {
     const unused = new Set()
     for (const spec of decl.specifiers) {
@@ -1396,8 +1632,16 @@ export function compileAway(code, id, ata, options) {
       s.overwrite(decl.start, decl.end, `import ${clause} from ${code.slice(decl.source.start, decl.source.end)}`)
     }
   }
-  if (importDecl) prune(importDecl, [validatorName, defineSchema, schemaOfName].filter(Boolean))
-  if (resolverImport && resolverCalls.size) prune(resolverImport, [resolverName])
+  if (importDecl && plan) {
+    // The full entry's import: Validator from the core, the types as they were
+    // (planCore left no other name of it in use).
+    const imported = (sp) => sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value
+    const value = importDecl.specifiers.some((sp) => sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && imported(sp) === 'Validator' && sp.local.name === validatorName && refs.some((r) => r.node.name === validatorName && !inReplaced(r.node)))
+    const types = importDecl.specifiers.filter((sp) => sp.type === 'ImportSpecifier' && sp.importKind === 'type').map((sp) => code.slice(sp.imported.start, sp.end))
+    const text = (value ? `import { ${validatorName === 'Validator' ? 'Validator' : `Validator as ${validatorName}`} } from '${core.specifier}';` : '') + (types.length ? `${value ? '\n' : ''}import type { ${types.join(', ')} } from 'ata-validator';` : '')
+    s.overwrite(importDecl.start, importDecl.end, text)
+  } else if (importDecl) prune(importDecl, [validatorName, defineSchema, schemaOfName].filter(Boolean))
+  if (resolverImport && (resolverCalls.size || (plan && plan.resolvers.length))) prune(resolverImport, [resolverName])
   // The default import of @rjsf/validator-ata goes when no use of it is left,
   // and with it the runtime validator.
   if (rjsfImport && rjsfDone.length) {
@@ -1428,6 +1672,17 @@ export function compileAway(code, id, ata, options) {
   if (irKernels.size) addImport(`import { ${[...irKernels].sort().map((n) => `${n} as __ataK_${n}`).join(', ')} } from 'ata-validator/kernels';\n`)
   if (usesRuntime) addImport(`import { createErrors as _ataCreateErrors${usesSafeRe ? ', compileSafe as _ataCompileSafe' : ''} } from '${ERROR_RUNTIME}';\n`)
   if (virtualImports.length) addImport(virtualImports.join(''))
+  if (plan) {
+    // The features first, before any code of the module runs: a Validator
+    // builds on its first call, so this only has to come before that.
+    if (plan.resolvers.length) addImport(CORE_RESOLVER)
+    const lines = []
+    if (plan.resolvers.length || plan.names.length) lines.push(`import { Validator as __ataCore } from '${core.specifier}';`)
+    const feats = plan.names.map((n) => featureImport(core, n))
+    feats.forEach((f, i) => lines.push(`import __ataF${i} from ${JSON.stringify(f.spec)};`))
+    if (feats.length) lines.push(`__ataCore.use(${feats.map((f, i) => `__ataF${i}.${f.prop}`).join(', ')});`)
+    if (lines.length) addImport(lines.join('\n') + '\n')
+  }
   s.appendLeft(lastImportEnd, '\n' + modules.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone }
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, core: plan ? plan.names : null }
 }
