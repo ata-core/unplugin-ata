@@ -85,19 +85,19 @@ describe('the 2.0 core', { skip: needsV2 }, () => {
     const want = F.featuresFor(SCHEMA, { formats: { color: () => true } }).sort()
     assert.deepEqual(out.names, want)
     assert.deepEqual(registered(code), want)
-    assert.deepEqual(want, ['formats', 'uniqueItems', 'uri'])
+    assert.deepEqual(want, ['formatEmail', 'formatUri', 'uniqueItems'])
     assert.match(code, /import \{ Validator \} from 'ata-validator\/v2\/plugin-core'/)
     assert.doesNotMatch(code, /from 'ata-validator'/)
   })
 
   it('options change the set', () => {
     const names = (opts) => rewrite(KEPT({ ...SCHEMA, properties: { ...SCHEMA.properties, n: { type: 'integer', default: 1 } } }, opts)).out.names
-    assert.deepEqual(names('{ abortEarly: false }'), ['defaults', 'formats', 'uniqueItems', 'uri'])
-    assert.deepEqual(names('{ abortEarly: false, useDefaults: false }'), ['formats', 'uniqueItems', 'uri'])
+    assert.deepEqual(names('{ abortEarly: false }'), ['defaults', 'formatEmail', 'formatUri', 'uniqueItems'])
+    assert.deepEqual(names('{ abortEarly: false, useDefaults: false }'), ['formatEmail', 'formatUri', 'uniqueItems'])
     assert.deepEqual(names("{ formats: { email: (s) => s.includes('@'), uri: (s) => s.length > 0 } }"), ['defaults', 'uniqueItems'])
     // assertFormat: false strips the format checks through the draft7 group.
     assert.deepEqual(names('{ assertFormat: false }'), ['defaults', 'draft7', 'uniqueItems'])
-    assert.deepEqual(names('{ verbose: true }'), ['defaults', 'formats', 'uniqueItems', 'uri', 'verbose'])
+    assert.deepEqual(names('{ verbose: true }'), ['defaults', 'formatEmail', 'formatUri', 'uniqueItems', 'verbose'])
     // A draft-07 tuple reads through the draft7 group; draft-07 definitions
     // alone do not.
     assert.deepEqual(rewrite(KEPT({ $schema: 'http://json-schema.org/draft-07/schema#', items: [{ type: 'string' }], additionalItems: false }, '{ abortEarly: false }')).out.names, ['draft7'])
@@ -117,9 +117,23 @@ export const check = (d) => v.validate(d)
     const { code, out } = rewrite(src)
     // A reference into a registered document fills defaults through it.
     const want = F.featuresFor({ type: 'object', properties: { owner: { $ref: 'https://example.com/shared' } } }, undefined, [{ $id: 'https://example.com/shared', type: 'object', properties: { home: { type: 'string', format: 'uri' } } }]).sort()
-    assert.deepEqual(want, ['defaults', 'uri'])
+    assert.deepEqual(want, ['defaults', 'formatUri'])
     assert.deepEqual(out.names, want)
     assert.deepEqual(registered(code), want)
+  })
+
+  it('a validator handed to a Standard Schema consumer registers standardSchema, and one only called does not', () => {
+    const src = `import { Validator } from 'ata-validator'
+import { sValidator } from '@hono/standard-validator'
+const v = new Validator(${JSON.stringify(SCHEMA)}, { abortEarly: false })
+export const route = sValidator('json', v)
+`
+    const { code, out } = rewrite(src)
+    assert.deepEqual(out.names, ['formatEmail', 'formatUri', 'standardSchema', 'uniqueItems'])
+    assert.deepEqual(registered(code), out.names)
+    // featuresFor() does not name it: it follows from where the validator goes.
+    assert.ok(!F.featuresFor(SCHEMA, { abortEarly: false }).includes('standardSchema'))
+    assert.ok(!rewrite(KEPT(SCHEMA, '{ abortEarly: false }')).out.names.includes('standardSchema'))
   })
 
   it('a site the build cannot read keeps the full entry', () => {
@@ -158,7 +172,7 @@ export const one = (d) => a.validate(d)
 export const two = (d) => b.validate(d)
 `
     const { code, out } = rewrite(src)
-    assert.deepEqual(out.names, ['formats', 'uniqueItems', 'uri'])
+    assert.deepEqual(out.names, ['formatEmail', 'formatUri', 'uniqueItems'])
     assert.match(code, /__ataCompiled0/)
     const only = rewrite("import { Validator } from 'ata-validator'\nconst a = new Validator({ type: 'string' })\nexport const one = (d) => a.validate(d)\n")
     assert.match(only.out.skip, /no validator is left/)
@@ -170,7 +184,7 @@ const schema = ${JSON.stringify(SCHEMA)}
 export const resolver = ataResolver(schema, { formats: { phone: (s) => /^[0-9 +]{7,}$/.test(s) } }, { raw: true })
 `
     const { code, out } = rewrite(src)
-    assert.deepEqual(out.names, ['formats', 'uniqueItems', 'uri'])
+    assert.deepEqual(out.names, ['formatEmail', 'formatUri', 'uniqueItems'])
     assert.match(code, /__ataCoreResolver\(new __ataCore\(schema, \{ formats: [^\n]*\}\), \{ raw: true \}\)/)
     assert.doesNotMatch(code, /@hookform\/resolvers\/ata-validator/)
   })
@@ -336,9 +350,9 @@ describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
     }
     const full = await run(false)
     const after = await run(undefined)
-    // The core's own refusal table is in the one bundle and not the other.
-    assert.ok(!/function stubTable/.test(full.code), "the full entry has no refusal table")
-    assert.ok(/function stubTable/.test(after.code), "the core bundle has its refusal table")
+    // The core's own registration (regroup) is in the one bundle and not the other.
+    assert.ok(!/function regroup/.test(full.code), "the full entry has no registration")
+    assert.ok(/function regroup/.test(after.code), "the core bundle has its registration")
     const docs = [{ email: 'a@b.co', tags: ['x', 'y'] }, { email: 'nope', tags: ['x', 'x'], site: 'not a uri' }, {}, null, { email: 'a@b.co', site: 'https://e.com/' }]
     const rows = (m) => docs.map((d) => { try { const r = m.check(structuredClone(d)); return [r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath, e.message])] } catch (e) { return ['throw', e.message] } })
     assert.deepEqual(rows(after.mod), rows(full.mod))
@@ -396,6 +410,31 @@ export const raw = ataResolver(schema, { formats: { phone: (s) => /^\\+?[0-9 ]{7
     }
   })
 
+  it('a page that hands its validator to a Standard Schema consumer reads ~standard on the core', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'standard-'))
+    fs.writeFileSync(path.join(root, 'consumer.js'), 'export const accept = (schema) => (value) => schema[\'~standard\'].validate(value)\n')
+    fs.writeFileSync(path.join(root, 'page.js'), `import { Validator } from 'ata-validator'\nimport { accept } from './consumer.js'\nconst v = new Validator(${JSON.stringify(SCHEMA)}, { abortEarly: false })\nexport const check = accept(v)\n`)
+    fs.writeFileSync(path.join(root, 'plain.js'), KEPT(SCHEMA, '{ abortEarly: false }'))
+    const plugin = { standardConsumers: ['./consumer.js'] }
+    const before = await esbuildPage(root, ['page.js', 'plain.js'], false, {}, plugin)
+    const after = await esbuildPage(root, ['page.js', 'plain.js'], undefined, {}, plugin)
+    const code = fs.readFileSync(after('page.js'), 'utf8')
+    assert.match(code, /validator-small/)
+    assert.match(code, /lib\/features\/standardSchema\.js/)
+    // The page without a consumer moves too, without the feature.
+    const plain = fs.readFileSync(after('plain.js'), 'utf8')
+    assert.match(plain, /validator-small/)
+    assert.doesNotMatch(plain, /lib\/features\/standardSchema\.js/)
+    const a = (await import(pathToFileURL(before('page.js')).href)).check
+    const b = (await import(pathToFileURL(after('page.js')).href)).check
+    for (const d of [{ email: 'a@b.co', tags: ['x'] }, { email: 'nope', tags: ['x', 'x'] }, null]) {
+      const x = JSON.parse(JSON.stringify(await a(structuredClone(d))))
+      const y = JSON.parse(JSON.stringify(await b(structuredClone(d))))
+      assert.deepEqual(y, x)
+      assert.ok(!JSON.stringify(y).includes('ata2:'))
+    }
+  })
+
   for (const name of ['webpack', 'rspack']) {
     it(`${name}: a form left on the runtime gets the core and answers as the full entry`, async () => {
       const root = await fsp.mkdtemp(path.join(dir, `${name}-`))
@@ -410,8 +449,8 @@ export const raw = ataResolver(schema, { formats: { phone: (s) => /^\\+?[0-9 ]{7
       }
       const full = await run(false)
       const after = await run(undefined)
-      assert.ok(!/function stubTable/.test(full.code), 'the full entry has no refusal table')
-      assert.ok(/function stubTable/.test(after.code), 'the core bundle has its refusal table')
+      assert.ok(!/function regroup/.test(full.code), 'the full entry has no registration')
+      assert.ok(/function regroup/.test(after.code), 'the core bundle has its registration')
       const docs = [{ email: 'a@b.co', tags: ['x', 'y'] }, { email: 'nope', tags: ['x', 'x'], site: 'not a uri' }, {}, null]
       const rows = (m) => docs.map((d) => { try { const r = m.check(structuredClone(d)); return [r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath, e.message])] } catch (e) { return ['throw', e.message] } })
       assert.deepEqual(rows(after.mod), rows(full.mod))

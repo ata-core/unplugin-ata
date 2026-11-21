@@ -952,7 +952,7 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced) {
       if (call && CORE_METHODS.has(p.property.name)) continue
       if (call && p.property.name === 'addSchema' && call.arguments.length === 1 && call.arguments[0].type !== 'SpreadElement') { v.docs.push(call.arguments[0]); continue }
       const to = handedTo(r)
-      if (to !== null && isStandardConsumer(to.callee, ctx)) continue
+      if (to !== null && isStandardConsumer(to.callee, ctx)) { v.standard = true; continue }
       return skip(`\`${v.name}\` is used other than through validate(), isValidObject(), validateJSON(), isValidJSON() or addSchema(), so another document could reach it`)
     }
   }
@@ -999,6 +999,12 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced) {
     } catch (e) { return skip(`ata-validator refuses a schema: ${String(e && e.message).slice(0, 120)}`) }
     for (const n of got) need.add(n)
   }
+  // A validator handed to a Standard Schema consumer is read through
+  // `~standard`, which on the core is the standardSchema feature where the
+  // copy has it. featuresFor() does not name it: it follows from where the
+  // validator goes, not from its schema. Every other use the analysis
+  // accepts (the four calls, addSchema) never reads it.
+  if (validators.some((v) => v.standard) && core.files.has('standardSchema')) need.add('standardSchema')
   if (need.has('richErrors')) return skip('richErrors, which registered would give every validator of the bundle the rich error fields')
   for (const n of need) if (!core.files.has(n)) return skip(`the feature ${n} has no ata-validator/features export`)
   return { names: [...need].sort(), validators, resolvers }

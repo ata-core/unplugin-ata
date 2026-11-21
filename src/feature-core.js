@@ -93,7 +93,11 @@ export async function featureCoreFor(file) {
     for (const name of names) {
       let m
       try { m = await import(pathToFileURL(path.join(dir, pre + name + post)).href) } catch { continue }
-      if (m[name] && typeof m[name] === 'object') features.set(name, m[name])
+      // By the export's name: a per-format feature (formatEmail) registers
+      // under its group's name (formats), so its own `name` does not say
+      // which export it is.
+      const f = m[name] !== undefined ? m[name] : m.default && m.default[name]
+      if (f && typeof f === 'object') features.set(name, f)
     }
     // The check: the core in this process with every feature registered, so
     // that a schema the core refuses for something no feature gives (a
