@@ -892,7 +892,7 @@ function stringLiterals(ast, value) {
 // What the core rewrite would do with the module: { names, validators,
 // resolvers } or { skip: reason }. `replaced(node)` tells whether compile-away
 // already took the node out.
-function planCore(ast, ctx, refs, names, core, ata, id, replaced) {
+function planCore(ast, ctx, refs, names, core, ata, id, replaced, pageFeatures) {
   const { validatorName, importDecl, resolverName, resolverImport } = names
   const skip = (reason) => ({ skip: reason })
   // How the module names ata-validator and the packages around it.
@@ -1005,6 +1005,16 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced) {
   // validator goes, not from its schema. Every other use the analysis
   // accepts (the four calls, addSchema) never reads it.
   if (validators.some((v) => v.standard) && core.files.has('standardSchema')) need.add('standardSchema')
+  // One group or the names, for the page as a whole (feature-core.js joinFormats).
+  if (typeof core.join === 'function') { const joined = core.join([...need]); need.clear(); for (const n of joined) need.add(n) }
+  // The page's set (src/index.js coreFilesFor), where the build read the
+  // page: taken only where it holds every feature this file needs, by name
+  // or by the group that holds the name.
+  if (Array.isArray(pageFeatures)) {
+    const page = new Set(pageFeatures)
+    const held = (n) => page.has(n) || [...(core.covers || [])].some(([g, ns]) => page.has(g) && ns.has(n))
+    if ([...need].every(held) && pageFeatures.every((n) => core.files.has(n) && n !== 'richErrors')) { need.clear(); for (const n of pageFeatures) need.add(n) }
+  }
   if (need.has('richErrors')) return skip('richErrors, which registered would give every validator of the bundle the rich error fields')
   for (const n of need) if (!core.files.has(n)) return skip(`the feature ${n} has no ata-validator/features export`)
   return { names: [...need].sort(), validators, resolvers }
@@ -1598,7 +1608,7 @@ export function compileAway(code, id, ata, options) {
   let plan = null
   if (core) {
     const inDone = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
-    plan = planCore(ast, ctx, refs, { validatorName, importDecl, resolverName, resolverImport }, core, ata, id, inDone)
+    plan = planCore(ast, ctx, refs, { validatorName, importDecl, resolverName, resolverImport }, core, ata, id, inDone, options.pageFeatures)
     if (options.coreOut && typeof options.coreOut === 'object') { if (plan.skip) options.coreOut.skip = plan.skip; else options.coreOut.names = plan.names }
     if (plan.skip) plan = null
   }

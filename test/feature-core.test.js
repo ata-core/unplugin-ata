@@ -136,6 +136,31 @@ export const route = sValidator('json', v)
     assert.ok(!rewrite(KEPT(SCHEMA, '{ abortEarly: false }')).out.names.includes('standardSchema'))
   })
 
+  it('two validators of one module that together cross to the formats group take the group alone', () => {
+    const fm = (names) => ({ type: 'object', properties: Object.fromEntries(names.map((n, i) => ['p' + i, { type: 'string', format: n }])) })
+    const A = fm(['email', 'date', 'date-time'])
+    const B = fm(['time', 'uri-template', 'idn-email'])
+    // Each alone is smaller as names; together as the group, as ata decides
+    // for one schema holding all six.
+    assert.ok(!F.featuresFor(A).includes('formats'))
+    assert.ok(!F.featuresFor(B).includes('formats'))
+    const two = (a, b) => `import { Validator } from 'ata-validator'\nconst a = new Validator(${JSON.stringify(a)}, { abortEarly: false })\nconst b = new Validator(${JSON.stringify(b)}, { abortEarly: false })\nexport const check = (d) => [a.validate(d), b.validate(d)]\n`
+    const { code, out } = rewrite(two(A, B))
+    assert.deepEqual(out.names, ['formats'])
+    assert.deepEqual(registered(code), ['formats'])
+    // A group one validator asks for drops the names another asks for that
+    // it holds: no check twice.
+    const both = fm(['email', 'date', 'date-time', 'time', 'uri-template', 'idn-email'])
+    assert.ok(F.featuresFor(both).includes('formats'))
+    // With the formats group in, formatUri costs more than the uri group
+    // adds over it (they share parts): both groups, as ata answers for one
+    // schema with all of these formats.
+    const joined = rewrite(two(both, fm(['email', 'uri']))).out.names
+    assert.deepEqual(joined, ['formats', 'uri'])
+    assert.deepEqual(joined, F.featuresFor(fm(['email', 'date', 'date-time', 'time', 'uri-template', 'idn-email', 'uri'])).sort())
+    assert.deepEqual(out.names, F.featuresFor(fm(['email', 'date', 'date-time', 'time', 'uri-template', 'idn-email'])).sort())
+  })
+
   it('a site the build cannot read keeps the full entry', () => {
     for (const [src, why] of [
       [KEPT(SCHEMA, '{ formats: { color: isColor } }').replace("import { Validator } from 'ata-validator'", "import { Validator } from 'ata-validator'\nimport { isColor } from './colors.js'"), /options/],
@@ -408,6 +433,34 @@ export const raw = ataResolver(schema, { formats: { phone: (s) => /^\\+?[0-9 ]{7
         }
       }
     }
+  })
+
+  it('two files of one page that together cross to the formats group register the group, not the names', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'join-'))
+    const fm = (names) => ({ type: 'object', properties: Object.fromEntries(names.map((n, i) => ['p' + i, { type: 'string', format: n }])) })
+    fs.writeFileSync(path.join(root, 'a.js'), KEPT(fm(['email', 'date', 'date-time']), '{ abortEarly: false }'))
+    fs.writeFileSync(path.join(root, 'b.js'), KEPT(fm(['time', 'uri-template', 'idn-email']), '{ abortEarly: false }').replace('export const check', 'export const checkB'))
+    fs.writeFileSync(path.join(root, 'page.js'), "export { check } from './a.js'\nexport { checkB } from './b.js'\n")
+    fs.writeFileSync(path.join(root, 'solo.js'), "export { check } from './a.js'\n")
+    const before = await esbuildPage(root, ['page.js'], false)
+    const after = await esbuildPage(root, ['page.js'], undefined)
+    const code = fs.readFileSync(after('page.js'), 'utf8')
+    assert.match(code, /lib\/features\/formats\.js/)
+    assert.doesNotMatch(code, /lib\/features\/format[A-Z]\w*\.js/)
+    const a = await import(pathToFileURL(before('page.js')).href)
+    const b = await import(pathToFileURL(after('page.js')).href)
+    const docs = [{ p0: 'a@b.co', p1: '2026-11-21', p2: '2026-11-21T10:00:00Z' }, { p0: 'x', p1: 'y', p2: 'z' }, { p0: '10:00:00Z', p1: '{a}', p2: 'é@x.y' }]
+    for (const d of docs) for (const k of ['check', 'checkB']) {
+      const shape = (r) => [r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath, e.schemaPath, e.message])]
+      const y = shape(b[k](structuredClone(d)))
+      assert.deepEqual(y, shape(a[k](structuredClone(d))))
+      assert.ok(!JSON.stringify(y).includes('ata2:'))
+    }
+    // a.js on a page alone keeps its names.
+    const solo = await esbuildPage(root, ['solo.js'], undefined)
+    const s = fs.readFileSync(solo('solo.js'), 'utf8')
+    assert.match(s, /lib\/features\/formatEmail\.js/)
+    assert.doesNotMatch(s, /lib\/features\/formats\.js/)
   })
 
   it('a page that hands its validator to a Standard Schema consumer reads ~standard on the core', async () => {

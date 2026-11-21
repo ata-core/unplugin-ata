@@ -112,10 +112,60 @@ export async function featureCoreFor(file) {
       else v.isValidObject(null)
     }
     const files = new Set(features.keys())
-    return { dir, featuresFor: F.featuresFor, check, files, specifier: CORE_SPECIFIER }
+    // The per-name format features each group holds, from the group's own
+    // checks and ata's name for each (lib/groups.js featureOf), and the
+    // sizes featuresFor() decides with (features/format-sizes.mjs).
+    const covers = new Map()
+    let sizes = null
+    try {
+      const { featureOf } = createRequire(path.join(dir, 'package.json'))('./lib/groups.js')
+      for (const g of ['formats', 'uri']) if (features.has(g) && features.get(g).checks) covers.set(g, new Set(Object.keys(features.get(g).checks).map(featureOf).filter((n) => files.has(n))))
+      sizes = await import(pathToFileURL(path.join(dir, 'features', 'format-sizes.mjs')).href)
+    } catch { sizes = null }
+    const join = (names) => joinFormats(names, covers, sizes)
+    return { dir, featuresFor: F.featuresFor, check, files, join, covers, specifier: CORE_SPECIFIER }
   })()
   copies.set(dir, p)
   return p
+}
+
+// The features of several validators on one page, joined. featuresFor()
+// answers each schema with the per-name format features or the formats and
+// uri groups, whichever adds fewer bytes; a page registering a group and a
+// name it holds would carry that check twice. So a group in the union drops
+// the names it holds, and the choice is made again for the joined set, by
+// the same sizes and the same rule as ata's (features/index.mjs smaller):
+// with no group in the union, the names against the groups of the domains
+// they fall in; with one group in it, the names left in the other domain
+// against adding that group. Either choice registers every check the
+// validators read. Without the sizes, only the duplicates are dropped.
+export function joinFormats(names, covers, sizes) {
+  let out = new Set(names)
+  for (const [g, held] of covers) if (out.has(g)) for (const n of held) out.delete(n)
+  if (!sizes || !sizes.OWN) return [...out].sort()
+  const { OWN, PART, PARTS, GROUP, SHARE } = sizes
+  const uriHeld = covers.get('uri') || new Set()
+  const fm = [...out].filter((n) => Object.hasOwn(OWN, n))
+  if (fm.length === 0) return [...out].sort()
+  // What the per-name features add together, as ata counts it.
+  const parts = new Set()
+  let one = 0
+  for (const n of fm) { one += OWN[n]; for (const p of PARTS[n] || []) parts.add(p) }
+  for (const p of parts) one += PART[p] || 0
+  one -= SHARE * (fm.length + parts.size - 1)
+  const u = fm.some((n) => uriHeld.has(n))
+  const f = fm.some((n) => !uriHeld.has(n))
+  const has = { formats: out.has('formats'), uri: out.has('uri') }
+  let group
+  if (!has.formats && !has.uri) group = GROUP[u && f ? 'both' : u ? 'uri' : 'formats']
+  // One group is in already: the other domain's names against its group,
+  // what registering both costs over the one alone.
+  else group = GROUP.both - GROUP[has.formats ? 'formats' : 'uri']
+  if (group >= one) return [...out].sort()
+  for (const n of fm) out.delete(n)
+  if (u) out.add('uri')
+  if (f) out.add('formats')
+  return [...out].sort()
 }
 
 // The import of feature `name`: its own export, `ata-validator/features/<name>`.

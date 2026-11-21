@@ -138,6 +138,8 @@ async function coreFilesFor(session, api, browser, userOptions) {
   const cores = new Map()
   for (const id of files.keys()) { let c = null; try { c = await featureCoreFor(id) } catch { c = null } cores.set(id, c) }
   if (![...cores.values()].some(Boolean)) return out
+  // The features each file that moves needs, by itself.
+  const names = new Map()
   const ir = userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true)
   const ata = cachedApi(session, api)
   for (const [id, code] of files) {
@@ -149,7 +151,7 @@ async function coreFilesFor(session, api, browser, userOptions) {
       const r = compileAway(code, id, ata, { zodResolver: false, resolveImport: session.resolveImport, table: false, sharedErrors: false, errorFields: userOptions.errorFields, typeSchema: session.typeSchemas.schemaFor, standardConsumers: userOptions.standardConsumers, ir, featureCore: core, coreOut })
       if (r) written = r.code
     } catch { full.add(id); continue }
-    if (coreOut.names) out.add(id)
+    if (coreOut.names) { out.add(id); names.set(id, coreOut.names) }
     else if (importsOf(written).s.some(keepsFull)) full.add(id)
   }
   // A load reached by import() from a load that holds the full entry finds
@@ -181,6 +183,34 @@ async function coreFilesFor(session, api, browser, userOptions) {
       for (const f of reach) if (out.has(f)) { out.delete(f); full.add(f); changed = true }
     }
   }
+  // The features of a page are joined across its files (feature-core.js
+  // joinFormats): a file that registers the formats group and another that
+  // registers formatEmail would carry that check twice, and two files whose
+  // format names each stay below the group's size can be above it together.
+  // Each file registers what its pages need; a file on several pages takes
+  // them all, joined again.
+  // A file on two pages can take a group one of them chose, which the other
+  // page's files then follow: asked again until no file's set changes.
+  const pages = []
+  for (const reach of session.loads.values()) {
+    const files = [...reach].filter((f) => out.has(f))
+    const core = files.length > 1 ? cores.get(files[0]) : null
+    if (core && typeof core.join === 'function' && files.every((f) => cores.get(f) === core)) pages.push({ files, core })
+  }
+  const sets = new Map([...names].map(([f, n]) => [f, [...n].sort()]))
+  for (let round = 0, changed = true; changed && round < 16; round++) {
+    changed = false
+    const next = new Map()
+    for (const { files, core } of pages) {
+      const joined = core.join(files.flatMap((f) => sets.get(f)))
+      for (const f of files) { if (!next.has(f)) next.set(f, new Set()); for (const n of joined) next.get(f).add(n) }
+    }
+    for (const [f, set] of next) {
+      const joined = cores.get(f).join([...set])
+      if (joined.join() !== sets.get(f).join()) { sets.set(f, joined); changed = true }
+    }
+  }
+  out.names = new Map([...sets].filter(([f, n]) => n.join() !== [...names.get(f)].sort().join()))
   return out
 }
 
@@ -336,8 +366,9 @@ export const unpluginFactory = (userOptions = {}) => {
       const virtual = session.onePass ? (src) => { const id = `ata-compiled:${session.virtual.size}.js`; session.virtual.set(id, src); return id } : undefined
       const coreOut = {}
       const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
+      const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
-      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, coreOut })
+      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut })
       if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, core: out && out.core ? out.core : null })
       return out ? { code: out.code, map: out.map } : null
     },
