@@ -1005,15 +1005,16 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced, pageFeatures) 
   // validator goes, not from its schema. Every other use the analysis
   // accepts (the four calls, addSchema) never reads it.
   if (validators.some((v) => v.standard) && core.files.has('standardSchema')) need.add('standardSchema')
-  // One group or the names, for the page as a whole (feature-core.js joinFormats).
+  // One set for the module: ata's joinFeatures() over its validators' answers.
   if (typeof core.join === 'function') { const joined = core.join([...need]); need.clear(); for (const n of joined) need.add(n) }
   // The page's set (src/index.js coreFilesFor), where the build read the
   // page: taken only where it holds every feature this file needs, by name
   // or by the group that holds the name.
+  // Holding them means joining this file's set into the page's changes nothing.
   if (Array.isArray(pageFeatures)) {
-    const page = new Set(pageFeatures)
-    const held = (n) => page.has(n) || [...(core.covers || [])].some(([g, ns]) => page.has(g) && ns.has(n))
-    if ([...need].every(held) && pageFeatures.every((n) => core.files.has(n) && n !== 'richErrors')) { need.clear(); for (const n of pageFeatures) need.add(n) }
+    const page = [...pageFeatures].sort()
+    const holds = core.join(page, [...need]).join() === page.join()
+    if (holds && page.every((n) => core.files.has(n) && n !== 'richErrors')) { need.clear(); for (const n of page) need.add(n) }
   }
   if (need.has('richErrors')) return skip('richErrors, which registered would give every validator of the bundle the rich error fields')
   for (const n of need) if (!core.files.has(n)) return skip(`the feature ${n} has no ata-validator/features export`)

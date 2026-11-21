@@ -148,12 +148,14 @@ export const route = sValidator('json', v)
     const { code, out } = rewrite(two(A, B))
     assert.deepEqual(out.names, ['formats'])
     assert.deepEqual(registered(code), ['formats'])
+    // The join is ata's own.
+    assert.deepEqual(out.names, F.joinFeatures(F.featuresFor(A), F.featuresFor(B)).sort())
     // A group one validator asks for drops the names another asks for that
     // it holds: no check twice.
     const both = fm(['email', 'date', 'date-time', 'time', 'uri-template', 'idn-email'])
     assert.ok(F.featuresFor(both).includes('formats'))
-    // With the formats group in, formatUri costs more than the uri group
-    // adds over it (they share parts): both groups, as ata answers for one
+    // ata's joinFeatures() decides formatUri against the uri group with the
+    // formats group in: both groups here, as featuresFor() answers for one
     // schema with all of these formats.
     const joined = rewrite(two(both, fm(['email', 'uri']))).out.names
     assert.deepEqual(joined, ['formats', 'uri'])

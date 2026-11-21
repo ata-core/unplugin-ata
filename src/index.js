@@ -183,8 +183,7 @@ async function coreFilesFor(session, api, browser, userOptions) {
       for (const f of reach) if (out.has(f)) { out.delete(f); full.add(f); changed = true }
     }
   }
-  // The features of a page are joined across its files (feature-core.js
-  // joinFormats): a file that registers the formats group and another that
+  // The features of a page are joined across its files (ata's joinFeatures()): a file that registers the formats group and another that
   // registers formatEmail would carry that check twice, and two files whose
   // format names each stay below the group's size can be above it together.
   // Each file registers what its pages need; a file on several pages takes
@@ -202,7 +201,7 @@ async function coreFilesFor(session, api, browser, userOptions) {
     changed = false
     const next = new Map()
     for (const { files, core } of pages) {
-      const joined = core.join(files.flatMap((f) => sets.get(f)))
+      const joined = core.join(...files.map((f) => sets.get(f)))
       for (const f of files) { if (!next.has(f)) next.set(f, new Set()); for (const n of joined) next.get(f).add(n) }
     }
     for (const [f, set] of next) {
