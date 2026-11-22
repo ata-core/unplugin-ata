@@ -148,6 +148,22 @@ const DEFAULT_OPTIONS = {
 }
 
 const IR_DEFAULT_MIN = '1.63.1'
+// The first ata-validator whose compiled modules take the build options
+// (`formats` as calls to the caller's functions, `schemas`, `assertFormat`;
+// build.compiledBuildOptions). TODO: set this to the 2.0 release number once
+// it is published, and raise the ata-validator range in package.json with it.
+const BUILD_OPTIONS_MIN = '2.0.0'
+const BUILD_OPTIONS = ['assertFormat', 'formats', 'schemas']
+// The build-time warning for an ata-validator whose compiled modules do not
+// take the build options, or null. A call that passes one of them stays on
+// the runtime there, and without this line the only trace is the report.
+function buildOptionsWarning (api) {
+  if (!api || typeof api.compiledModuleFor !== 'function') return null
+  const can = Array.isArray(api.compiledBuildOptions) ? api.compiledBuildOptions : []
+  const missing = BUILD_OPTIONS.filter((k) => !can.includes(k))
+  if (missing.length === 0) return null
+  return `[unplugin-ata] ata-validator ${api.ataVersion || '(version unknown)'} at ${api.ataDir || '(path unknown)'} cannot write ${missing.join(', ')} into a compiled module, so a validator that passes ${missing.length === 1 ? 'it' : 'them'} stays on the runtime. That needs ata-validator ${BUILD_OPTIONS_MIN} or later.`
+}
 // Whether version `v` (a.b.c, a prerelease tag ignored) is at least `min`.
 function atLeast (v, min) {
   if (typeof v !== 'string') return false
@@ -242,6 +258,10 @@ async function loadAta() {
   }
   let ataVersion = null
   try { ataVersion = typeof api.version === 'function' ? api.version() : null } catch { ataVersion = null }
+  // Where it was resolved from, for the warnings that name it.
+  let ataDir = null
+  try { ataDir = path.dirname(createRequire(import.meta.url).resolve('ata-validator/package.json')) } catch { ataDir = null }
+  if (ataVersion === null && ataDir !== null) { try { ataVersion = JSON.parse(readFileSync(path.join(ataDir, 'package.json'), 'utf8')).version || null } catch { ataVersion = null } }
   const irDefault = ir !== null && atLeast(ataVersion, IR_DEFAULT_MIN)
   let compiledStandard = false
   if (canCompileAway) {
@@ -369,6 +389,9 @@ async function loadAta() {
     // `assertFormat`); an ata-validator without the list keeps such calls on
     // the runtime.
     compiledBuildOptions: canCompileAway && Array.isArray(build.compiledBuildOptions) ? build.compiledBuildOptions : [],
+    ataVersion,
+    ataDir,
+    buildOptionsMin: BUILD_OPTIONS_MIN,
     compiledVerdict,
     compiledObject,
     compiledPlain,
@@ -825,4 +848,4 @@ export function createSession(userOptions = {}) {
 }
 
 export { normalizeAlias, DEFAULT_OPTIONS }
-export const __internal = { loadAta, atLeast, IR_DEFAULT_MIN, resolveSchemaFiles, compileOne, outputPaths, globToRegExp, isSchemaConvention, createTypeSchemas }
+export const __internal = { loadAta, atLeast, IR_DEFAULT_MIN, BUILD_OPTIONS_MIN, buildOptionsWarning, resolveSchemaFiles, compileOne, outputPaths, globToRegExp, isSchemaConvention, createTypeSchemas }

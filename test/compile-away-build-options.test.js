@@ -210,7 +210,7 @@ export const fetchOk = (d) => fetchTool.validate(d).valid
     const code = `import { Validator } from 'ata-validator'\nconst v = new Validator(${WIDGETS}, { formats: ${FORMATS} })\nexport const run = (d) => v.validate(d)\n`
     const { out, kept } = await load(code, {}, { ...ata, compiledBuildOptions: [] })
     assert.ok(!out || out.code.includes('new Validator('))
-    assert.match(kept[0].reason, /only by a later ata-validator/)
+    assert.match(kept[0].reason, /the formats option is written into a compiled module only from ata-validator /)
   })
 
   it('a format function that names the validator keeps the runtime', async () => {

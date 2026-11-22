@@ -827,7 +827,7 @@ function buildOptionsOf(node, ctx, ata, plainOk, out, consumers) {
       rest[k] = v
       continue
     }
-    if (!can.includes(k)) return keep(`the ${k} option is written into a compiled module only by a later ata-validator`)
+    if (!can.includes(k)) return keep(`the ${k} option is written into a compiled module only from ata-validator ${ata.buildOptionsMin || 'a later version'} on, and this build resolves ${ata.ataVersion || 'an older one'}`)
     if (k === 'assertFormat') {
       const v = staticValue(p.value, ctx)
       if (typeof v !== 'boolean') return keep('assertFormat is not true or false as written')

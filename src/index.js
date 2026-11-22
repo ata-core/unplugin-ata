@@ -268,6 +268,13 @@ export const unpluginFactory = (userOptions = {}) => {
       // there. The context is taken again at every build start, since a
       // watch build makes a new one.
       if ((!session.logger || session.logger.ofContext) && this && typeof this.warn === 'function' && typeof this.info === 'function') session.logger = { ofContext: true, info: (m) => this.info(m), warn: (m) => this.warn(m) }
+      // Once per session: an ata-validator whose compiled modules do not take
+      // the build options keeps every call that passes them on the runtime.
+      if (userOptions.compileAway !== false && !session.buildOptionsProbed) {
+        session.buildOptionsProbed = true
+        const warning = __internal.buildOptionsWarning(await session.api())
+        if (warning) session.logger?.warn?.(warning)
+      }
       const { files, results } = await session.compileAll()
       const changed = results.filter((r) => r.changed).length
       session.logger?.info?.(`[unplugin-ata] compiled ${files.length} schema(s), ${changed} file(s) written`)
