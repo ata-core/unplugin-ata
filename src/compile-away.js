@@ -1447,6 +1447,8 @@ export function compileAway(code, id, ata, options) {
       if (call.arguments.some((a) => a.type === 'SpreadElement')) continue
       // The Validator's options with `formats`, `schemas` or `assertFormat`:
       // only those, and only into a module of ata-validator/ir.
+      const refused = call.arguments.length >= 2 ? refusedOption(call.arguments[1]) : null
+      if (refused !== null) { resolverKeep(call, refused); continue }
       const built = call.arguments.length >= 2 ? buildOptionsOf(call.arguments[1], ctx, ata, false, { plain: false }, buildConsumers) : null
       if (built && built.keep) { resolverKeep(call, built.keep); continue }
       if (built && built.optionsArg !== '') { resolverKeep(call, 'ataResolver options beside formats, schemas and assertFormat have no compiled form'); continue }
@@ -1769,6 +1771,21 @@ export function compileAway(code, id, ata, options) {
   // value stays null when nothing was replaced.
   const kept = options && Array.isArray(options.kept) ? options.kept : []
   const keep = (expr, reason) => kept.push({ line: expr.loc ? expr.loc.start.line : null, reason })
+  // An option the Validator this page resolves refuses by name (the 2.0
+  // entries of ata-validator, which a browser build takes from 2.0.0 on):
+  // the call stays as written either way, and the reason says what the page
+  // will do with it, where "kept on the runtime" alone read as working.
+  function refusedOption(node) {
+    const page = options && options.pageAta
+    const n = unwrapTS(node)
+    if (!page || typeof page.refuses !== 'function' || !n || n.type !== 'ObjectExpression') return null
+    for (const p of n.properties) {
+      if ((p.type !== 'ObjectProperty' && p.type !== 'ObjectMethod') || p.computed) continue
+      const k = keyName(p.key)
+      if (typeof k === 'string' && k !== '__proto__' && page.refuses(k)) return `the ${k} option is refused by the Validator a browser build of this page resolves (ata-validator ${page.version || '2.0'}), so the page would throw "ata2: option ${k}" where this validator is constructed; remove the option, or import the Validator from ata-validator/v1`
+    }
+    return null
+  }
   for (const r of refs) {
     if (!validatorName || r.node.name !== validatorName) continue
     const expr = r.parent
@@ -1778,6 +1795,8 @@ export function compileAway(code, id, ata, options) {
     const shape = { plain: false }
     let built = null
     if (expr.arguments.length === 2) {
+      const refused = refusedOption(expr.arguments[1])
+      if (refused !== null) { keep(expr, refused); continue }
       built = buildOptionsOf(expr.arguments[1], ctx, ata, ata.compiledPlain === true, shape, buildConsumers)
       if (built && built.keep) { keep(expr, built.keep); continue }
       if (built) optionsArg = built.optionsArg

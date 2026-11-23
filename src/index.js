@@ -385,10 +385,15 @@ export const unpluginFactory = (userOptions = {}) => {
       // modules (see compile-away.js, `virtual`), served by load() below.
       const virtual = session.onePass ? (src) => { const id = `ata-compiled:${session.virtual.size}.js`; session.virtual.set(id, src); return id } : undefined
       const coreOut = {}
+      // The ata-validator copy this file resolves, where the build is for a
+      // browser and that copy has the 2.0 entries: asked which options its
+      // Validator refuses, for the report.
+      let pageAta = null
+      if (targetsBrowser(hook)) { try { pageAta = await featureCoreFor(file) } catch { pageAta = null } }
       const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
       const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
-      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut })
+      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut, pageAta })
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their
       // versions differ (src/feature-core.js ataMismatch).

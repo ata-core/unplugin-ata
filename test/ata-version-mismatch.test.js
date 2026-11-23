@@ -111,3 +111,53 @@ describe('the ata-validator the plugin compiles with and the one the page resolv
     assert.match(ataMismatch(other, { ...api, ataVersion: OTHER + '-rc.1' }), /compiles with ata-validator 0\.0\.1-rc\.1/)
   })
 })
+
+// An option the page's Validator refuses by name: the call stays on the
+// runtime as before, and the report says the page would throw, with the
+// option's name, where it said only "kept on the runtime". Only where this
+// package's own ata-validator has the 2.0 entries.
+const HAS_V2 = fs.existsSync(path.join(OWN, 'index.v2.core.mjs')) ? false : 'the installed ata-validator has no 2.0 entries'
+describe('an option the 2.0 Validator refuses', { skip: HAS_V2 }, () => {
+  const build = async (dir, src, platform = 'browser') => {
+    const f = path.join(dir, 'page.js')
+    fs.writeFileSync(f, src)
+    const lines = []
+    const logger = { info: (m) => lines.push(String(m)), warn: (m) => lines.push(String(m)), error: (m) => lines.push(String(m)) }
+    const { build } = await import('esbuild')
+    const out = await build({ entryPoints: [f], absWorkingDir: dir, bundle: true, format: 'esm', platform, write: false, logLevel: 'silent', external: platform === 'node' ? ['ata-validator'] : [], plugins: [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: true, logger })] })
+    return { lines, text: out.outputFiles.map((o) => o.text).join('\n') }
+  }
+  const page = (opts) => `import { Validator } from 'ata-validator'\nconst v = new Validator({ type: 'object', required: ['id'], properties: { id: { type: 'integer' } } }, ${opts})\nexport const check = (d) => v.validate(d)\n`
+
+  it('new Validator(schema, { engine }): the warning names the option and that the page would throw', async () => {
+    const dir = project('refused-engine', OWN_VERSION)
+    const { lines, text } = await build(dir, page("{ engine: 'interpreter' }"))
+    const warn = lines.filter((l) => l.includes('kept on the runtime:'))
+    assert.equal(warn.length, 1)
+    assert.match(warn[0], /page\.js:2 the engine option is refused by the Validator a browser build of this page resolves \(ata-validator [\d.]+\), so the page would throw "ata2: option engine"/)
+    assert.match(warn[0], /ata-validator\/v1/)
+    assert.match(text, /engine: "interpreter"/, 'the call is left as written')
+  })
+
+  it('names the first refused option of several, and an unknown key as well', async () => {
+    const dir = project('refused-many', OWN_VERSION)
+    const a = await build(dir, page('{ abortEarly: true, strictSchema: false, logger: false }'))
+    assert.match(a.lines.join('\n'), /the strictSchema option is refused/)
+    const b = await build(dir, page('{ allErrors: true }'))
+    assert.match(b.lines.join('\n'), /the allErrors option is refused/)
+  })
+
+  it('ataResolver with a refused option gets the same reason', async () => {
+    const dir = project('refused-resolver', OWN_VERSION)
+    const { lines } = await build(dir, `import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const resolver = ataResolver({ type: 'object', properties: { e: { type: 'string' } } }, { source: { path: 'a', content: '{}' } })\n`)
+    assert.match(lines.join('\n'), /ataResolver: the source option is refused by the Validator/)
+  })
+
+  it('an option the Validator takes is not named, and a build for Node says nothing of it', async () => {
+    const dir = project('refused-none', OWN_VERSION)
+    const a = await build(dir, page('{ abortEarly: true }'))
+    assert.doesNotMatch(a.lines.join('\n'), /is refused/)
+    const b = await build(dir, page("{ engine: 'interpreter' }"), 'node')
+    assert.doesNotMatch(b.lines.join('\n'), /is refused/)
+  })
+})

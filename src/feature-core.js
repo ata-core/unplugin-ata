@@ -145,7 +145,16 @@ export async function featureCoreFor(file) {
     const join = typeof F.joinFeatures === 'function'
       ? (...sets) => [...F.joinFeatures(...sets)].sort()
       : (...sets) => [...new Set(sets.flat())].sort()
-    return { dir, featuresFor: F.featuresFor, check, files, join, specifier: CORE_SPECIFIER }
+    // Whether this copy's Validator refuses an option by its name alone,
+    // as the 2.0 entries refuse every key they do not know ("ata2: option
+    // <name>", thrown by the constructor). Asked of the copy, so the answer
+    // is that version's.
+    const refuses = (key) => {
+      try { new C.Validator(true, { [key]: true }); return false } catch (e) { return typeof (e && e.message) === 'string' && e.message === 'ata2: option ' + key }
+    }
+    let version = null
+    try { version = pkg.version || null } catch { version = null }
+    return { dir, featuresFor: F.featuresFor, check, files, join, specifier: CORE_SPECIFIER, refuses, version }
   })()
   copies.set(dir, p)
   return p
