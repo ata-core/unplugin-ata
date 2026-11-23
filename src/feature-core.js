@@ -26,6 +26,32 @@ function packageDir(file) {
   try { return path.dirname(createRequire(file).resolve('ata-validator/package.json')) } catch { return null }
 }
 
+// The ata-validator `file` resolves to: its folder and the version its
+// package.json states. Null where the file resolves none.
+const versions = new Map()
+export function resolvedAta(file) {
+  const dir = packageDir(file)
+  if (dir === null) return null
+  if (!versions.has(dir)) {
+    let version = null
+    try { version = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version || null } catch { version = null }
+    versions.set(dir, version)
+  }
+  return { dir, version: versions.get(dir) }
+}
+
+// A module the build writes is written by the ata-validator the plugin
+// loaded, and what it imports at run time (the kernels, the plan runtime,
+// the core and its features) is the copy the file itself resolves, the one
+// the bundler puts on the page. Two versions there would run one version's
+// module on another's runtime with nothing to say so. The message that stops
+// the build, or null where the two agree or the file resolves none.
+export function ataMismatch(file, api) {
+  const mine = resolvedAta(file)
+  if (mine === null || mine.version === null || !api || typeof api.ataVersion !== 'string' || mine.version === api.ataVersion) return null
+  return `[unplugin-ata] ${file} resolves ata-validator ${mine.version} at ${mine.dir}, and the plugin compiles with ata-validator ${api.ataVersion} at ${api.ataDir || '(path unknown)'}. A module compiled by one version would run on the runtime of the other. Install one version of ata-validator for both.`
+}
+
 // The file a package export target names under the `import` condition.
 function importTarget(target) {
   if (typeof target === 'string') return target
