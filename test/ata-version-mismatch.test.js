@@ -134,7 +134,7 @@ describe('an option the 2.0 Validator refuses', { skip: HAS_V2 }, () => {
     const { lines, text } = await build(dir, page("{ engine: 'interpreter' }"))
     const warn = lines.filter((l) => l.includes('kept on the runtime:'))
     assert.equal(warn.length, 1)
-    assert.match(warn[0], /page\.js:2 the engine option is refused by the Validator a browser build of this page resolves \(ata-validator [\d.]+\), so the page would throw "ata2: option engine"/)
+    assert.match(warn[0], /page\.js:2 the engine option is refused by the Validator a browser build of this page resolves \(ata-validator [\w.-]+\), so the page would throw "ata2: option engine"/)
     assert.match(warn[0], /ata-validator\/v1/)
     assert.match(text, /engine: "interpreter"/, 'the call is left as written')
   })
