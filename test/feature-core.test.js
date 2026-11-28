@@ -98,8 +98,9 @@ describe('the 2.0 core', { skip: needsV2 }, () => {
     assert.deepEqual(names('{ abortEarly: false }'), ['defaults', 'formatEmail', 'formatUri', 'uniqueItems'])
     assert.deepEqual(names('{ abortEarly: false, useDefaults: false }'), ['formatEmail', 'formatUri', 'uniqueItems'])
     assert.deepEqual(names("{ abortEarly: false, formats: { email: (s) => s.includes('@'), uri: (s) => s.length > 0 } }"), ['defaults', 'uniqueItems'])
-    // assertFormat: false strips the format checks through the draft7 group.
-    assert.deepEqual(names('{ abortEarly: false, assertFormat: false }'), ['defaults', 'draft7', 'uniqueItems'])
+    // assertFormat: false strips the format checks through the formatsOff
+    // feature.
+    assert.deepEqual(names('{ abortEarly: false, assertFormat: false }'), ['defaults', 'formatsOff', 'uniqueItems'])
     assert.deepEqual(names('{ verbose: true }'), ['defaults', 'formatEmail', 'formatUri', 'uniqueItems', 'verbose'])
     // A draft-07 tuple reads through the draft7 group; draft-07 definitions
     // alone do not.
