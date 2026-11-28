@@ -248,13 +248,13 @@ export const el = (schema) => <Form schema={schema} validator={validator} />
 const FULL = () => path.join(dir, 'node_modules', 'ata-validator', 'index.v2.browser.mjs')
 // The full entry as a page that needs them has it: the 2.0 entries wire in
 // every schema-decided group, and leave verbose, the meta-schemas, error
-// messages, coercion and removal, like richErrors, to Validator.use() by the
-// page. Registered, each changes only a validator that asks for it (an option
+// messages, coercion, removal and assertFormat: false (formatsOff), like
+// richErrors, to Validator.use() by the page. Registered, each changes only a validator that asks for it (an option
 // or a keyword); richErrors and codegen would change every one, and are left
 // out.
 const fullShim = () => {
   const p = path.join(dir, 'full-entry.mjs')
-  const own = ['verbose', 'metaschemas', 'errorMessages', 'coerceTypes', 'removeAdditional']
+  const own = ['verbose', 'metaschemas', 'errorMessages', 'coerceTypes', 'removeAdditional', 'formatsOff']
   if (!fs.existsSync(p)) fs.writeFileSync(p, `import { Validator } from ${JSON.stringify(FULL())}\n${own.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}Validator.use(${own.join(', ')})\nexport { Validator }\n`)
   return p
 }
