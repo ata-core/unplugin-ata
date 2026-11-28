@@ -13,7 +13,7 @@ import { createUnplugin } from 'unplugin'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { compileAway, sharedSavings, sharedPays, tableForms, tableFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts } from './first-load.js'
-import { featureCoreFor, ataMismatch } from './feature-core.js'
+import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
 
 const SOURCE = /\.[cm]?[jt]sx?$/
 
@@ -254,6 +254,18 @@ export const unpluginFactory = (userOptions = {}) => {
     if (session.esbuildPlatform !== undefined) return session.esbuildPlatform === 'browser'
     return false
   }
+  // Whether the build is known to take ata-validator's Node entry, which has
+  // IDNA2008 without `import 'ata-validator/idna'` (src/compile-away.js writes
+  // it for the validators left on the runtime): esbuild's node platform, a
+  // webpack or Rspack compiler with the node externals preset, a loader
+  // whose target is node. Everything else may resolve the browser entry, a
+  // Worker through its conditions under any platform, and gets the import.
+  const targetsNode = (hook) => {
+    if (hook && typeof hook.target === 'string') return hook.target === 'node'
+    if (session.compiler) { const o = session.compiler.options || {}; return !!(o.externalsPresets && o.externalsPresets.node === true) }
+    if (session.esbuildPlatform !== undefined) return session.esbuildPlatform === 'node'
+    return false
+  }
 
   const hooks = {
     name: 'unplugin-ata',
@@ -393,7 +405,7 @@ export const unpluginFactory = (userOptions = {}) => {
       const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
       const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
-      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut, pageAta })
+      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their
       // versions differ (src/feature-core.js ataMismatch).

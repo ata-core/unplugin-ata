@@ -34,3 +34,8 @@ section once it is done.
 - An option the 2.0 Validator refuses (`engine`, `keywords`, `strictSchema`,
   `logger`, `source`, or a key it does not know) is named in the build
   report, with the error the page would throw. The call is left as written.
+- A file whose validator stays on the runtime and whose schema asserts
+  `idn-hostname` or `idn-email` gets `import 'ata-validator/idna'`, in a
+  browser or Worker build. Without it the 2.0 Validator refuses the schema
+  on its first call. A page with neither format is unchanged, and so is a
+  build for Node.

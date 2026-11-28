@@ -18,6 +18,34 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
 export const CORE_SPECIFIER = 'ata-validator/v2/plugin-core'
+export const IDNA_SPECIFIER = 'ata-validator/idna'
+
+// Whether a 2.0 Validator built from `schema` with `options`, and given
+// `docs` through addSchema(), asks for IDNA2008. A browser or worker build
+// has none unless the page imports ata-validator/idna, and without it the
+// Validator refuses a schema that asserts `idn-hostname` or `idn-email`
+// ("ata2: format idn-hostname, import 'ata-validator/idna'"). featuresFor()
+// does not say: it names the check (formatIdnHostname), and where the
+// `formats` group is the smaller answer, only the group.
+//
+// Asked the way ata asks (lib/validator-small.js): the name as the value of
+// a "format" key anywhere in the JSON text, which also takes a format behind
+// a `$ref`. ata reads only the schema's own text on the first call and
+// refuses a registered document when a value reaches it; here the documents
+// of addSchema() and of the `schemas` option are read too, since the page
+// would be refused then. Not asked where the format is not ata's check:
+// `assertFormat: false`, or a function of the caller's for the name. Text
+// that only looks like the keyword (a `const` holding it) counts, as it does
+// for ata: that costs the import, never an answer.
+const IDN_FORMATS = ['idn-hostname', 'idn-email']
+export function needsIdna(schema, options, docs) {
+  if (options && options.assertFormat === false) return false
+  let text
+  try { text = JSON.stringify([schema, docs, options && options.schemas]) || '' } catch { return true }
+  if (!text.includes('"format":"idn-')) return false
+  const own = options && options.formats
+  return IDN_FORMATS.some((n) => text.includes('"format":"' + n + '"') && !(own && typeof own === 'object' && Object.hasOwn(own, n) && typeof own[n] === 'function'))
+}
 
 const copies = new Map()
 
@@ -80,6 +108,34 @@ function rootIsV2(root) {
   }
   const t = pick(root)
   return typeof t === 'string' && path.posix.normalize(t.replace(/^\.\//, '')) === V2_BROWSER_ENTRY
+}
+
+// IDNA2008 for the copy with this package.json: the specifier a file imports
+// for it, where the root is the 2.0 Validator, which refuses idn-hostname and
+// idn-email without it, and the copy exports it. Null for any other copy: a
+// 1.x Validator refuses nothing.
+function idnaOf(pkg) {
+  const ex = pkg && pkg.exports && typeof pkg.exports === 'object' ? pkg.exports : null
+  return ex && rootIsV2(ex['.']) && importTarget(ex['./idna']) ? IDNA_SPECIFIER : null
+}
+
+// The same for the ata-validator `file` resolves, read from its package.json
+// alone. Asked for every target but one known to be Node (src/index.js
+// targetsNode), not only a browser's: which entry a build takes is decided by
+// its conditions (workerd and edge-light name the browser entry, under any
+// platform), which the plugin does not see for every bundler. Where such a
+// build takes the Node entry after all, the import loads the file that entry
+// already holds (lib/idna-impl.js) and changes no answer.
+const idnas = new Map()
+export function idnaFor(file) {
+  const dir = packageDir(file)
+  if (dir === null) return null
+  if (!idnas.has(dir)) {
+    let pkg = null
+    try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) } catch { pkg = null }
+    idnas.set(dir, idnaOf(pkg))
+  }
+  return idnas.get(dir)
 }
 
 // The core of the copy `file` resolves to: featuresFor(), a check that a
@@ -154,7 +210,8 @@ export async function featureCoreFor(file) {
     }
     let version = null
     try { version = pkg.version || null } catch { version = null }
-    return { dir, featuresFor: F.featuresFor, check, files, join, specifier: CORE_SPECIFIER, refuses, version }
+    const idna = idnaOf(pkg)
+    return { dir, featuresFor: F.featuresFor, check, files, join, specifier: CORE_SPECIFIER, refuses, version, idna }
   })()
   copies.set(dir, p)
   return p

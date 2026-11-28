@@ -64,7 +64,7 @@ import zlib from 'node:zlib'
 import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
 import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid } from './error-use.js'
-import { featureImport } from './feature-core.js'
+import { featureImport, needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
@@ -1033,6 +1033,9 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced, pageFeatures) 
       continue
     }
     if (from === 'ata-validator/t') continue
+    // IDNA2008 for a browser build, which the page may import itself: it
+    // loads no Validator.
+    if (from === IDNA_SPECIFIER && stmt.specifiers.length === 0) continue
     if (stmt === resolverImport) continue
     if (ATA_PACKAGE.test(from) && stmt.specifiers.some((sp) => sp.importKind !== 'type' && refs.some((r) => r.node.name === sp.local.name && !replaced(r.node)))) return skip(`${from} keeps its own ata-validator`)
     if (ATA_PACKAGE.test(from) && stmt.specifiers.length === 0) return skip(`${from} is imported for its effects`)
@@ -1096,6 +1099,8 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced, pageFeatures) 
   if (validators.length === 0 && resolvers.length === 0) return skip('no validator is left on the runtime')
   // What each one needs.
   const need = new Set()
+  // Whether any of them asks for IDNA2008 (src/feature-core.js needsIdna).
+  let idna = false
   for (const site of validators.concat(resolvers)) {
     const args = site.expr.arguments
     const schema = staticValue(args[0], vctx)
@@ -1114,6 +1119,7 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced, pageFeatures) 
       got = core.featuresFor(schema, opts, docs.length ? docs : undefined)
     } catch (e) { return skip(`ata-validator refuses a schema: ${String(e && e.message).slice(0, 120)}`) }
     for (const n of got) need.add(n)
+    if (!idna && needsIdna(schema, opts, docs)) idna = true
   }
   // A validator handed to a Standard Schema consumer is read through
   // `~standard`, which on the core is the standardSchema feature where the
@@ -1134,7 +1140,48 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced, pageFeatures) 
   }
   if (need.has('richErrors')) return skip('richErrors, which registered would give every validator of the bundle the rich error fields')
   for (const n of need) if (!core.files.has(n)) return skip(`the feature ${n} has no ata-validator/features export`)
-  return { names: [...need].sort(), validators, resolvers }
+  return { names: [...need].sort(), validators, resolvers, idna }
+}
+
+// Whether a validator the module keeps on the full entry asks for IDNA2008:
+// every `new Validator(schema, options?)` and `ataResolver(schema, options?)`
+// compile-away left as written, where the schema is a value the build reads,
+// with the documents the file gives a const instance through addSchema().
+// Options it cannot read are taken as none, so the text decides, and a
+// document it cannot read is left out. A schema it cannot read is not known
+// to need it, and is refused at run time as before. ataResolver is read by
+// its import alone, whether or not the build could compile it here.
+function keptNeedsIdna(ast, ctx, refs, validatorName, replaced) {
+  let resolverName = null
+  for (const stmt of ast.program.body) {
+    if (stmt.type !== 'ImportDeclaration' || stmt.source.value !== RESOLVERS || stmt.importKind === 'type') continue
+    for (const sp of stmt.specifiers) if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && (sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value) === 'ataResolver') resolverName = sp.local.name
+  }
+  for (const r of refs) {
+    if (replaced(r.node)) continue
+    const isValidator = validatorName && r.node.name === validatorName && r.parent && r.parent.type === 'NewExpression' && r.key === 'callee'
+    const isResolver = resolverName && r.node.name === resolverName && r.parent && r.parent.type === 'CallExpression' && r.key === 'callee'
+    if (!isValidator && !isResolver) continue
+    const args = r.parent.arguments
+    if (args.length < 1 || args.some((a) => a.type === 'SpreadElement')) continue
+    const schema = staticValue(args[0], ctx)
+    if (schema === NOT_STATIC) continue
+    const opts = coreOptions(args[1], ctx)
+    const docs = []
+    const up = r.parent.__parent
+    if (isValidator && up && up.type === 'VariableDeclarator' && up.init === r.parent && up.id.type === 'Identifier' && ctx.declared.get(up.id.name) === 1) {
+      for (const u of refs) {
+        if (u.node.name !== up.id.name) continue
+        const p = u.parent
+        const call = p && (p.type === 'MemberExpression' || p.type === 'OptionalMemberExpression') && u.key === 'object' && !p.computed && p.property.type === 'Identifier' && p.property.name === 'addSchema' && p.__parent && (p.__parent.type === 'CallExpression' || p.__parent.type === 'OptionalCallExpression') && p.__parent.callee === p ? p.__parent : null
+        if (!call || call.arguments.length !== 1 || call.arguments[0].type === 'SpreadElement') continue
+        const doc = staticValue(call.arguments[0], ctx)
+        if (doc !== NOT_STATIC) docs.push(doc)
+      }
+    }
+    if (needsIdna(schema, opts === NOT_STATIC ? undefined : opts, docs)) return true
+  }
+  return false
 }
 
 export function compileAway(code, id, ata, options) {
@@ -1956,7 +2003,23 @@ export function compileAway(code, id, ata, options) {
     if (options.coreOut && typeof options.coreOut === 'object') { if (plan.skip) options.coreOut.skip = plan.skip; else options.coreOut.names = plan.names }
     if (plan.skip) plan = null
   }
-  if (done.size === 0 && parseDone === 0 && !plan) return null
+  // IDNA2008 for the validators left on the runtime, on the core or on the
+  // full entry: `import 'ata-validator/idna'` where one of them asserts
+  // idn-hostname or idn-email, which the 2.0 Validator of a browser or worker
+  // build refuses without it. `options.idna` is the specifier, where the
+  // ata-validator the file resolves is such a copy (src/feature-core.js
+  // idnaFor). Not where the file imports it itself. A validator compiled
+  // above holds its own checks and asks for nothing.
+  let idna = false
+  {
+    const spec = options && typeof options.idna === 'string' ? options.idna : core ? core.idna : null
+    if (spec === IDNA_SPECIFIER && !virtual && !ast.program.body.some((stmt) => stmt.type === 'ImportDeclaration' && stmt.source.value === IDNA_SPECIFIER)) {
+      const inDone = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
+      idna = plan ? plan.idna : keptNeedsIdna(ast, ctx, refs, validatorName, inDone)
+    }
+  }
+  if (options && options.coreOut && typeof options.coreOut === 'object' && idna) options.coreOut.idna = true
+  if (done.size === 0 && parseDone === 0 && !plan && !idna) return null
   // ataResolver(schema, options, resolverOptions) becomes the resolver around
   // a core Validator built from the same arguments, as ataResolver builds it.
   const coreDone = new Set()
@@ -2047,6 +2110,9 @@ export function compileAway(code, id, ata, options) {
     if (feats.length) lines.push(`__ataCore.use(${feats.map((f, i) => `__ataF${i}`).join(', ')});`)
     if (lines.length) addImport(lines.join('\n') + '\n')
   }
+  // Imports run in the order written and before the module's own code, so
+  // the checks are there before any validator of the file is built.
+  if (idna) addImport(`import '${IDNA_SPECIFIER}';\n`)
   s.appendLeft(lastImportEnd, '\n' + modules.join('') + zodSchemas.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: plan ? plan.names : null }
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: plan ? plan.names : null, idna }
 }

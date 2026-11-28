@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 
 import { compileAway } from '../src/compile-away.js'
 import { __internal } from '../src/core.js'
-import { featureCoreFor } from '../src/feature-core.js'
+import { featureCoreFor, idnaFor } from '../src/feature-core.js'
 import esbuildPlugin from '../src/esbuild.js'
 import vitePlugin from '../src/vite.js'
 
@@ -204,13 +204,15 @@ export const check = (d) => v.validate(d)
     assert.doesNotMatch(r.code, /ata-validator\/idna/)
   })
 
-  it("a validator left on the full entry of a browser build imports 'ata-validator/idna' where the build reads an idn format in its schema", () => {
+  it("a validator left on the full entry imports 'ata-validator/idna' where the build reads an idn format in its schema", () => {
     // An exported instance stays on the full entry, which refuses the schema
-    // the same way. `pageAta` is the ata-validator a browser build of the
-    // file resolves (src/index.js), absent for any other target.
+    // the same way. `idna` is the specifier where the ata-validator the file
+    // resolves is a 2.0 copy (src/feature-core.js idnaFor), for any target.
     const src = (schema, opts = '{ abortEarly: false }') => `import { Validator } from 'ata-validator'\nexport const v = new Validator(${JSON.stringify(schema)}, ${opts})\n`
     const run = (code, opts) => { const out = compileAway(code, file(), ata, { ir: true, ...opts }); return out ? out.code : code }
-    for (const opts of [{ featureCore: core, pageAta: core }, { pageAta: core }]) {
+    assert.equal(idnaFor(file()), 'ata-validator/idna')
+    assert.equal(core.idna, 'ata-validator/idna')
+    for (const opts of [{ featureCore: core, idna: core.idna }, { idna: core.idna }]) {
       const code = run(src(IDN), opts)
       assert.equal(idnaImports(code), 1)
       assert.match(code, /import \{ Validator \} from 'ata-validator'/)
@@ -219,12 +221,17 @@ export const check = (d) => v.validate(d)
       assert.equal(idnaImports(run("import 'ata-validator/idna'\n" + src(IDN), opts)), 1)
       // Options the build cannot read: the schema's text decides.
       assert.equal(idnaImports(run(src(IDN, 'window.options'), opts)), 1)
+      // A document the file gives the instance through addSchema().
+      const doc = { $id: 'https://example.com/host', type: 'string', format: 'idn-hostname' }
+      const withDoc = (d) => src({ type: 'object', properties: { host: { $ref: 'https://example.com/host' } } }) + `v.addSchema(${JSON.stringify(d)})\n`
+      assert.equal(idnaImports(run(withDoc(doc), opts)), 1)
+      assert.equal(run(withDoc({ ...doc, format: 'hostname' }), opts), withDoc({ ...doc, format: 'hostname' }))
     }
-    // Not a browser build: Node has IDNA2008 without the import.
+    // An ata-validator that is not such a copy (1.x): nothing is written.
     assert.equal(run(src(IDN), {}), src(IDN))
     // The resolver of @hookform/resolvers builds its Validator on that entry too.
-    const form = `import { ataResolver } from '@hookform/resolvers/ata'\nexport const resolver = ataResolver(${JSON.stringify(IDN)}, { coerceTypes: true })\n`
-    assert.equal(idnaImports(run(form, { pageAta: core, zodResolver: false })), 1)
+    const form = `import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const resolver = ataResolver(${JSON.stringify(IDN)}, { coerceTypes: true })\n`
+    assert.equal(idnaImports(run(form, { idna: core.idna, zodResolver: false })), 1)
   })
 
   it('a validator handed to a Standard Schema consumer registers standardSchema, and one only called does not', () => {
@@ -613,6 +620,28 @@ export const raw = ataResolver(schema, { abortEarly: false, formats: { phone: (s
       assert.equal(globalThis[IDNA], undefined, e)
       assert.equal(m.check({ email: 'a@b.co' }).valid, true)
       assert.equal(m.check({ email: 'nope' }).valid, false)
+    }
+  })
+
+  // A Worker takes the same entry through the workerd condition, under
+  // esbuild's default platform (what wrangler hands it) or the neutral one,
+  // where the plugin's reading of the target says nothing of a browser.
+  it('esbuild for a Worker: the page carries IDNA2008 and checks it under the workerd condition, on either platform', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'worker-idna-'))
+    fs.writeFileSync(path.join(root, 'idn.js'), IDN_PAGE)
+    fs.writeFileSync(path.join(root, 'plain.js'), KEPT(SCHEMA, '{ abortEarly: false }'))
+    const { build } = await import('esbuild')
+    const BUILDS = { unset: { conditions: ['workerd', 'worker', 'browser'] }, neutral: { platform: 'neutral', conditions: ['workerd', 'worker', 'browser'], mainFields: ['browser', 'module', 'main'] } }
+    for (const [name, opts] of Object.entries(BUILDS)) {
+      const outdir = `${root}-${name}`
+      await build({ entryPoints: ['idn.js', 'plain.js'].map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', outdir, write: true, logLevel: 'silent', ...opts, plugins: [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })] })
+      const read = (e) => fs.readFileSync(path.join(outdir, e), 'utf8')
+      assert.match(read('idn.js'), IDNA_CODE, name)
+      assert.deepEqual(idnRows((await fresh(path.join(outdir, 'idn.js'))).check), IDN_WANT, name)
+      assert.doesNotMatch(read('plain.js'), IDNA_CODE, name)
+      const m = await fresh(path.join(outdir, 'plain.js'))
+      assert.equal(globalThis[IDNA], undefined, name)
+      assert.equal(m.check({ email: 'nope' }).valid, false, name)
     }
   })
 

@@ -803,6 +803,41 @@ the build's `logLevel` (a warning from `warning` up, the rest from `info` up;
 a build that sets none is read as `warning`). A `zodResolver` call left as
 written is listed the same way, with its reason, as an informational line.
 
+### `idn-hostname` and `idn-email` on the runtime
+
+No browser or worker build of ata-validator 2.0 carries the IDNA2008 checks
+until the page has `import 'ata-validator/idna'`, and without it the 2.0
+Validator refuses a schema that asserts `idn-hostname` or `idn-email` on its
+first call (`ata2: format idn-hostname, import 'ata-validator/idna'`). The
+plugin writes that import into a file whose validator stays on the runtime, on
+the 2.0 core or on the full entry, where the build reads one of the two
+formats in the schema, in a document given to `addSchema()` or in the
+`schemas` option. It reads them the way ata-validator does, as the value of a
+`format` key anywhere in the JSON text, so a format behind a `$ref` counts.
+`new Validator(schema, options)` and `ataResolver(schema, options)` are read.
+Under the Vite dev server too, and in a build for a Worker, which takes the
+same entry through the `workerd` or `edge-light` condition.
+
+Nothing is written where the format is not ata-validator's check
+(`assertFormat: false`, or a function of yours for the name in `formats`),
+where the file already has the import, for a validator compiled at build time,
+which holds its own checks, or in a build known to be for Node (esbuild's
+`node` platform, a webpack or Rspack compiler for Node), which has IDNA2008
+without it. A page with neither format gets no import and its bundle does not
+change.
+
+On a page with one `idn-hostname` field, minified by esbuild and gzipped, the
+import added 2,661 bytes on the core and 2,551 on the full entry, measured on
+ata-validator's unpublished 2.0 branch.
+
+Not covered: a schema the build cannot read (the page is refused at run time
+as before, and needs the import written by hand), and a plain `hostname`
+format, which without the import rejects every name with an `xn--` label
+whether or not it is valid. A page that must accept those imports
+`ata-validator/idna` itself. The import has to run before the first validator
+of the page checks a hostname: a file that validates a `hostname` while it
+loads, ahead of the file that gets the import, leaves the later one refused.
+
 ### Bun, compiled ahead of time
 
 Bun's ahead-of-time compiler (`bun build --compile --aot`, `Bun.build({ compile:
