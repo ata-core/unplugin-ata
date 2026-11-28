@@ -82,6 +82,23 @@ const v = new Validator(schema, ${opts})
 export const check = (d) => v.validate(d)
 `
 
+// IDNA2008 in a browser bundle: `import 'ata-validator/idna'` leaves the
+// checks under this key of globalThis, and a Validator reads the key on its
+// first call that needs them. A bundle loaded here would find what an earlier
+// one left, so the key is cleared before each is imported, and a bundle's
+// answers are taken before the next is loaded.
+const IDNA = Symbol.for('ata-validator.idna')
+const fresh = (file) => { delete globalThis[IDNA]; return import(pathToFileURL(file).href) }
+// Text only lib/idna-impl.js holds (its label separators), as a bundler
+// writes it.
+const IDNA_CODE = /。．｡|\\u3002\\uFF0E\\uFF61/i
+const idnaImports = (code) => (code.match(/^import 'ata-validator\/idna';?$/gm) || []).length
+const IDN = { type: 'object', properties: { host: { type: 'string', format: 'idn-hostname' } } }
+// What Node answers for each, where IDNA2008 is always present.
+const IDN_DOCS = [[{ host: 'münchen.de' }, true], [{ host: 'xn--mnchen-3ya.de' }, true], [{ host: '-münchen.de' }, false], [{ host: 'xn--a.de' }, false], [{ host: 'a..b' }, false], [{}, true]]
+const idnRows = (check) => IDN_DOCS.map(([d]) => { try { return check(structuredClone(d)).valid } catch (e) { return String(e && e.message) } })
+const IDN_WANT = IDN_DOCS.map(([, valid]) => valid)
+
 describe('the 2.0 core', { skip: needsV2 }, () => {
   it('a static schema the runtime keeps: the core and exactly its features', () => {
     const { code, out } = rewrite(KEPT(SCHEMA, "{ abortEarly: false, formats: { color: (s) => /^#[0-9a-f]{6}$/i.test(s) } }"))
@@ -124,6 +141,90 @@ export const check = (d) => v.validate(d)
     assert.deepEqual(want, ['defaults', 'formatUri'])
     assert.deepEqual(out.names, want)
     assert.deepEqual(registered(code), want)
+  })
+
+  it("a schema that asserts idn-hostname or idn-email imports 'ata-validator/idna', and no other schema does", () => {
+    const kept = (schema, opts = '{ abortEarly: false }') => rewrite(KEPT(schema, opts))
+    const one = (name) => ({ type: 'object', properties: { p: { type: 'string', format: name } } })
+    // At the root, and through a $ref.
+    let r = kept(IDN)
+    assert.deepEqual(r.out.names, ['formatIdnHostname'])
+    assert.equal(idnaImports(r.code), 1)
+    assert.equal(idnaImports(kept(one('idn-email')).code), 1)
+    assert.equal(idnaImports(kept({ type: 'object', properties: { a: { $ref: '#/$defs/host' } }, $defs: { host: { type: 'string', format: 'idn-hostname' } } }).code), 1)
+    // No idn format: no import, whatever else the schema asserts.
+    for (const schema of [SCHEMA, one('hostname'), one('email'), { type: 'object', properties: { format: { const: 'idn-hostname' } } }]) {
+      r = kept(schema)
+      assert.ok(Array.isArray(r.out.names), JSON.stringify(schema))
+      assert.equal(idnaImports(r.code), 0, JSON.stringify(schema))
+      assert.doesNotMatch(r.code, /ata-validator\/idna/)
+    }
+    // Inside the formats group, whose name does not say which formats it is for.
+    const many = { type: 'object', properties: Object.fromEntries(['email', 'date', 'date-time', 'ipv6', 'time', 'uri-template', 'duration', 'uuid', 'regex', 'idn-email'].map((n, i) => ['p' + i, { type: 'string', format: n }])) }
+    r = kept(many)
+    assert.deepEqual(r.out.names, ['formats'])
+    assert.equal(idnaImports(r.code), 1)
+    delete many.properties.p9
+    r = kept(many)
+    assert.deepEqual(r.out.names, ['formats'])
+    assert.equal(idnaImports(r.code), 0)
+    // In a document given to addSchema(), and in one of the schemas option.
+    const doc = { $id: 'https://example.com/host', type: 'string', format: 'idn-hostname' }
+    const ref = { type: 'object', properties: { host: { $ref: 'https://example.com/host' } } }
+    r = rewrite(`import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(ref)}, { abortEarly: false })\nv.addSchema(${JSON.stringify(doc)})\nexport const check = (d) => v.validate(d)\n`)
+    assert.ok(Array.isArray(r.out.names))
+    assert.equal(idnaImports(r.code), 1)
+    r = kept(ref, `{ abortEarly: false, schemas: [${JSON.stringify(doc)}] }`)
+    assert.ok(Array.isArray(r.out.names))
+    assert.equal(idnaImports(r.code), 1)
+    // Where the format is not ata's check, the page is not refused and needs
+    // no import: assertFormat: false, and a function of the caller's for the
+    // name. One name given, the other asserted: the import.
+    assert.equal(idnaImports(kept(IDN, '{ abortEarly: false, assertFormat: false }').code), 0)
+    assert.equal(idnaImports(kept(IDN, "{ abortEarly: false, formats: { 'idn-hostname': (s) => s.length > 0 } }").code), 0)
+    const both = { type: 'object', properties: { host: IDN.properties.host, mail: { type: 'string', format: 'idn-email' } } }
+    assert.equal(idnaImports(kept(both, "{ abortEarly: false, formats: { 'idn-hostname': (s) => s.length > 0 } }").code), 1)
+    // Two validators of one file: one import.
+    r = rewrite(KEPT(IDN, '{ abortEarly: false }') + `const w = new Validator(${JSON.stringify(one('idn-email'))}, { abortEarly: false })\nexport const other = (d) => w.validate(d)\n`)
+    assert.deepEqual(r.out.names, ['formatIdnEmail', 'formatIdnHostname'])
+    assert.equal(idnaImports(r.code), 1)
+  })
+
+  it("a file that imports 'ata-validator/idna' itself still moves to the core, and gets no second import", () => {
+    const r = rewrite("import 'ata-validator/idna'\n" + KEPT(IDN, '{ abortEarly: false }'))
+    assert.deepEqual(r.out.names, ['formatIdnHostname'])
+    assert.match(r.code, /import \{ Validator \} from 'ata-validator\/v2\/plugin-core'/)
+    assert.equal(idnaImports(r.code), 1)
+  })
+
+  it('a validator compiled at build time holds its own IDNA2008 and gets no import', () => {
+    const r = rewrite(`import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(IDN)})\nexport const check = (d) => v.validate(d)\n`)
+    assert.match(r.out.skip, /no validator is left on the runtime/)
+    assert.match(r.code, /__ataCompiled0/)
+    assert.doesNotMatch(r.code, /ata-validator\/idna/)
+  })
+
+  it("a validator left on the full entry of a browser build imports 'ata-validator/idna' where the build reads an idn format in its schema", () => {
+    // An exported instance stays on the full entry, which refuses the schema
+    // the same way. `pageAta` is the ata-validator a browser build of the
+    // file resolves (src/index.js), absent for any other target.
+    const src = (schema, opts = '{ abortEarly: false }') => `import { Validator } from 'ata-validator'\nexport const v = new Validator(${JSON.stringify(schema)}, ${opts})\n`
+    const run = (code, opts) => { const out = compileAway(code, file(), ata, { ir: true, ...opts }); return out ? out.code : code }
+    for (const opts of [{ featureCore: core, pageAta: core }, { pageAta: core }]) {
+      const code = run(src(IDN), opts)
+      assert.equal(idnaImports(code), 1)
+      assert.match(code, /import \{ Validator \} from 'ata-validator'/)
+      assert.equal(run(src(SCHEMA), opts), src(SCHEMA))
+      assert.equal(run(src(IDN, '{ abortEarly: false, assertFormat: false }'), opts), src(IDN, '{ abortEarly: false, assertFormat: false }'))
+      assert.equal(idnaImports(run("import 'ata-validator/idna'\n" + src(IDN), opts)), 1)
+      // Options the build cannot read: the schema's text decides.
+      assert.equal(idnaImports(run(src(IDN, 'window.options'), opts)), 1)
+    }
+    // Not a browser build: Node has IDNA2008 without the import.
+    assert.equal(run(src(IDN), {}), src(IDN))
+    // The resolver of @hookform/resolvers builds its Validator on that entry too.
+    const form = `import { ataResolver } from '@hookform/resolvers/ata'\nexport const resolver = ataResolver(${JSON.stringify(IDN)}, { coerceTypes: true })\n`
+    assert.equal(idnaImports(run(form, { pageAta: core, zodResolver: false })), 1)
   })
 
   it('a validator handed to a Standard Schema consumer registers standardSchema, and one only called does not', () => {
@@ -249,13 +350,14 @@ const FULL = () => path.join(dir, 'node_modules', 'ata-validator', 'index.v2.bro
 // The full entry as a page that needs them has it: the 2.0 entries wire in
 // every schema-decided group, and leave verbose, the meta-schemas, error
 // messages, coercion, removal and assertFormat: false (formatsOff), like
-// richErrors, to Validator.use() by the page. Registered, each changes only a validator that asks for it (an option
+// richErrors, to Validator.use() by the page, and IDNA2008 to its import of
+// ata-validator/idna. Registered, each changes only a validator that asks for it (an option
 // or a keyword); richErrors and codegen would change every one, and are left
 // out.
 const fullShim = () => {
   const p = path.join(dir, 'full-entry.mjs')
   const own = ['verbose', 'metaschemas', 'errorMessages', 'coerceTypes', 'removeAdditional', 'formatsOff']
-  if (!fs.existsSync(p)) fs.writeFileSync(p, `import { Validator } from ${JSON.stringify(FULL())}\n${own.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}Validator.use(${own.join(', ')})\nexport { Validator }\n`)
+  if (!fs.existsSync(p)) fs.writeFileSync(p, `import 'ata-validator/idna'\nimport { Validator } from ${JSON.stringify(FULL())}\n${own.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}Validator.use(${own.join(', ')})\nexport { Validator }\n`)
   return p
 }
 const asFull = () => ({ name: 'ata-full', setup(b) { b.onResolve({ filter: /^ata-validator$/ }, () => ({ path: fullShim() })) } })
@@ -335,8 +437,8 @@ describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
     for (let k = 0; k < entries.length; k++) {
       const code = fs.readFileSync(after(entries[k]), 'utf8')
       if (code.includes('validator-small')) rewritten++
-      const a = answers((await import(pathToFileURL(before(entries[k])).href)).api, docs[k])
-      const b = answers((await import(pathToFileURL(after(entries[k])).href)).api, docs[k])
+      const a = answers((await fresh(before(entries[k]))).api, docs[k])
+      const b = answers((await fresh(after(entries[k]))).api, docs[k])
       // The core never asks for a feature. A schema both entries refuse for
       // something no feature gives (a meta-schema with $vocabulary) stays on
       // the full entry and is refused the same way there.
@@ -460,21 +562,108 @@ export const raw = ataResolver(schema, { abortEarly: false, formats: { phone: (s
     const code = fs.readFileSync(after('page.js'), 'utf8')
     assert.match(code, /lib\/features\/formats\.js/)
     assert.doesNotMatch(code, /lib\/features\/format[A-Z]\w*\.js/)
-    const a = await import(pathToFileURL(before('page.js')).href)
-    const b = await import(pathToFileURL(after('page.js')).href)
-    const docs = [{ p0: 'a@b.co', p1: '2026-11-21', p2: '2026-11-21T10:00:00Z' }, { p0: 'x', p1: 'y', p2: 'z' }, { p0: '10:00:00Z', p1: '{a}', p2: 'é@x.y' }]
-    for (const d of docs) for (const k of ['check', 'checkB']) {
-      const shape = (r) => [r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath, e.schemaPath, e.message])]
-      const y = shape(b[k](structuredClone(d)))
-      assert.deepEqual(y, shape(a[k](structuredClone(d))))
-      assert.ok(!JSON.stringify(y).includes('ata2:'))
-    }
-    // a.js on a page alone keeps its names.
+    // b.js asserts idn-email, which the group's name does not say: the page
+    // carries IDNA2008 for it.
+    assert.match(code, IDNA_CODE)
+    const docs = [{ p0: 'a@b.co', p1: '2026-11-21', p2: '2026-11-21T10:00:00Z' }, { p0: 'x', p1: 'y', p2: 'z' }, { p0: '10:00:00Z', p1: '{a}', p2: 'é@x.y' }, { p2: 'é@münchen.de' }, { p2: 'é@-x.y' }]
+    const shape = (r) => [r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath, e.schemaPath, e.message])]
+    const rows = async (f) => { const m = await fresh(f); return docs.flatMap((d) => ['check', 'checkB'].map((k) => shape(m[k](structuredClone(d))))) }
+    const x = await rows(before('page.js'))
+    const y = await rows(after('page.js'))
+    assert.deepEqual(y, x)
+    assert.ok(!JSON.stringify(y).includes('ata2:'))
+    // idn-email is checked: p2 of the last three documents.
+    assert.deepEqual([5, 7, 9].map((i) => y[i][0]), [true, true, false])
+    // a.js on a page alone keeps its names, and has no idn format.
     const solo = await esbuildPage(root, ['solo.js'], undefined)
     const s = fs.readFileSync(solo('solo.js'), 'utf8')
     assert.match(s, /lib\/features\/formatEmail\.js/)
     assert.doesNotMatch(s, /lib\/features\/formats\.js/)
+    assert.doesNotMatch(s, IDNA_CODE)
   })
+
+  // A page whose schema asserts idn-hostname. Without the import the 2.0
+  // Validator refuses the schema on its first call ("ata2: format
+  // idn-hostname, import 'ata-validator/idna'"), on the core and on the full
+  // entry alike.
+  const IDN_PAGE = KEPT(IDN, '{ abortEarly: false }')
+  const IDN_FULL = `import { Validator } from 'ata-validator'\nexport const v = new Validator(${JSON.stringify(IDN)}, { abortEarly: false })\nexport const check = (d) => v.validate(d)\n`
+  it('esbuild: a page whose schema asserts idn-hostname carries IDNA2008 and checks it, on the core and on the full entry, and a page without carries none', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'idna-'))
+    fs.writeFileSync(path.join(root, 'idn.js'), IDN_PAGE)
+    fs.writeFileSync(path.join(root, 'full.js'), IDN_FULL)
+    fs.writeFileSync(path.join(root, 'plain.js'), KEPT(SCHEMA, '{ abortEarly: false }'))
+    fs.writeFileSync(path.join(root, 'plain-full.js'), IDN_FULL.replace(JSON.stringify(IDN), JSON.stringify(SCHEMA)))
+    // The bare full entry, as a page that registers nothing has it.
+    const bare = { name: 'ata-bare', setup(b) { b.onResolve({ filter: /^ata-validator$/ }, () => ({ path: FULL() })) } }
+    const { build } = await import('esbuild')
+    const outdir = `${root}-out`
+    await build({ entryPoints: ['idn.js', 'full.js', 'plain.js', 'plain-full.js'].map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', plugins: [bare, esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })] })
+    const read = (e) => fs.readFileSync(path.join(outdir, e), 'utf8')
+    for (const [e, onCore] of [['idn.js', true], ['full.js', false]]) {
+      assert.equal(read(e).includes('validator-small'), onCore, e)
+      assert.match(read(e), IDNA_CODE, e)
+      const m = await fresh(path.join(outdir, e))
+      assert.equal(typeof globalThis[IDNA], 'function', e)
+      assert.deepEqual(idnRows(m.check), IDN_WANT, e)
+    }
+    for (const e of ['plain.js', 'plain-full.js']) {
+      assert.doesNotMatch(read(e), IDNA_CODE, e)
+      const m = await fresh(path.join(outdir, e))
+      assert.equal(globalThis[IDNA], undefined, e)
+      assert.equal(m.check({ email: 'a@b.co' }).valid, true)
+      assert.equal(m.check({ email: 'nope' }).valid, false)
+    }
+  })
+
+  it('Vite: a page whose schema asserts idn-hostname carries IDNA2008 and checks it, and a page without carries none', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'vite-idna-'))
+    fs.writeFileSync(path.join(root, 'idn.js'), IDN_PAGE)
+    fs.writeFileSync(path.join(root, 'full.js'), IDN_FULL)
+    fs.writeFileSync(path.join(root, 'plain.js'), KEPT(SCHEMA, '{ abortEarly: false }'))
+    const { build } = await import('vite')
+    const run = async (entry) => {
+      const r = await build({ root, logLevel: 'silent', configFile: false, resolve: { alias: [{ find: /^ata-validator$/, replacement: FULL() }] }, plugins: [vitePlugin({ schemas: 'none/*.json', verify: false, report: false })], build: { write: false, minify: false, lib: { entry: path.join(root, entry), formats: ['es'], fileName: 'out' } } })
+      const chunk = (Array.isArray(r) ? r[0] : r).output.find((c) => c.type === 'chunk' && c.isEntry)
+      const out = `${root}-${entry.replace('.js', '')}.mjs`
+      fs.writeFileSync(out, chunk.code)
+      return { code: chunk.code, mod: await fresh(out) }
+    }
+    for (const [e, onCore] of [['idn.js', true], ['full.js', false]]) {
+      const { code, mod } = await run(e)
+      assert.equal(/function regroup/.test(code), onCore, e)
+      assert.match(code, IDNA_CODE, e)
+      assert.deepEqual(idnRows(mod.check), IDN_WANT, e)
+    }
+    const plain = await run('plain.js')
+    assert.doesNotMatch(plain.code, IDNA_CODE)
+    assert.equal(globalThis[IDNA], undefined)
+    assert.equal(plain.mod.check({ email: 'nope' }).valid, false)
+  })
+
+  for (const name of ['webpack', 'rspack']) {
+    it(`${name}: a page whose schema asserts idn-hostname carries IDNA2008 and checks it, and a page without carries none`, async () => {
+      const root = await fsp.mkdtemp(path.join(dir, `${name}-idna-`))
+      fs.writeFileSync(path.join(root, 'idn.js'), IDN_PAGE)
+      fs.writeFileSync(path.join(root, 'plain.js'), KEPT(SCHEMA, '{ abortEarly: false }'))
+      const bundler = name === 'rspack' ? (await import('@rspack/core')).rspack : (await import('webpack')).default
+      const unplugin = (await import('../src/index.js')).default
+      const run = async (entry) => {
+        const out = `${root}-${entry.replace('.js', '')}`
+        await new Promise((resolve, reject) => bundler({ mode: 'production', context: root, entry: path.join(root, entry), experiments: { outputModule: true }, output: { path: out, filename: 'out.mjs', library: { type: 'module' } }, optimization: { minimize: false }, resolve: { alias: { 'ata-validator$': FULL() } }, plugins: [unplugin[name]({ schemas: 'none/*.json', verify: false, report: false })] }, (err, stats) => err ? reject(err) : stats.hasErrors() ? reject(new Error(stats.toString({ errors: true, all: false }))) : resolve()))
+        return { code: fs.readFileSync(path.join(out, 'out.mjs'), 'utf8'), mod: await fresh(path.join(out, 'out.mjs')) }
+      }
+      const idn = await run('idn.js')
+      assert.ok(/function regroup/.test(idn.code), 'the page is on the core')
+      assert.match(idn.code, IDNA_CODE)
+      assert.deepEqual(idnRows(idn.mod.check), IDN_WANT)
+      const plain = await run('plain.js')
+      assert.ok(/function regroup/.test(plain.code), 'the page is on the core')
+      assert.doesNotMatch(plain.code, IDNA_CODE)
+      assert.equal(globalThis[IDNA], undefined)
+      assert.equal(plain.mod.check({ email: 'nope' }).valid, false)
+    })
+  }
 
   it('a page that hands its validator to a Standard Schema consumer reads ~standard on the core', async () => {
     const root = await fsp.mkdtemp(path.join(dir, 'standard-'))
