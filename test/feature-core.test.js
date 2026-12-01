@@ -26,6 +26,40 @@ const V2 = process.env.ATA_V2_TEST || null
 // The JSON Schema Test Suite: in a checkout it is tests/suite; a packed
 // ata-validator has none, and ATA_V2_SUITE names one.
 const SUITE = process.env.ATA_V2_SUITE || (V2 ? path.join(V2, 'tests', 'suite') : null)
+// The suite's 2020-12 and draft-07 groups, each with its schema (`$schema`
+// set for the dialect), its tests and the documents it names, by URL. Since
+// JSON-Schema-Test-Suite e2a68a1 the suite is one tree with a registry per
+// case, which the checkout's tests/suite-loader.js reads; before it, one
+// directory per dialect shared one remotes directory.
+function suiteGroups () {
+  const DIALECTS = [['draft2020-12', 'https://json-schema.org/draft/2020-12/schema'], ['draft7', 'http://json-schema.org/draft-07/schema#']]
+  const isSchema = (s) => typeof s === 'object' && s !== null
+  const out = []
+  const loader = V2 && !process.env.ATA_V2_SUITE ? path.join(V2, 'tests', 'suite-loader.js') : null
+  if (loader && fs.existsSync(path.join(SUITE, 'validation'))) {
+    const s = createRequire(import.meta.url)(loader)
+    for (const [d] of DIALECTS) for (const c of s.cases(d)) if (isSchema(c.schema)) out.push({ schema: c.schema, tests: c.tests, remotes: s.registry(c) })
+    return out
+  }
+  const remotes = {}
+  ;(function collect (d, prefix) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) collect(path.join(d, e.name), prefix + e.name + '/')
+      else if (e.name.endsWith('.json')) remotes['http://localhost:1234/' + prefix + e.name] = JSON.parse(fs.readFileSync(path.join(d, e.name), 'utf8'))
+    }
+  })(path.join(SUITE, 'remotes'), '')
+  for (const [dialect, uri] of DIALECTS) {
+    const at = path.join(SUITE, 'tests', dialect)
+    for (const f of fs.readdirSync(at).filter((x) => x.endsWith('.json')).sort()) {
+      for (const g of JSON.parse(fs.readFileSync(path.join(at, f), 'utf8'))) {
+        if (!isSchema(g.schema)) continue
+        const schema = '$schema' in g.schema ? g.schema : { $schema: uri, ...g.schema }
+        out.push({ schema, tests: g.tests, remotes: JSON.stringify(g.schema).includes('localhost:1234') ? remotes : {} })
+      }
+    }
+  }
+  return out
+}
 const needsV2 = V2 && fs.existsSync(path.join(V2, 'index.v2.core.mjs')) ? false : 'set ATA_V2_TEST to an ata-validator checkout with ./v2/plugin-core'
 
 // The files of the package as a project installs them, from a checkout or
@@ -390,7 +424,6 @@ const answers = (v, docs) => docs.map((d) => {
 describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
   it('validates as the full entry on suite schemas, and never refuses', async (t) => {
     const root = await fsp.mkdtemp(path.join(dir, 'suite-'))
-    const suite = path.join(SUITE, 'tests')
     // Each with an option the build does not write into a module, so the
     // validator stays on the runtime: from ata-validator 2.0.0 assertFormat
     // and a format function alone are compiled.
@@ -399,42 +432,28 @@ describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
     const docs = []
     let i = 0
     let withRemotes = 0
-    // The suite's remotes, by the URL a schema names them with.
-    const remotes = {}
-    ;(function collect(d, prefix) {
-      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-        if (e.isDirectory()) collect(path.join(d, e.name), prefix + e.name + '/')
-        else if (e.name.endsWith('.json')) remotes['http://localhost:1234/' + prefix + e.name] = JSON.parse(fs.readFileSync(path.join(d, e.name), 'utf8'))
-      }
-    })(path.join(SUITE, 'remotes'), '')
-    for (const [dialect, uri] of [['draft2020-12', 'https://json-schema.org/draft/2020-12/schema'], ['draft7', 'http://json-schema.org/draft-07/schema#']]) {
-      for (const f of fs.readdirSync(path.join(suite, dialect)).filter((x) => x.endsWith('.json')).sort()) {
-        const groups = JSON.parse(fs.readFileSync(path.join(suite, dialect, f), 'utf8'))
-        for (const g of groups) {
-          if (typeof g.schema !== 'object' || g.schema === null) continue
-          // Every group that names a remote, the documents it names in the
-          // `schemas` option or through addSchema() in turn; a sample of every
-          // third of the rest, options in turn.
-          const remote = JSON.stringify(g.schema).includes('localhost:1234')
-          if (!remote && (i++ % 3) !== 0) continue
-          const schema = '$schema' in g.schema ? g.schema : { $schema: uri, ...g.schema }
-          const name = `e${entries.length}.js`
-          // The options keep the validator on the runtime (compile-away
-          // reproduces useDefaults alone); the instance is read only through
-          // its calls.
-          let src
-          if (remote) {
-            const docsFor = Object.entries(remotes).map(([k, d]) => d && typeof d === 'object' && !Array.isArray(d) && !d.$id ? { ...d, $id: k } : d)
-            src = entries.length % 2 === 0
-              ? `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)}, { schemas: ${JSON.stringify(Object.fromEntries(Object.entries(remotes)))} })\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
-              : `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)})\n${docsFor.map((d) => `v.addSchema(${JSON.stringify(d)})`).join('\n')}\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
-            withRemotes++
-          } else src = `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)}, ${OPTS[entries.length % OPTS.length]})\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
-          fs.writeFileSync(path.join(root, name), src)
-          entries.push(name)
-          docs.push(g.tests.map((t) => t.data))
-        }
-      }
+    for (const g of suiteGroups()) {
+      const { schema, remotes } = g
+      // Every group that names a remote, the documents it names in the
+      // `schemas` option or through addSchema() in turn; a sample of every
+      // third of the rest, options in turn.
+      const remote = Object.keys(remotes).length > 0
+      if (!remote && (i++ % 3) !== 0) continue
+      const name = `e${entries.length}.js`
+      // The options keep the validator on the runtime (compile-away
+      // reproduces useDefaults alone); the instance is read only through
+      // its calls.
+      let src
+      if (remote) {
+        const docsFor = Object.entries(remotes).map(([k, d]) => d && typeof d === 'object' && !Array.isArray(d) && !d.$id ? { ...d, $id: k } : d)
+        src = entries.length % 2 === 0
+          ? `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)}, { schemas: ${JSON.stringify(Object.fromEntries(Object.entries(remotes)))} })\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
+          : `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)})\n${docsFor.map((d) => `v.addSchema(${JSON.stringify(d)})`).join('\n')}\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
+        withRemotes++
+      } else src = `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)}, ${OPTS[entries.length % OPTS.length]})\nexport const api = { isValidObject: (d) => v.isValidObject(d), validate: (d) => v.validate(d) }\n`
+      fs.writeFileSync(path.join(root, name), src)
+      entries.push(name)
+      docs.push(g.tests.map((t) => t.data))
     }
     const before = await esbuildPage(root, entries, false)
     const after = await esbuildPage(root, entries, undefined)
