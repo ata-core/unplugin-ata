@@ -1950,7 +1950,10 @@ export function compileAway(code, id, ata, options) {
     }
   }
   if (importDecl) prune(importDecl, [validatorName, defineSchema, schemaOfName].filter(Boolean))
-  if (resolverImport && resolverCalls.size) prune(resolverImport, [resolverName])
+  // The resolvers' own import goes once no call is left on it: rewritten
+  // around a Validator of the file, a package that resolves another
+  // ata-validator would still bring that copy to the page.
+  if (resolverImport && (resolverCalls.size || (webUse && webPlan.resolvers.length))) prune(resolverImport, [resolverName])
   // The default import of @rjsf/validator-ata goes when no use of it is left,
   // and with it the runtime validator.
   if (rjsfImport && rjsfDone.length) {

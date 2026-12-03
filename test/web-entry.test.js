@@ -304,6 +304,44 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     assert.equal(answersA[0].values.newsletter, false)
   })
 
+  it('ataResolver from a package that resolves another ata-validator: the same resolver around a Validator of the file, which gets the pieces', async () => {
+    const schema = { type: 'object', required: ['name'], properties: { name: { type: 'string', minLength: 2 }, d: { type: 'string', format: 'duration' }, tags: { type: 'array', items: { type: 'string' }, uniqueItems: true }, n: { type: 'boolean', default: false } }, additionalProperties: false }
+    const src = `import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const resolver = ataResolver(${JSON.stringify(schema)}, { useDefaults: true, abortEarly: false })\n`
+    // The page as written, on the resolvers installed beside the plugin and an
+    // entry with every piece.
+    const same = await fsp.mkdtemp(path.join(dir, 'resolver-same-'))
+    fs.writeFileSync(path.join(same, 'form.js'), src)
+    // The same page where @hookform/resolvers resolves an ata-validator of its
+    // own: its ataResolver must not be what the page runs.
+    const root = await fsp.mkdtemp(path.join(dir, 'resolver-foreign-'))
+    fs.writeFileSync(path.join(root, 'form.js'), src)
+    const pkg = path.join(root, 'node_modules', '@hookform', 'resolvers')
+    const real = path.dirname(createRequire(path.join(here, 'probe.js')).resolve('@hookform/resolvers/package.json'))
+    fs.mkdirSync(path.join(pkg, 'node_modules', 'ata-validator'), { recursive: true })
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@hookform/resolvers', version: '0.0.0', type: 'module', exports: { '.': './index.js', './ata-validator': './ata-validator.js', './package.json': './package.json' } }))
+    fs.writeFileSync(path.join(pkg, 'index.js'), `export { toNestErrors, validateFieldsNatively } from ${JSON.stringify(path.join(real, 'dist', 'resolvers.mjs'))}\n`)
+    fs.writeFileSync(path.join(pkg, 'ata-validator.js'), "import { Validator } from 'ata-validator'\nglobalThis.__foreignAta = true\nexport const ataResolver = (s, o) => { new Validator(s, o); throw new Error('the foreign copy ran') }\n")
+    fs.writeFileSync(path.join(pkg, 'node_modules', 'ata-validator', 'package.json'), JSON.stringify({ name: 'ata-validator', version: '0.0.0', type: 'module', exports: { '.': './index.js', './package.json': './package.json' } }))
+    fs.writeFileSync(path.join(pkg, 'node_modules', 'ata-validator', 'index.js'), 'export class Validator {}\n')
+    const coreOut = {}
+    const out = compileAway(src, path.join(root, 'form.js'), ata, { webEntry: webEntryFor(path.join(root, 'form.js')), coreOut })
+    assert.match(out.code, /__ataCoreResolver\(new __ataWeb\(/)
+    assert.deepEqual(coreOut.names, ['defaults', 'formatDuration', 'uniqueItems'])
+    const every = await esbuildPage(same, ['form.js'], true)
+    const plugin = await esbuildPage(root, ['form.js'], false)
+    const a = await fresh(every('form.js'))
+    delete globalThis.__foreignAta
+    const b = await fresh(plugin('form.js'))
+    const values = [{ name: 'Al' }, { name: 'A', d: 'x', tags: ['a', 'a'], extra: 1 }, { name: 'Al', d: 'P1D', tags: ['a', 'b'] }]
+    for (const v of values) {
+      const want = await a.resolver(structuredClone(v), undefined, { fields: {}, criteriaMode: 'all' })
+      const got = await b.resolver(structuredClone(v), undefined, { fields: {}, criteriaMode: 'all' })
+      assert.ok(!JSON.stringify(got).includes('ata2:'), JSON.stringify(got))
+      assert.deepEqual(got, want, JSON.stringify(v))
+    }
+    assert.equal(globalThis.__foreignAta, undefined, 'the other copy is not on the page')
+  })
+
   it('Vite: a form left on the runtime answers as on every piece', async () => {
     const root = await fsp.mkdtemp(path.join(dir, 'vite-'))
     fs.writeFileSync(path.join(root, 'form.js'), PAGES['common.js'][0].replace('{ abortEarly: false }', "{ abortEarly: false, formats: { color: (s) => /^#[0-9a-f]{6}$/i.test(s) } }"))
