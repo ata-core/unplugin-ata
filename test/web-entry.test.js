@@ -14,6 +14,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
 
 import { compileAway } from '../src/compile-away.js'
 import { __internal } from '../src/core.js'
@@ -99,6 +100,29 @@ describe('needs(): what the web entry asks for', { skip }, () => {
   it('documents given through addSchema() count, and a refusal no piece answers is reported', () => {
     assert.deepEqual(web.needs({ $ref: 'https://e.com/d.json' }, undefined, [{ $id: 'https://e.com/d.json', type: 'array', uniqueItems: true }]).names, ['uniqueItems'])
     assert.match(web.needs({}, { bogus: 1 }, []).refused, /^ata2: option bogus/)
+  })
+
+  // Bun returns one module for every query of the entry, so a thread there
+  // would keep what one question registered for the next: each question is
+  // asked in a thread of its own. The answers are Node's, in any order.
+  const bun = spawnSync('bun', ['--version'], { encoding: 'utf8' }).status === 0
+  it('under Bun, a question does not see the pieces an earlier one registered', { skip: bun ? false : 'bun is not installed' }, () => {
+    const qs = [
+      [{ type: 'array', uniqueItems: true, items: { default: 1 } }, { useDefaults: true }],
+      [{ $schema: 'http://json-schema.org/draft-04/schema#', properties: { a: { default: 1, minimum: 1, exclusiveMinimum: true } } }, { useDefaults: true }],
+      [{ $schema: D7, items: [{ default: 1 }] }, { useDefaults: true }],
+      [{ type: 'string', pattern: '^(a)\\1$' }, undefined],
+      [{ type: 'string', pattern: '(a+)+$' }, undefined],
+      [{ $ref: 'https://e.com/d.json' }, undefined],
+    ]
+    const want = qs.map(([s, o]) => web.needs(s, o, []))
+    for (const order of [qs, qs.slice().reverse()]) {
+      const script = path.join(dir, 'bun-needs.mjs')
+      fs.writeFileSync(script, `import { webEntryFor } from ${JSON.stringify(pathToFileURL(path.join(here, '..', 'src', 'web-entry.js')).href)}\nconst web = webEntryFor(${JSON.stringify(path.join(here, 'probe.js'))})\nconsole.log(JSON.stringify(${JSON.stringify(order)}.map(([s, o]) => web.needs(s, o, []))))\n`)
+      const r = spawnSync('bun', [script], { encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+      assert.deepEqual(JSON.parse(r.stdout), order === qs ? want : want.slice().reverse())
+    }
   })
 
   it('the pieces named make the entry build, and withholding any one of them makes it refuse', async (t) => {

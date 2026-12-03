@@ -116,7 +116,12 @@ function asker(entry, pieces) {
     const flag = new Int32Array(new SharedArrayBuffer(4))
     try { worker.postMessage({ flag, question: { schema, options: o, formats, docs: docs || [] } }) } catch (e) { return { refused: String(e && e.message) } }
     const got = Atomics.wait(flag, 0, 0, WAIT_MS) === 'timed-out' ? null : receiveMessageOnPort(port)
-    if (got) return got.message
+    if (got) {
+      // Where every query of the entry is one module (Bun), the thread holds
+      // what this question registered: the next question gets a new one.
+      if (got.message.shared) { worker.terminate(); port.close(); worker = null; port = null }
+      return got.message.answer
+    }
     // A thread that did not answer is let go, with its port: a late answer
     // must not be read as the next question's.
     worker.terminate(); port.close(); worker = null; port = null

@@ -27,6 +27,18 @@ const load = () => ready || (ready = (async () => {
   }
 })())
 
+// Whether this runtime gives each query of the entry a module of its own.
+// Bun returns one module for every query of a file, so the pieces a question
+// registers would stay for the next: there every question is asked in a
+// thread of its own, which the answer tells src/web-entry.js.
+const shared = (async () => {
+  try {
+    const url = pathToFileURL(entry).href
+    const [a, b] = await Promise.all([import(url + '?with=%00a'), import(url + '?with=%00b')])
+    return a.Validator === b.Validator
+  } catch { return false }
+})()
+
 const entries = new Map()
 async function entryWith(names) {
   const key = names.slice().sort().join(',')
@@ -100,7 +112,7 @@ async function needs({ schema, options, formats, docs }) {
 parentPort.on('message', async ({ flag, question }) => {
   let answer
   try { answer = await needs(question) } catch (e) { answer = { refused: String(e && e.message) } }
-  port.postMessage(answer)
+  port.postMessage({ answer, shared: await shared })
   Atomics.store(flag, 0, 1)
   Atomics.notify(flag, 0)
 })
