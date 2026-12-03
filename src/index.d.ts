@@ -72,14 +72,13 @@ export interface Options {
    */
   smallFormats?: boolean | 'auto'
   /**
-   * With an ata-validator that has the 2.0 core (`ata-validator/v2/plugin-core`)
-   * and whose root import resolves, for a browser, to its 2.0 browser entry,
-   * a file whose validators stay on the runtime, but whose schemas, options
-   * and addSchema() documents the build can read, imports that core and
-   * registers only the features its validators need, as ata-validator's
-   * featuresFor() names them. Only for a browser build, and only where
-   * nothing else on the same page loads the full entry. An ata-validator
-   * without the core, or whose root is still the 1.x entry, is left as it is. `false` keeps the full entry.
+   * With an ata-validator whose root import resolves, for a browser, to its
+   * 2.0 browser entry, every validator a file leaves on the runtime whose
+   * schema, options and addSchema() documents the build can read is asked of
+   * that entry what pieces it needs, and the file gets their imports and one
+   * Validator.use(). In every build not known to be for Node. An
+   * ata-validator whose root is still the 1.x entry is left as it is.
+   * `false` registers nothing.
    * @default true
    */
   features?: boolean

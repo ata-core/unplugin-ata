@@ -26,7 +26,6 @@ const SOURCE = /\.[cm]?[jt]sx?$/
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.git', '.next', '.nuxt', '.output', '.svelte-kit', '.turbo', '.cache'])
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/
 const COMPONENT = /\.(?:vue|svelte|astro)$/
-const REGISTERS = /\bValidator\s*\.\s*use\s*\(|\.\s*use\s*\(\s*(?:[\w$]+\s*\.\s*)?(?:formats|uri|draft7|defaults|uniqueItems|branchCollapse|richErrors|verbose|errorMessages|metaschemas|coerceTypes|removeAdditional|codegen)\b/
 const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(/
 function scanSources(root) {
   const out = []
@@ -48,10 +47,6 @@ function scanSources(root) {
       // error map): what the build learns from zod is then not what the page
       // would say, so no zodResolver call is replaced (src/zod-resolver.js).
       if (!out.zodConfigured && code.includes('zod') && ZOD_CONFIGURED.test(code)) out.zodConfigured = true
-      // A feature registered by the application's own code goes to the
-      // Validator it imported: a module the build moves to the 2.0 core no
-      // longer has it (coreFilesFor).
-      if (!out.registersFeatures && code.includes('use') && REGISTERS.test(code)) out.registersFeatures = true
       if (source && code.includes('ata-validator')) out.push([code, p])
     }
   }
@@ -110,112 +105,6 @@ function entryList(input) {
   return null
 }
 
-// Whether an import keeps ata-validator's full entry in the bundle: the entry
-// itself, its compat entry, or a package that loads it (a form library's
-// adapter, a resolver), named by ata in its name.
-const ATA_PACKAGE = /(?:^|[/@-])ata(?:[/-]|$)|ata-validator/
-const keepsFull = (spec) => spec === 'ata-validator' || spec === 'ata-validator/compat' || (ATA_PACKAGE.test(spec) && !spec.startsWith('ata-validator/'))
-
-// The files whose validators go to the 2.0 core (src/compile-away.js
-// planCore), decided for what loads together: a page that loads the full
-// entry anyway, through a file the build keeps on it or a package that loads
-// it, would carry the core beside it, so no file of that page moves. A file
-// that stays takes the pages it is on with it, so the loads are read again
-// until none changes. Nothing moves where the application registers a
-// feature itself, or where the code does not go to a browser.
-async function coreFilesFor(session, api, browser, userOptions) {
-  const sources = scanOnce(session)
-  const out = new Set()
-  if (!browser || sources.registersFeatures) return out
-  const full = new Set()
-  const files = new Map(sources.map(([code, id]) => [path.resolve(id), code]))
-  // Files that import a package that loads ata-validator without naming it.
-  for (const [id, { s }] of sources.imports) {
-    if (files.has(id) || !s.some(keepsFull)) continue
-    try { files.set(id, fs.readFileSync(id, 'utf8')) } catch { full.add(id) }
-  }
-  // The copy each file resolves; with none that has the core (every 1.x
-  // release), nothing is read further.
-  const cores = new Map()
-  // A copy with the 2.0 browser entry takes the pieces there instead
-  // (src/web-entry.js), file by file, and moves nothing.
-  for (const id of files.keys()) { let c = null; try { c = webEntryFor(id) ? null : await featureCoreFor(id) } catch { c = null } cores.set(id, c) }
-  if (![...cores.values()].some(Boolean)) return out
-  // The features each file that moves needs, by itself.
-  const names = new Map()
-  const ir = userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true)
-  const ata = cachedApi(session, api)
-  for (const [id, code] of files) {
-    const core = cores.get(id)
-    const coreOut = {}
-    let written = code
-    try {
-      if (code.includes('schemaOf')) await session.typeSchemas.ready()
-      const r = compileAway(code, id, ata, { zodResolver: false, resolveImport: session.resolveImport, table: false, sharedErrors: false, errorFields: userOptions.errorFields, typeSchema: session.typeSchemas.schemaFor, standardConsumers: userOptions.standardConsumers, ir, featureCore: core, coreOut })
-      if (r) written = r.code
-    } catch { full.add(id); continue }
-    if (coreOut.names) { out.add(id); names.set(id, coreOut.names) }
-    else if (importsOf(written).s.some(keepsFull)) full.add(id)
-  }
-  // A load reached by import() from a load that holds the full entry finds
-  // it loaded already: the core there would come on top of it.
-  const parents = new Map()
-  for (const [root, reach] of session.loads) {
-    for (const f of reach) {
-      const imp = sources.imports.get(f)
-      if (!imp) continue
-      for (const spec of imp.d) {
-        const t = session.resolveImport(spec, f)
-        if (!t || t === root || !session.loads.has(t)) continue
-        if (!parents.has(t)) parents.set(t, new Set())
-        parents.get(t).add(root)
-      }
-    }
-  }
-  const shared = new Set()
-  for (let changed = true; changed;) {
-    changed = false
-    for (const [root, reach] of session.loads) {
-      if (!shared.has(root)) {
-        let has = [...(parents.get(root) || [])].some((p) => shared.has(p))
-        if (!has) for (const f of reach) if (full.has(f)) { has = true; break }
-        if (!has) continue
-        shared.add(root)
-        changed = true
-      }
-      for (const f of reach) if (out.has(f)) { out.delete(f); full.add(f); changed = true }
-    }
-  }
-  // The features of a page are joined across its files (ata's joinFeatures()): a file that registers the formats group and another that
-  // registers formatEmail would carry that check twice, and two files whose
-  // format names each stay below the group's size can be above it together.
-  // Each file registers what its pages need; a file on several pages takes
-  // them all, joined again.
-  // A file on two pages can take a group one of them chose, which the other
-  // page's files then follow: asked again until no file's set changes.
-  const pages = []
-  for (const reach of session.loads.values()) {
-    const files = [...reach].filter((f) => out.has(f))
-    const core = files.length > 1 ? cores.get(files[0]) : null
-    if (core && typeof core.join === 'function' && files.every((f) => cores.get(f) === core)) pages.push({ files, core })
-  }
-  const sets = new Map([...names].map(([f, n]) => [f, [...n].sort()]))
-  for (let round = 0, changed = true; changed && round < 16; round++) {
-    changed = false
-    const next = new Map()
-    for (const { files, core } of pages) {
-      const joined = core.join(...files.map((f) => sets.get(f)))
-      for (const f of files) { if (!next.has(f)) next.set(f, new Set()); for (const n of joined) next.get(f).add(n) }
-    }
-    for (const [f, set] of next) {
-      const joined = cores.get(f).join([...set])
-      if (joined.join() !== sets.get(f).join()) { sets.set(f, joined); changed = true }
-    }
-  }
-  out.names = new Map([...sets].filter(([f, n]) => n.join() !== [...names.get(f)].sort().join()))
-  return out
-}
-
 // The scan and the transform compile the same schemas: one compile each.
 function cachedApi(session, api) {
   if (session.cachedApi && session.cachedApiFor === api) return session.cachedApi
@@ -244,8 +133,8 @@ export const unpluginFactory = (userOptions = {}) => {
   // (the platform) and Turbopack (the loader's target); elsewhere the
   // scanner stays.
   const forBrowser = (hook) => typeof userOptions.smallFormats === 'boolean' ? userOptions.smallFormats : targetsBrowser(hook)
-  // The target alone, whatever smallFormats says: the 2.0 core is for a
-  // browser build (coreFilesFor).
+  // The target alone, whatever smallFormats says: the pieces of the 2.0
+  // browser entry and IDNA2008 are for a browser build.
   const targetsBrowser = (hook) => {
     if (hook && typeof hook.target === 'string') return hook.target === 'web'
     if (session.compiler) {
@@ -327,14 +216,6 @@ export const unpluginFactory = (userOptions = {}) => {
       // smaller (src/compile-away.js tableFormsPay), compiled code otherwise.
       // A file the scan did not see keeps compiled code.
       session.zodConfigured = userOptions.compileAway !== false && (userOptions.zodResolver !== false || userOptions.zodSafeParse !== false) ? scanOnce(session).zodConfigured === true : false
-      // The 2.0 core for the validators left on the runtime, where the
-      // installed ata-validator has it (src/feature-core.js); `features:
-      // false` keeps the full entry.
-      session.coreFiles = null
-      if (userOptions.compileAway !== false && userOptions.features !== false) {
-        const api = await session.api()
-        if (api.compiledModuleFor) session.coreFiles = await coreFilesFor(session, api, targetsBrowser(null) && !session.viteServe, userOptions)
-      }
     session.tableDecision = false
       const apiForTable = userOptions.compileAway !== false && userOptions.ir !== false ? await session.api() : null
       if (apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && (userOptions.table === undefined || userOptions.table === 'auto')) {
@@ -413,10 +294,8 @@ export const unpluginFactory = (userOptions = {}) => {
       // the page through its interop, beside the entry they register on.
       let webEntry = null
       if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
-      const featureCore = !webEntry && session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
-      const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
-      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their
       // versions differ (src/feature-core.js ataMismatch).

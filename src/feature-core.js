@@ -1,11 +1,9 @@
-// The 2.0 plugin core of ata-validator (`ata-validator/v2/plugin-core`): the
-// Validator with none of the schema-decided groups registered (formats, uri,
-// draft7, defaults, uniqueItems, branchCollapse). A module whose validators
-// the build can read entirely, but which compile-away keeps on the runtime,
-// imports that core instead of the full entry and registers, with
-// Validator.use(), the union of what ata's own featuresFor() names for each
-// of its validators (src/compile-away.js planCore), imported from
-// `ata-validator/features/<name>`.
+// What the build asks of the 2.0 ata-validator a file resolves: whether its
+// Validator refuses an option by name (featureCoreFor, through the plugin
+// core `ata-validator/v2/plugin-core`), whether a schema asks for IDNA2008
+// and the specifier that brings it, and whether the file and the plugin run
+// the same version. The pieces a validator needs are asked of the 2.0
+// browser entry (src/web-entry.js).
 //
 // Everything here is asked of the ata-validator copy the module itself
 // resolves to, never of the one the plugin loaded: that is the copy the
@@ -215,9 +213,4 @@ export async function featureCoreFor(file) {
   })()
   copies.set(dir, p)
   return p
-}
-
-// The import of feature `name`: its own export, `ata-validator/features/<name>`.
-export function featureImport(core, name) {
-  return core.files.has(name) ? { spec: `ata-validator/features/${name}`, name } : null
 }
