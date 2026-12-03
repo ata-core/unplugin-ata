@@ -14,18 +14,27 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { pathToFileURL } from 'node:url'
 
 const { entry, features: files, port } = workerData
+// Each piece is imported when a refusal first names it, not the folder on the
+// first question: most schemas need none or a few.
+const fileOf = new Map(files)
 const features = new Map()
-let ready = null
-const load = () => ready || (ready = (async () => {
-  for (const [name, file] of files) {
-    let m
-    try { m = await import(pathToFileURL(file).href) } catch { continue }
-    // By the export's name: a per-format piece (formatEmail) registers under
-    // its group's name (formats), so its own `name` does not say which it is.
-    const f = m[name] !== undefined ? m[name] : m.default && m.default[name]
-    if (f && typeof f === 'object' && typeof f.name === 'string') features.set(name, f)
+async function piece(name) {
+  if (!features.has(name)) {
+    let f = null
+    if (fileOf.has(name)) {
+      try {
+        const m = await import(pathToFileURL(fileOf.get(name)).href)
+        // By the export's name: a per-format piece (formatEmail) registers
+        // under its group's name (formats), so its own `name` does not say
+        // which it is.
+        const x = m[name] !== undefined ? m[name] : m.default && m.default[name]
+        if (x && typeof x === 'object' && typeof x.name === 'string') f = x
+      } catch { f = null }
+    }
+    features.set(name, f)
   }
-})())
+  return features.get(name)
+}
 
 // Whether this runtime gives each query of the entry a module of its own.
 // Bun returns one module for every query of a file, so the pieces a question
@@ -67,7 +76,6 @@ function pieceOf(message) {
 }
 
 async function needs({ schema, options, formats, docs }) {
-  await load()
   const got = []
   // idn-hostname and idn-email, once their piece is registered, are refused
   // without IDNA2008. The page gets `import 'ata-validator/idna'` for them
@@ -103,7 +111,7 @@ async function needs({ schema, options, formats, docs }) {
           continue
         }
       }
-      if (!features.has(name) || got.includes(name)) return { refused: message }
+      if (got.includes(name) || (await piece(name)) === null) return { refused: message }
       got.push(name)
     }
   }

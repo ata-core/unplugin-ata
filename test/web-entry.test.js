@@ -102,6 +102,19 @@ describe('needs(): what the web entry asks for', { skip }, () => {
     assert.match(web.needs({}, { bogus: 1 }, []).refused, /^ata2: option bogus/)
   })
 
+  it('a piece is imported when a refusal names it, not before', async () => {
+    const tmp = await fsp.mkdtemp(path.join(dir, 'lazy-'))
+    const mark = path.join(tmp, 'imported')
+    const wrap = path.join(tmp, 'uniqueItems.mjs')
+    fs.writeFileSync(wrap, `import fs from 'node:fs'\nfs.writeFileSync(${JSON.stringify(mark)}, '')\nexport { uniqueItems } from ${JSON.stringify(pathToFileURL(path.join(ATA, 'lib', 'features', 'uniqueItems.js')).href)}\n`)
+    const needs = webInternal.asker(path.join(ATA, 'lib', 'core', 'entry.mjs'), [['uniqueItems', wrap]])
+    assert.deepEqual(needs({ type: 'array', items: { type: 'string' } }, undefined, []), { names: [], idna: [] })
+    assert.equal(fs.existsSync(mark), false, 'a question that needs no piece imports none')
+    assert.deepEqual(needs({ type: 'array', uniqueItems: true }, undefined, []), { names: ['uniqueItems'], idna: [] })
+    assert.equal(fs.existsSync(mark), true)
+    assert.deepEqual(needs(fm(['duration']), undefined, []).refused, 'ata2: format duration, Validator.use(formats) after import { formats } from \'ata-validator/features/formats\' (or load(schema) from \'ata-validator/load\')', 'a piece the copy does not have is refused')
+  })
+
   // Bun returns one module for every query of the entry, so a thread there
   // would keep what one question registered for the next: each question is
   // asked in a thread of its own. The answers are Node's, in any order.
