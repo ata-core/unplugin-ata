@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process'
 
 import { compileAway } from '../src/compile-away.js'
 import { __internal } from '../src/core.js'
-import { webEntryFor } from '../src/web-entry.js'
+import { webEntryFor, __internal as webInternal } from '../src/web-entry.js'
 import esbuildPlugin from '../src/esbuild.js'
 import vitePlugin from '../src/vite.js'
 
@@ -250,6 +250,17 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     assert.equal(coreOut.unread.length, 1)
   })
 
+  it('a validator the entry refuses for something no piece gives is reported with its line', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'refused-'))
+    fs.writeFileSync(path.join(root, 'r.js'), `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(fm(['duration']))}, { bogus: 1 })\nexport const check = (d) => v.validate(d)\n`)
+    const { build } = await import('esbuild')
+    const warn = []
+    const w = console.warn
+    console.warn = (...a) => warn.push(a.join(' '))
+    try { await build({ entryPoints: [path.join(root, 'r.js')], absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', write: false, plugins: [esbuildPlugin({ schemas: 'none/*.json', verify: false })] }) } finally { console.warn = w }
+    assert.ok(warn.some((l) => /pieces not registered: r\.js:2 ata2: option bogus/.test(l)), warn.join('\n'))
+  })
+
   it('richErrors is not registered: it would give every validator of the bundle the rich fields', () => {
     const coreOut = {}
     const out = compileAway(KEPT(fm(['duration']), '{ richErrors: true }'), path.join(dir, 'd.js'), ata, { webEntry: web, coreOut })
@@ -351,4 +362,35 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
       assert.deepEqual(ask(Validator), before, file)
     }
   })
+})
+
+// The thread that asks the entry, when it fails: one that throws as it loads
+// and one that never answers. The question ends as refused after the wait,
+// every later one at once with the same reason, and the build's process sees
+// no error of the thread's.
+describe('a thread behind needs() that fails', () => {
+  const W = 300
+  let tmp
+  let uncaught = null
+  const onUncaught = (e) => { uncaught = e }
+  before(async () => {
+    tmp = await fsp.mkdtemp(path.join(here, 'fixtures', 'tmp-wfail-'))
+    fs.writeFileSync(path.join(tmp, 'throws.mjs'), "throw new Error('the thread throws as it loads')\n")
+    fs.writeFileSync(path.join(tmp, 'silent.mjs'), "import { parentPort } from 'node:worker_threads'\nparentPort.on('message', () => {})\n")
+    process.on('uncaughtException', onUncaught)
+  })
+  after(async () => { process.off('uncaughtException', onUncaught); if (tmp) await fsp.rm(tmp, { recursive: true, force: true }) })
+  for (const name of ['throws.mjs', 'silent.mjs']) {
+    it(`${name === 'throws.mjs' ? 'throws as it loads' : 'never answers'}: refused, then refused at once`, async () => {
+      const needs = webInternal.asker('/nowhere/entry.mjs', [], pathToFileURL(path.join(tmp, name)), W)
+      const first = needs({ type: 'string' }, undefined, [])
+      assert.deepEqual(first, { refused: 'the entry did not answer' })
+      const t = performance.now()
+      assert.deepEqual(needs({ format: 'duration' }, undefined, []), first)
+      assert.deepEqual(needs({}, { useDefaults: true }, []), first)
+      assert.ok(performance.now() - t < W, 'the later questions do not wait')
+      await new Promise((r) => setTimeout(r, 100))
+      assert.equal(uncaught, null, String(uncaught))
+    })
+  }
 })

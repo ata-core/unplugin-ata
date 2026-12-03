@@ -422,7 +422,8 @@ export const unpluginFactory = (userOptions = {}) => {
       // versions differ (src/feature-core.js ataMismatch).
       if (out) { const differs = ataMismatch(file, api); if (differs !== null) throw new Error(differs) }
       const unread = webEntry && coreOut.unread ? coreOut.unread : []
-      if (out || kept.length || unread.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null, web: !!coreOut.web, unread })
+      const refused = webEntry && coreOut.refused ? coreOut.refused : []
+      if (out || kept.length || unread.length || refused.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null, web: !!coreOut.web, unread, refused })
       return out ? { code: out.code, map: out.map } : null
     },
 
@@ -471,6 +472,7 @@ export const unpluginFactory = (userOptions = {}) => {
       let core = 0
       let web = 0
       const unread = []
+      const refused = []
       // Schemas whose safeParse the build answers, counted apart again.
       let parsed = 0
       const parseKept = []
@@ -479,6 +481,7 @@ export const unpluginFactory = (userOptions = {}) => {
       for (const [file, r] of session.report) {
         if (r.core) { if (r.web) web++; else core++ }
         for (const u of r.unread || []) unread.push(`${path.relative(session.root || process.cwd(), file)}:${u.line ?? '?'} ${u.reason}`)
+        for (const u of r.refused || []) refused.push(`${path.relative(session.root || process.cwd(), file)}:${u.line ?? '?'} ${u.reason}`)
         replaced += r.replaced
         zod += r.zod || 0
         parsed += r.zodParse || 0
@@ -496,6 +499,10 @@ export const unpluginFactory = (userOptions = {}) => {
       // A validator whose schema the build cannot read gets no pieces: on a
       // browser build its first call is refused if the schema needs one.
       for (const line of unread) session.logger?.warn?.(`[unplugin-ata] pieces not known: ${line}; register them with Validator.use(), or build the validator with load() from ata-validator/load`)
+      // A validator the entry refuses for something no piece gives, or one it
+      // could not be asked about (its thread failed): nothing is registered
+      // for it, and on a browser build its first call may be refused.
+      for (const line of refused) session.logger?.warn?.(`[unplugin-ata] pieces not registered: ${line}; register them with Validator.use(), or build the validator with load() from ata-validator/load`)
       if (parsed + parseKept.length > 0) {
         const n = parsed + parseKept.length
         session.logger?.info?.(`[unplugin-ata] safeParse: ${parsed} of ${n} zod schema${n === 1 ? '' : 's'} compiled at build time${parseKept.length ? `, ${parseKept.length} left as written with zod` : ''}`)

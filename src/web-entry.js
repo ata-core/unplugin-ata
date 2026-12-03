@@ -92,15 +92,33 @@ export function webEntryFor(file) {
 // schema for something no piece gives. Synchronous: the entry is asked in a
 // thread of its own (src/web-entry-worker.js), and this thread waits for the
 // answer.
-const WAIT_MS = 60000
-function asker(entry, pieces) {
+//
+// A thread that cannot start, throws or does not answer within WAIT_MS fails
+// the copy: every later question to it is refused at once, with the same
+// reason, rather than waited for again. The file keeps its validators as
+// written and the build reports them (src/index.js).
+const WAIT_MS = 10000
+const WORKER = new URL('./web-entry-worker.js', import.meta.url)
+function asker(entry, pieces, script = WORKER, wait = WAIT_MS) {
   let worker = null
   let port = null
+  let failed = null
+  const drop = () => { if (worker !== null) { worker.terminate(); port.close() } worker = null; port = null }
   return (schema, options, docs) => {
+    if (failed !== null) return { refused: failed }
     if (worker === null) {
       const ch = new MessageChannel()
+      // execArgv: none of the build's own flags (a loader, --inspect) for a
+      // thread that only imports the entry and its pieces.
+      try { worker = new Worker(script, { workerData: { entry, features: pieces, port: ch.port2 }, transferList: [ch.port2], execArgv: [] }) } catch (e) {
+        ch.port1.close()
+        failed = 'the entry could not be asked: ' + String(e && e.message)
+        return { refused: failed }
+      }
       port = ch.port1
-      worker = new Worker(new URL('./web-entry-worker.js', import.meta.url), { workerData: { entry, features: pieces, port: ch.port2 }, transferList: [ch.port2] })
+      // An error in the thread is its own: the build's process goes on, and
+      // the question waiting on it ends as not answered.
+      worker.on('error', () => {})
       worker.unref()
       port.unref()
     }
@@ -115,19 +133,22 @@ function asker(entry, pieces) {
     }
     const flag = new Int32Array(new SharedArrayBuffer(4))
     try { worker.postMessage({ flag, question: { schema, options: o, formats, docs: docs || [] } }) } catch (e) { return { refused: String(e && e.message) } }
-    const got = Atomics.wait(flag, 0, 0, WAIT_MS) === 'timed-out' ? null : receiveMessageOnPort(port)
+    const got = Atomics.wait(flag, 0, 0, wait) === 'timed-out' ? null : receiveMessageOnPort(port)
     if (got) {
       // Where every query of the entry is one module (Bun), the thread holds
       // what this question registered: the next question gets a new one.
-      if (got.message.shared) { worker.terminate(); port.close(); worker = null; port = null }
+      if (got.message.shared) drop()
       return got.message.answer
     }
     // A thread that did not answer is let go, with its port: a late answer
     // must not be read as the next question's.
-    worker.terminate(); port.close(); worker = null; port = null
-    return { refused: 'the entry did not answer' }
+    drop()
+    failed = 'the entry did not answer'
+    return { refused: failed }
   }
 }
+
+export const __internal = { asker }
 
 // Whether `spec`, resolved from `file`, resolves the same ata-validator as
 // `file`: then a piece the file registers reaches the Validator that
