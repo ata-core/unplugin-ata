@@ -408,10 +408,11 @@ export const unpluginFactory = (userOptions = {}) => {
       // The 2.0 browser and worker entry, where the copy the file resolves
       // has it: the pieces the file's validators need are registered there,
       // in every build but one known to be for Node (as IDNA2008 below; on
-      // the Node entry the imports are harmless). Not under the Vite dev
-      // server, which serves the CommonJS pieces to the browser as they are.
+      // the Node entry the imports are harmless), and under the Vite dev
+      // server too, whose dependency optimizer hands the CommonJS pieces to
+      // the page through its interop, beside the entry they register on.
       let webEntry = null
-      if (!targetsNode(hook) && !session.viteServe && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
+      if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
       const featureCore = !webEntry && session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
       const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))

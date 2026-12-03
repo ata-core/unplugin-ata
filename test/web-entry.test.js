@@ -272,6 +272,41 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     assert.deepEqual(b, a)
   })
 
+  it('Vite dev server: the pieces reach the page through its dependency optimizer, beside the entry they register on', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'vdev-'))
+    fs.writeFileSync(path.join(root, 'main.js'), KEPT({ type: 'object', properties: { t: { type: 'array', uniqueItems: true }, d: { type: 'string', format: 'duration' }, n: { default: 1 } } }, '{ useDefaults: true, abortEarly: false }'))
+    fs.writeFileSync(path.join(root, 'index.html'), '<script type="module" src="/main.js"></script>\n')
+    const cacheDir = path.join(root, '.vite')
+    const { createServer } = await import('vite')
+    const server = await createServer({ root, cacheDir, configFile: false, logLevel: 'silent', server: { port: 0 }, plugins: [vitePlugin({ schemas: 'none/*.json', verify: false, report: false })] })
+    await server.listen()
+    let main
+    const deps = path.join(root, 'deps')
+    try {
+      const base = `http://localhost:${server.httpServer.address().port}`
+      await (await fetch(base + '/')).text()
+      main = await (await fetch(base + '/main.js')).text()
+      // Each optimized file as the page fetches it, kept beside the others.
+      fs.mkdirSync(deps)
+      for (const [, u] of main.matchAll(/from "([^"]+)"/g)) {
+        const text = await (await fetch(base + u)).text()
+        for (const [, c] of text.matchAll(/(?:from|import) "([^"]*chunk-[^"]+)"/g)) fs.writeFileSync(path.join(deps, path.basename(c.split('?')[0])), (await (await fetch(base + c)).text()).replace(/"[^"]*\/(chunk-[\w-]+\.js)(?:\?v=\w+)?"/g, '"./$1"'))
+        fs.writeFileSync(path.join(deps, path.basename(u.split('?')[0])), text.replace(/"[^"]*\/(chunk-[\w-]+\.js)(?:\?v=\w+)?"/g, '"./$1"'))
+      }
+    } finally { await server.close() }
+    for (const n of ['defaults', 'formatDuration', 'uniqueItems']) assert.match(main, new RegExp(`deps/ata-validator_features_${n}\\.js`), n)
+    assert.match(main, /__ataWeb\.use\(/)
+    // The optimized files, run here: the CommonJS pieces through the
+    // optimizer's interop register on the entry the page imports.
+    const { Validator } = await import(pathToFileURL(path.join(deps, 'ata-validator.js')).href)
+    const cjs = async (n) => (await import(pathToFileURL(path.join(deps, `ata-validator_features_${n}.js`)).href)).default[n]
+    const refused = (() => { try { new Validator({ type: 'array', uniqueItems: true }).isValidObject([1, 1]); return null } catch (e) { return e.message } })()
+    assert.match(refused, /^ata2: uniqueItems/)
+    Validator.use(await cjs('uniqueItems'), await cjs('defaults'), (await import(pathToFileURL(path.join(deps, 'ata-validator_features_formatDuration.js')).href)).formatDuration)
+    const doc = {}
+    assert.deepEqual([new Validator({ type: 'array', uniqueItems: true }).isValidObject([1, 1]), new Validator({ format: 'duration' }).isValidObject('x'), new Validator({ properties: { n: { default: 1 } } }, { useDefaults: true }).validate(doc).valid, doc], [false, false, true, { n: 1 }])
+  })
+
   it('a build for Node gets no piece imports', async () => {
     const root = await fsp.mkdtemp(path.join(dir, 'node-'))
     fs.writeFileSync(path.join(root, 'a.js'), KEPT(fm(['duration']), '{ abortEarly: false }'))
