@@ -1143,6 +1143,74 @@ function planCore(ast, ctx, refs, names, core, ata, id, replaced, pageFeatures) 
   return { names: [...need].sort(), validators, resolvers, idna }
 }
 
+// The pieces the validators a module leaves on the runtime need from the 2.0
+// browser and worker entry (src/web-entry.js), which a browser build resolves
+// `ata-validator` to: every `new Validator(schema, options?)` and
+// `ataResolver(schema, options?)` compile-away left, however the instance is
+// used, where the schema, the options and the documents the file gives a
+// const instance through addSchema() are values the build reads. A piece
+// registered answers nothing for a schema that does not name it, so nothing
+// here has to prove an instance stays in the module: what this misses is a
+// loud refusal on the first call, never another answer. A site the build
+// cannot read is reported (`unread`) and left to the page.
+// { names, idna, resolvers, unread, refused }, with `resolvers` the
+// ataResolver calls whose package resolves another ata-validator than the
+// file (their Validator would not see what the file registers).
+function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
+  let resolverName = null
+  for (const stmt of ast.program.body) {
+    if (stmt.type !== 'ImportDeclaration' || stmt.source.value !== RESOLVERS || stmt.importKind === 'type') continue
+    for (const sp of stmt.specifiers) if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && (sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value) === 'ataResolver') resolverName = sp.local.name
+  }
+  const instances = new Set()
+  for (const r of refs) {
+    const up = validatorName && r.node.name === validatorName && r.parent && r.parent.type === 'NewExpression' && r.key === 'callee' ? r.parent.__parent : null
+    if (up && up.type === 'VariableDeclarator' && up.init === r.parent && up.id.type === 'Identifier' && ctx.declared.get(up.id.name) === 1) instances.add(up.id.name)
+  }
+  const vctx = { ...ctx, addSchemaOf: instances }
+  const need = new Set()
+  const idna = new Set()
+  const unread = []
+  const refused = []
+  const resolvers = []
+  const foreign = resolverName ? !web.sameAta(id, RESOLVERS) : false
+  for (const r of refs) {
+    if (replaced(r.node)) continue
+    const isValidator = validatorName && r.node.name === validatorName && r.parent && r.parent.type === 'NewExpression' && r.key === 'callee'
+    const isResolver = resolverName && r.node.name === resolverName && r.parent && r.parent.type === 'CallExpression' && r.key === 'callee'
+    if (!isValidator && !isResolver) continue
+    const expr = r.parent
+    const line = expr.loc ? expr.loc.start.line : null
+    const args = expr.arguments
+    if (args.length < 1 || args.some((a) => a.type === 'SpreadElement')) { unread.push({ line, reason: 'the call has no schema the build reads' }); continue }
+    const schema = staticValue(args[0], vctx)
+    if (schema === NOT_STATIC) { unread.push({ line, reason: 'the schema is not a value the build reads' }); continue }
+    const opts = coreOptions(args[1], vctx)
+    if (opts === NOT_STATIC) { unread.push({ line, reason: 'the options are not values the build reads' }); continue }
+    const docs = []
+    const up = expr.__parent
+    if (isValidator && up && up.type === 'VariableDeclarator' && up.init === expr && up.id.type === 'Identifier' && instances.has(up.id.name)) {
+      let all = true
+      for (const u of refs) {
+        if (u.node.name !== up.id.name) continue
+        const p = u.parent
+        const call = p && (p.type === 'MemberExpression' || p.type === 'OptionalMemberExpression') && u.key === 'object' && !p.computed && p.property.type === 'Identifier' && p.property.name === 'addSchema' && p.__parent && (p.__parent.type === 'CallExpression' || p.__parent.type === 'OptionalCallExpression') && p.__parent.callee === p ? p.__parent : null
+        if (!call) continue
+        const doc = call.arguments.length === 1 && call.arguments[0].type !== 'SpreadElement' ? staticValue(call.arguments[0], vctx) : NOT_STATIC
+        if (doc === NOT_STATIC) { all = false; break }
+        docs.push(doc)
+      }
+      if (!all) { unread.push({ line, reason: 'a document given to addSchema() is not a value the build reads' }); continue }
+    }
+    const got = web.needs(schema, opts, docs)
+    if (got.refused !== undefined) { refused.push({ line, reason: got.refused }); continue }
+    for (const n of got.names) need.add(n)
+    for (const n of got.idna) idna.add(n)
+    if (isResolver && foreign) resolvers.push(expr)
+  }
+  return { names: [...need].sort(), idna: idna.size > 0, resolvers, unread, refused }
+}
+
 // Whether a validator the module keeps on the full entry asks for IDNA2008:
 // every `new Validator(schema, options?)` and `ataResolver(schema, options?)`
 // compile-away left as written, where the schema is a value the build reads,
@@ -2003,6 +2071,25 @@ export function compileAway(code, id, ata, options) {
     if (options.coreOut && typeof options.coreOut === 'object') { if (plan.skip) options.coreOut.skip = plan.skip; else options.coreOut.names = plan.names }
     if (plan.skip) plan = null
   }
+  // The same on the 2.0 browser and worker entry, where the copy has it
+  // (options.webEntry, src/web-entry.js): the file keeps its own import of
+  // the Validator, and gets the imports of the pieces its validators need
+  // and one Validator.use() (planWeb).
+  const web = options && options.webEntry && !virtual && !plan ? options.webEntry : null
+  let webPlan = null
+  if (web) {
+    const inDone = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
+    webPlan = planWeb(ast, ctx, refs, validatorName, inDone, web, id)
+    // richErrors registered would give every validator of the bundle the
+    // rich error fields: left to the page, which is refused where it asks.
+    if (webPlan.names.includes('richErrors')) { webPlan.names = webPlan.names.filter((n) => n !== 'richErrors'); webPlan.refused.push({ line: null, reason: 'richErrors, which registered would give every validator of the bundle the rich error fields' }) }
+    webPlan.names = webPlan.names.filter((n) => web.files.has(n))
+    // ataResolver from a package that resolves another ata-validator: the
+    // resolver around a Validator of the file's own, as ataResolver builds
+    // it, where @hookform/resolvers and react-hook-form resolve from here.
+    if (webPlan.resolvers.length && !(ata.zodResolverReady && ata.zodResolverReady(id))) webPlan.resolvers = []
+    if (options.coreOut && typeof options.coreOut === 'object') { options.coreOut.names = webPlan.names; options.coreOut.web = true; if (webPlan.unread.length) options.coreOut.unread = webPlan.unread; if (webPlan.refused.length) options.coreOut.refused = webPlan.refused }
+  }
   // IDNA2008 for the validators left on the runtime, on the core or on the
   // full entry: `import 'ata-validator/idna'` where one of them asserts
   // idn-hostname or idn-email, which the 2.0 Validator of a browser or worker
@@ -2015,11 +2102,12 @@ export function compileAway(code, id, ata, options) {
     const spec = options && typeof options.idna === 'string' ? options.idna : core ? core.idna : null
     if (spec === IDNA_SPECIFIER && !virtual && !ast.program.body.some((stmt) => stmt.type === 'ImportDeclaration' && stmt.source.value === IDNA_SPECIFIER)) {
       const inDone = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
-      idna = plan ? plan.idna : keptNeedsIdna(ast, ctx, refs, validatorName, inDone)
+      idna = plan ? plan.idna : keptNeedsIdna(ast, ctx, refs, validatorName, inDone) || !!(webPlan && webPlan.idna)
     }
   }
   if (options && options.coreOut && typeof options.coreOut === 'object' && idna) options.coreOut.idna = true
-  if (done.size === 0 && parseDone === 0 && !plan && !idna) return null
+  const webUse = webPlan !== null && (webPlan.names.length > 0 || webPlan.resolvers.length > 0)
+  if (done.size === 0 && parseDone === 0 && !plan && !idna && !webUse) return null
   // ataResolver(schema, options, resolverOptions) becomes the resolver around
   // a core Validator built from the same arguments, as ataResolver builds it.
   const coreDone = new Set()
@@ -2027,6 +2115,14 @@ export function compileAway(code, id, ata, options) {
     for (const { call } of plan.resolvers) {
       s.overwrite(call.callee.start, call.callee.end, '__ataCoreResolver')
       s.appendLeft(call.arguments[0].start, 'new __ataCore(')
+      s.appendRight((call.arguments[1] || call.arguments[0]).end, ')')
+      coreDone.add(call.callee)
+    }
+  }
+  if (webUse) {
+    for (const call of webPlan.resolvers) {
+      s.overwrite(call.callee.start, call.callee.end, '__ataCoreResolver')
+      s.appendLeft(call.arguments[0].start, 'new __ataWeb(')
       s.appendRight((call.arguments[1] || call.arguments[0]).end, ')')
       coreDone.add(call.callee)
     }
@@ -2110,9 +2206,18 @@ export function compileAway(code, id, ata, options) {
     if (feats.length) lines.push(`__ataCore.use(${feats.map((f, i) => `__ataF${i}`).join(', ')});`)
     if (lines.length) addImport(lines.join('\n') + '\n')
   }
+  if (webUse) {
+    // The pieces first, before any code of the module runs, on the Validator
+    // the file's own import names.
+    if (webPlan.resolvers.length) addImport(CORE_RESOLVER)
+    const lines = [`import { Validator as __ataWeb } from 'ata-validator';`]
+    webPlan.names.forEach((n, i) => lines.push(`import { ${n} as __ataP${i} } from 'ata-validator/features/${n}';`))
+    if (webPlan.names.length) lines.push(`__ataWeb.use(${webPlan.names.map((_, i) => `__ataP${i}`).join(', ')});`)
+    addImport(lines.join('\n') + '\n')
+  }
   // Imports run in the order written and before the module's own code, so
   // the checks are there before any validator of the file is built.
   if (idna) addImport(`import '${IDNA_SPECIFIER}';\n`)
   s.appendLeft(lastImportEnd, '\n' + modules.join('') + zodSchemas.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: plan ? plan.names : null, idna }
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: plan ? plan.names : webUse ? webPlan.names : null, idna }
 }

@@ -18,6 +18,7 @@ import { createRequire } from 'node:module'
 import { compileAway } from '../src/compile-away.js'
 import { __internal } from '../src/core.js'
 import { featureCoreFor, idnaFor } from '../src/feature-core.js'
+import { webEntryFor } from '../src/web-entry.js'
 import esbuildPlugin from '../src/esbuild.js'
 import vitePlugin from '../src/vite.js'
 
@@ -61,6 +62,10 @@ function suiteGroups () {
   return out
 }
 const needsV2 = V2 && fs.existsSync(path.join(V2, 'index.v2.core.mjs')) ? false : 'set ATA_V2_TEST to an ata-validator checkout with ./v2/plugin-core'
+// A copy that has the 2.0 browser entry (lib/core/entry.mjs) takes the
+// pieces there, file by file, and moves nothing to this core: those files
+// are test/web-entry.test.js's.
+const webTakes = !needsV2 && fs.existsSync(path.join(V2, 'lib', 'core', 'entry.mjs')) ? 'this checkout has the 2.0 browser entry, which takes these files (test/web-entry.test.js)' : false
 
 // The files of the package as a project installs them, from a checkout or
 // from a packed copy. With `rootV2` the root export a browser build takes
@@ -133,7 +138,7 @@ const IDN_DOCS = [[{ host: 'münchen.de' }, true], [{ host: 'xn--mnchen-3ya.de' 
 const idnRows = (check) => IDN_DOCS.map(([d]) => { try { return check(structuredClone(d)).valid } catch (e) { return String(e && e.message) } })
 const IDN_WANT = IDN_DOCS.map(([, valid]) => valid)
 
-describe('the 2.0 core', { skip: needsV2 }, () => {
+describe('the 2.0 core', { skip: needsV2 || webTakes }, () => {
   it('a static schema the runtime keeps: the core and exactly its features', () => {
     const { code, out } = rewrite(KEPT(SCHEMA, "{ abortEarly: false, formats: { color: (s) => /^#[0-9a-f]{6}$/i.test(s) } }"))
     const want = F.featuresFor(SCHEMA, { formats: { color: () => true } }).sort()
@@ -421,7 +426,7 @@ const answers = (v, docs) => docs.map((d) => {
   } catch (e) { return ['throw', String(e && e.message)] }
 })
 
-describe('the 2.0 core in a bundle', { skip: needsV2 }, () => {
+describe('the 2.0 core in a bundle', { skip: needsV2 || webTakes }, () => {
   it('validates as the full entry on suite schemas, and never refuses', async (t) => {
     const root = await fsp.mkdtemp(path.join(dir, 'suite-'))
     // Each with an option the build does not write into a module, so the
@@ -793,9 +798,13 @@ describe('an ata-validator without the 2.0 core', () => {
       fs.cpSync(own, dest, { recursive: true, dereference: true })
       const pkg = JSON.parse(fs.readFileSync(path.join(dest, 'package.json'), 'utf8'))
       delete pkg.exports['./v2/plugin-core']
+      // and the root a browser build takes is the 1.x entry, as in a 1.x
+      // release: no 2.0 browser entry to register pieces on either.
+      if (pkg.exports['.'].browser) pkg.exports['.'].browser = { import: './index.browser.mjs', require: './index.js' }
       fs.writeFileSync(path.join(dest, 'package.json'), JSON.stringify(pkg, null, 2))
       const f = path.join(root, 'b.js')
       assert.equal(await featureCoreFor(f), null)
+      assert.equal(webEntryFor(f), null)
       fs.writeFileSync(f, KEPT(SCHEMA, "{ abortEarly: false, formats: { color: (s) => s[0] === '#' } }"))
       fs.writeFileSync(path.join(root, 'r.js'), "import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const r = ataResolver({ type: 'object', properties: { e: { type: 'string', format: 'email' } } }, { formats: { x: (s) => true } })\n")
       const { build } = await import('esbuild')

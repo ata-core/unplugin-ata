@@ -14,6 +14,7 @@ import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { compileAway, sharedSavings, sharedPays, tableForms, tableFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
+import { webEntryFor } from './web-entry.js'
 
 const SOURCE = /\.[cm]?[jt]sx?$/
 
@@ -136,7 +137,9 @@ async function coreFilesFor(session, api, browser, userOptions) {
   // The copy each file resolves; with none that has the core (every 1.x
   // release), nothing is read further.
   const cores = new Map()
-  for (const id of files.keys()) { let c = null; try { c = await featureCoreFor(id) } catch { c = null } cores.set(id, c) }
+  // A copy with the 2.0 browser entry takes the pieces there instead
+  // (src/web-entry.js), file by file, and moves nothing.
+  for (const id of files.keys()) { let c = null; try { c = webEntryFor(id) ? null : await featureCoreFor(id) } catch { c = null } cores.set(id, c) }
   if (![...cores.values()].some(Boolean)) return out
   // The features each file that moves needs, by itself.
   const names = new Map()
@@ -402,15 +405,23 @@ export const unpluginFactory = (userOptions = {}) => {
       // Validator refuses, for the report.
       let pageAta = null
       if (targetsBrowser(hook)) { try { pageAta = await featureCoreFor(file) } catch { pageAta = null } }
-      const featureCore = session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
+      // The 2.0 browser and worker entry, where the copy the file resolves
+      // has it: the pieces the file's validators need are registered there,
+      // in every build but one known to be for Node (as IDNA2008 below; on
+      // the Node entry the imports are harmless). Not under the Vite dev
+      // server, which serves the CommonJS pieces to the browser as they are.
+      let webEntry = null
+      if (!targetsNode(hook) && !session.viteServe && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
+      const featureCore = !webEntry && session.coreFiles instanceof Set && session.coreFiles.has(path.resolve(file)) && targetsBrowser(hook) && !session.viteServe ? await featureCoreFor(file) : null
       const pageFeatures = featureCore && session.coreFiles.names ? session.coreFiles.names.get(path.resolve(file)) : undefined
       const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
-      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+      const out = compileAway(code, file, cachedApi(session, api), { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true), featureCore, pageFeatures, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their
       // versions differ (src/feature-core.js ataMismatch).
       if (out) { const differs = ataMismatch(file, api); if (differs !== null) throw new Error(differs) }
-      if (out || kept.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null })
+      const unread = webEntry && coreOut.unread ? coreOut.unread : []
+      if (out || kept.length || unread.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null, web: !!coreOut.web, unread })
       return out ? { code: out.code, map: out.map } : null
     },
 
@@ -457,13 +468,16 @@ export const unpluginFactory = (userOptions = {}) => {
       let zod = 0
       const zodKept = []
       let core = 0
+      let web = 0
+      const unread = []
       // Schemas whose safeParse the build answers, counted apart again.
       let parsed = 0
       const parseKept = []
       // Files that keep zod for a compiled refine that calls it.
       const zodStays = []
       for (const [file, r] of session.report) {
-        if (r.core) core++
+        if (r.core) { if (r.web) web++; else core++ }
+        for (const u of r.unread || []) unread.push(`${path.relative(session.root || process.cwd(), file)}:${u.line ?? '?'} ${u.reason}`)
         replaced += r.replaced
         zod += r.zod || 0
         parsed += r.zodParse || 0
@@ -477,6 +491,10 @@ export const unpluginFactory = (userOptions = {}) => {
         for (const line of zodKept) session.logger?.info?.(`[unplugin-ata] left as written: ${line}`)
       }
       if (core > 0) session.logger?.info?.(`[unplugin-ata] ${core} file${core === 1 ? '' : 's'} with validators left on the runtime load ata-validator's 2.0 core with only the features those validators need`)
+      if (web > 0) session.logger?.info?.(`[unplugin-ata] ${web} file${web === 1 ? '' : 's'} register the ata-validator pieces their validators need (Validator.use)`)
+      // A validator whose schema the build cannot read gets no pieces: on a
+      // browser build its first call is refused if the schema needs one.
+      for (const line of unread) session.logger?.warn?.(`[unplugin-ata] pieces not known: ${line}; register them with Validator.use(), or build the validator with load() from ata-validator/load`)
       if (parsed + parseKept.length > 0) {
         const n = parsed + parseKept.length
         session.logger?.info?.(`[unplugin-ata] safeParse: ${parsed} of ${n} zod schema${n === 1 ? '' : 's'} compiled at build time${parseKept.length ? `, ${parseKept.length} left as written with zod` : ''}`)
