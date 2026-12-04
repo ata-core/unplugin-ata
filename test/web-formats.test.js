@@ -17,6 +17,8 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
+import childProcess from 'node:child_process'
 import { z } from 'zod'
 
 import { compileAway } from '../src/compile-away.js'
@@ -25,6 +27,7 @@ import { webEntryFor } from '../src/web-entry.js'
 import { schemasOf } from '../src/zod.js'
 import esbuildPlugin from '../src/esbuild.js'
 import vitePlugin from '../src/vite.js'
+import unplugin from '../src/index.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const V2 = process.env.ATA_V2_TEST || null
@@ -135,103 +138,191 @@ describe('needs() on an entry without the common formats', { skip }, () => {
   })
 })
 
+
 // A page whose validator the build leaves on the runtime: exported, so it is
 // not compiled away.
 const KEPT = (schema) => `import { Validator } from 'ata-validator'\nexport const v = new Validator(${JSON.stringify(schema)})\nexport const check = (d) => v.validate(d)\n`
 const EMAIL = KEPT(fm(['email']))
 const PLAIN = KEPT({ type: 'object', properties: { name: { type: 'string', minLength: 1 } } })
 const URI = KEPT(fm(['uri']))
+const REFUSED_EMAIL = /^Error: ata2: format email, Validator\.use\(formats\) after import \{ formats \} from 'ata-validator\/features\/formats'/
 
-async function viteBuild(root, entry, options = {}) {
-  const { build } = await import('vite')
-  const r = await build({ root, logLevel: 'silent', configFile: false, plugins: [vitePlugin({ schemas: 'none/*.json', verify: false, report: false, ...options })], build: { write: false, minify: true, lib: { entry: path.join(root, entry), formats: ['es'], fileName: entry.replace(/\.js$/, '') } } })
-  const chunk = (Array.isArray(r) ? r[0] : r).output.find((c) => c.type === 'chunk' && c.isEntry)
-  const out = path.join(root, `out-${entry.replace(/\.js$/, '')}-${options.features === false ? 'off' : 'on'}.mjs`)
-  fs.writeFileSync(out, chunk.code)
-  return { file: out, code: chunk.code, gz: gzipSync(chunk.code, { level: 9 }).length }
+const OPTS = { schemas: 'none/*.json', verify: false, report: false }
+const written = (root, entry, tag, code) => {
+  const file = path.join(root, `out-${entry.replace(/\.js$/, '')}-${tag}.mjs`)
+  fs.writeFileSync(file, code)
+  return { file, code, gz: gzipSync(code, { level: 9 }).length }
 }
-async function esbuildBuild(root, entry) {
-  const { build } = await import('esbuild')
-  const r = await build({ entryPoints: [path.join(root, entry)], absWorkingDir: root, bundle: true, minify: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent', plugins: [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })] })
-  const out = path.join(root, `out-${entry.replace(/\.js$/, '')}-esbuild.mjs`)
-  fs.writeFileSync(out, r.outputFiles[0].text)
-  return { file: out, code: r.outputFiles[0].text, gz: gzipSync(r.outputFiles[0].text, { level: 9 }).length }
+const packed = (bundler, root, entry, options) => new Promise((resolve, reject) => {
+  const out = fs.mkdtempSync(path.join(root, 'pack-'))
+  bundler({
+    mode: 'production', context: root, target: 'web', entry: path.join(root, entry),
+    experiments: { outputModule: true }, output: { path: out, filename: 'out.mjs', library: { type: 'module' } },
+    optimization: { minimize: false }, infrastructureLogging: { level: 'error' }, plugins: [options.plugin],
+  }, (err, stats) => {
+    if (err) return reject(err)
+    if (stats.hasErrors()) return reject(new Error(stats.toString({ errors: true, all: false })))
+    resolve(fs.readFileSync(path.join(out, 'out.mjs'), 'utf8'))
+  })
+})
+const hasBun = (() => { try { return childProcess.execFileSync('bun', ['--version'], { stdio: 'pipe' }).length > 0 } catch { return false } })()
+// Each bundler the plugin is tested under that resolves a bare import on its
+// own, building for a browser. Rollup needs a resolve plugin, which this
+// repo does not install.
+const BUILDERS = {
+  vite: async (root, entry, options) => {
+    const { build } = await import('vite')
+    const r = await build({ root, logLevel: 'silent', configFile: false, plugins: [vitePlugin({ ...OPTS, ...options })], build: { write: false, minify: true, lib: { entry: path.join(root, entry), formats: ['es'], fileName: entry.replace(/\.js$/, '') } } })
+    return (Array.isArray(r) ? r[0] : r).output.find((c) => c.type === 'chunk' && c.isEntry).code
+  },
+  esbuild: async (root, entry, options) => {
+    const { build } = await import('esbuild')
+    const r = await build({ entryPoints: [path.join(root, entry)], absWorkingDir: root, bundle: true, minify: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent', plugins: [esbuildPlugin({ ...OPTS, ...options })] })
+    return r.outputFiles[0].text
+  },
+  rolldown: async (root, entry, options) => {
+    const { rolldown } = await import('rolldown')
+    const bundle = await rolldown({ input: path.join(root, entry), cwd: root, platform: 'browser', logLevel: 'silent', plugins: [unplugin.rolldown({ ...OPTS, root, ...options })] })
+    const { output } = await bundle.generate({ format: 'es' })
+    await bundle.close()
+    return output.find((c) => c.type === 'chunk' && c.isEntry).code
+  },
+  webpack: async (root, entry, options) => packed((await import('webpack')).default, root, entry, { plugin: unplugin.webpack({ ...OPTS, ...options }) }),
+  rspack: async (root, entry, options) => packed((await import('@rspack/core')).rspack, root, entry, { plugin: unplugin.rspack({ ...OPTS, ...options }) }),
+  bun: hasBun ? async (root, entry, options) => {
+    const out = fs.mkdtempSync(path.join(root, 'bun-'))
+    const script = path.join(out, 'build.mjs')
+    fs.writeFileSync(script, `import ata from ${JSON.stringify(path.join(here, '..', 'src', 'bun.js'))}
+const r = await Bun.build({ entrypoints: [${JSON.stringify(path.join(root, entry))}], root: ${JSON.stringify(root)}, outdir: ${JSON.stringify(out)}, target: 'browser', format: 'esm', naming: 'out.mjs', plugins: [ata(${JSON.stringify({ ...OPTS, ...options })})] })
+if (!r.success) { console.error(r.logs.map(String).join('\\n')); process.exit(1) }
+`)
+    childProcess.execFileSync('bun', [script], { stdio: 'pipe' })
+    return fs.readFileSync(path.join(out, 'out.mjs'), 'utf8')
+  } : null,
 }
+const built = async (name, root, entry, options = {}) => written(root, entry, `${name}-${options.features === false ? 'off' : 'on'}`, await BUILDERS[name](root, entry, options))
 const run = async (file) => import(pathToFileURL(file).href)
-const GOOD = { email: 'a@b.co' }
-const BAD = [{ email: 'nope' }, { email: 'a@' }, { email: '@b.co' }]
+const GOOD = [{ email: 'a@b.co' }, { email: '"a b"@e.com' }, { email: 'a@[127.0.0.1]' }]
+const BAD = [{ email: 'nope' }, { email: 'a@' }, { email: '@b.co' }, { email: 'a..b@e.com' }]
 
 describe('a page with a format, built with no import of the piece', { skip }, () => {
   let root
   const page = (name, src) => { fs.writeFileSync(path.join(root, name), src); return name }
-  it('Vite: format email builds, runs, and rejects an invalid email', async (t) => {
-    root = await fsp.mkdtemp(path.join(dir, 'vite-'))
-    const src = page('email.js', EMAIL)
+  const ready = async () => {
+    if (root) return
+    root = await fsp.mkdtemp(path.join(dir, 'pages-'))
+    page('email.js', EMAIL)
+    page('plain.js', PLAIN)
+    page('uri.js', URI)
+  }
+
+  it('the build writes formatEmail for format email, and nothing for a page without a format', async () => {
+    await ready()
     assert.doesNotMatch(EMAIL, /features/, 'the page imports no piece')
-    const out = compileAway(EMAIL, path.join(root, src), ata, { webEntry: webEntryFor(path.join(root, src)) })
+    const out = compileAway(EMAIL, path.join(root, 'email.js'), ata, { webEntry: webEntryFor(path.join(root, 'email.js')) })
     assert.match(out.code, /^import \{ formatEmail as __ataP0 \} from 'ata-validator\/features\/formatEmail';$/m)
-    assert.doesNotMatch(out.code, /features\/(formats|uri)'/)
-    const built = await viteBuild(root, src)
-    const m = await run(built.file)
-    assert.equal(m.check(GOOD).valid, true)
-    for (const d of BAD) {
-      const r = m.check(d)
-      assert.equal(r.valid, false, JSON.stringify(d))
-      assert.equal(r.errors[0].keyword, 'format')
-    }
-    // Without the plugin's import the same page is refused on its first call.
-    const off = await run((await viteBuild(root, src, { features: false })).file)
-    assert.throws(() => off.check(GOOD), /^Error: ata2: format email, Validator\.use\(formats\) after import \{ formats \} from 'ata-validator\/features\/formats'/)
-    t.diagnostic(`vite email page ${built.gz} B gz`)
+    assert.deepEqual([...out.code.matchAll(/from 'ata-validator\/features\/(\w+)'/g)].map((x) => x[1]), ['formatEmail'])
+    assert.equal(compileAway(PLAIN, path.join(root, 'plain.js'), ata, { webEntry: webEntryFor(path.join(root, 'plain.js')) }), null)
+    const uri = compileAway(URI, path.join(root, 'uri.js'), ata, { webEntry: webEntryFor(path.join(root, 'uri.js')) })
+    assert.deepEqual([...uri.code.matchAll(/from 'ata-validator\/features\/(\w+)'/g)].map((x) => x[1]), ['formatUri'])
   })
 
-  it('Vite: a page without a format gets no piece import, and no byte over features: false', async (t) => {
-    const src = page('plain.js', PLAIN)
-    assert.equal(compileAway(PLAIN, path.join(root, src), ata, { webEntry: webEntryFor(path.join(root, src)) }), null)
-    const on = await viteBuild(root, src)
-    const off = await viteBuild(root, src, { features: false })
-    assert.equal(on.gz, off.gz)
-    assert.equal(on.code, off.code)
-    const m = await run(on.file)
-    assert.equal(m.check({ name: 'a' }).valid, true)
-    assert.equal(m.check({ name: '' }).valid, false)
-    const email = await viteBuild(root, 'email.js')
-    t.diagnostic(`vite: page without a format ${on.gz} B gz, with format email ${email.gz} B gz (+${email.gz - on.gz})`)
-  })
-
-  it('Vite: format uri gets the uri piece only', async () => {
-    const src = page('uri.js', URI)
-    const out = compileAway(URI, path.join(root, src), ata, { webEntry: webEntryFor(path.join(root, src)) })
-    assert.deepEqual([...out.code.matchAll(/from 'ata-validator\/features\/(\w+)'/g)].map((x) => x[1]), ['formatUri'])
-    const m = await run((await viteBuild(root, src)).file)
-    assert.equal(m.check({ uri: 'https://e.com/a' }).valid, true)
-    assert.equal(m.check({ uri: 'not a uri' }).valid, false)
-  })
+  for (const name of Object.keys(BUILDERS)) {
+    it(`${name}: format email builds, runs and rejects an invalid email; without the plugin's import it is refused; a page without a format is the same page`, { skip: BUILDERS[name] ? false : `${name} is not installed` }, async (t) => {
+      await ready()
+      const on = await built(name, root, 'email.js')
+      const m = await run(on.file)
+      for (const d of GOOD) assert.equal(m.check(d).valid, true, JSON.stringify(d))
+      for (const d of BAD) {
+        const r = m.check(d)
+        assert.equal(r.valid, false, JSON.stringify(d))
+        assert.equal(r.errors[0].keyword, 'format')
+      }
+      // The control: the same page with nothing registered is refused, so
+      // the build above ran the browser entry and not a Node one.
+      const off = await run((await built(name, root, 'email.js', { features: false })).file)
+      assert.throws(() => off.check(GOOD[0]), REFUSED_EMAIL)
+      const plain = await built(name, root, 'plain.js')
+      const plainOff = await built(name, root, 'plain.js', { features: false })
+      assert.equal(plain.gz, plainOff.gz, 'no byte over features: false')
+      assert.doesNotMatch(plain.code, /__ataWeb/)
+      const p = await run(plain.file)
+      assert.deepEqual([p.check({ name: 'a' }).valid, p.check({ name: '' }).valid], [true, false])
+      const u = await run((await built(name, root, 'uri.js')).file)
+      assert.deepEqual([u.check({ uri: 'https://e.com/a' }).valid, u.check({ uri: 'not a uri' }).valid], [true, false])
+      t.diagnostic(`${name}: page without a format ${plain.gz} B gz, with format email ${on.gz} B gz (+${on.gz - plain.gz})`)
+    })
+  }
 
   it('Vite: a validator compiled away carries the check itself', async () => {
+    await ready()
     const src = page('compiled.js', `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(fm(['email', 'uuid']))})\nexport const check = (d) => v.validate(d)\n`)
-    const built = await viteBuild(root, src)
-    assert.doesNotMatch(built.code, /ata2:/, 'no runtime entry on the page')
-    const m = await run(built.file)
+    const b = await built('vite', root, src)
+    assert.doesNotMatch(b.code, /ata2:/, 'no runtime entry on the page')
+    const m = await run(b.file)
     assert.equal(m.check({ email: 'a@b.co', uuid: '123e4567-e89b-12d3-a456-426614174000' }).valid, true)
     assert.equal(m.check({ email: 'nope' }).valid, false)
     assert.equal(m.check({ uuid: 'x' }).valid, false)
   })
 
   it('Vite: a schema known only at run time keeps the refusal that names the import', async () => {
+    await ready()
     const src = page('late.js', "import { Validator } from 'ata-validator'\nexport const mk = (s) => new Validator(s)\n")
-    const m = await run((await viteBuild(root, src)).file)
-    assert.throws(() => m.mk({ format: 'email' }).validate('x'), /^Error: ata2: format email, Validator\.use\(formats\) after import \{ formats \} from 'ata-validator\/features\/formats'/)
+    const m = await run((await built('vite', root, src)).file)
+    assert.throws(() => m.mk({ format: 'email' }).validate('x'), REFUSED_EMAIL)
     assert.throws(() => m.mk({ format: 'uri' }).validate('x'), /^Error: ata2: format uri, Validator\.use\(uri\) after import \{ uri \} from 'ata-validator\/features\/uri'/)
     assert.equal(m.mk({ type: 'string' }).validate('x').valid, true)
   })
 
-  it('esbuild: format email builds, runs, and rejects an invalid email; a page without a format gets no piece', async () => {
-    const built = await esbuildBuild(root, 'email.js')
-    const m = await run(built.file)
-    assert.equal(m.check(GOOD).valid, true)
-    for (const d of BAD) assert.equal(m.check(d).valid, false, JSON.stringify(d))
-    const plain = await esbuildBuild(root, 'plain.js')
-    assert.doesNotMatch(plain.code, /__ataWeb/)
+  // The plugin registers each format's own file, where a page written by
+  // hand would register the two groups (formats, uri). The checks are the
+  // same source; here they are held to each other on the eight common
+  // formats, on documents near each check's edges, and both pages measured.
+  it('Vite: the per-format pieces answer as the formats and uri groups, in fewer bytes', async (t) => {
+    await ready()
+    const schema = fm(COMMON)
+    page('eight.js', KEPT(schema))
+    page('groups.js', `import { Validator } from 'ata-validator'\nimport { formats } from 'ata-validator/features/formats'\nimport { uri } from 'ata-validator/features/uri'\nValidator.use(formats, uri)\nexport const v = new Validator(${JSON.stringify(schema)})\nexport const check = (d) => v.validate(d)\n`)
+    const mine = await built('vite', root, 'eight.js')
+    const groups = await built('vite', root, 'groups.js', { features: false })
+    const values = {
+      email: ['a@b.co', '"a b"@e.com', '"a\\"b"@e.com', 'a@[127.0.0.1]', 'a@[IPv6:::1]', 'a@xn--mnchen-3ya.de', 'a@münchen.de', '.a@e.com', 'a.@e.com', 'a@-e.com', 'a'.repeat(65) + '@e.com', 'a@e'],
+      date: ['2024-02-29', '2023-02-29', '2026-13-01', '2026-1-01'],
+      'date-time': ['2026-12-04T10:00:00Z', '2026-12-04t10:00:00.5+03:00', '2026-12-04T24:00:00Z', '2016-12-31T23:59:60Z', '2026-12-04 10:00:00Z'],
+      time: ['10:00:00Z', '23:59:60Z', '10:00:00', '10:00:00+25:00'],
+      uuid: ['123e4567-e89b-12d3-a456-426614174000', '123E4567-E89B-12D3-A456-426614174000', '123e4567e89b12d3a456426614174000', '123e4567-e89b-12d3-a456-42661417400g'],
+      ipv4: ['10.0.0.1', '256.0.0.1', '01.0.0.1', '1.2.3'],
+      hostname: ['e.com', 'xn--mnchen-3ya.de', 'xn--a', '-e.com', 'a'.repeat(64) + '.com', 'a.' .repeat(127) + 'a', 'münchen.de'],
+      uri: ['https://e.com/a?b#c', 'http://[::1]/', 'http://[::ffff:1.2.3.4]/', 'urn:isbn:0', 'https://e.com/' + 'a/'.repeat(800), '//e.com', 'http://e.com/a b', 'http://[::1/'],
+    }
+    const rows = (check) => Object.entries(values).flatMap(([k, vs]) => vs.map((x) => [k, x, check({ [k]: x }).valid]))
+    const a = rows((await run(mine.file)).check)
+    const b = rows((await run(groups.file)).check)
+    assert.deepEqual(a, b)
+    assert.ok(a.some((r) => r[2] === false) && a.some((r) => r[2] === true))
+    assert.ok(mine.gz < groups.gz, `${mine.gz} >= ${groups.gz}`)
+    t.diagnostic(`eight common formats: per-format pieces ${mine.gz} B gz, formats and uri groups ${groups.gz} B gz; ${a.length} documents, same answers`)
+  })
+
+  // ataResolver(schema, options) where @hookform/resolvers resolves the same
+  // ata-validator as the page: the call stays, and the file gets the pieces.
+  it('esbuild: ataResolver with format email, on the copy the page resolves', async () => {
+    await ready()
+    const real = path.dirname(createRequire(path.join(here, 'probe.js')).resolve('@hookform/resolvers/package.json'))
+    const mine = path.join(dir, 'node_modules', '@hookform', 'resolvers')
+    if (!fs.existsSync(mine)) fs.cpSync(real, mine, { recursive: true })
+    const src = page('form.js', `import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const resolver = ataResolver(${JSON.stringify({ type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' } } })}, { abortEarly: false })\n`)
+    const coreOut = {}
+    const out = compileAway(fs.readFileSync(path.join(root, src), 'utf8'), path.join(root, src), ata, { webEntry: webEntryFor(path.join(root, src)), coreOut })
+    assert.deepEqual([...out.code.matchAll(/from 'ata-validator\/features\/(\w+)'/g)].map((x) => x[1]), ['formatEmail'])
+    assert.match(out.code, /ataResolver\(/, 'the call is left as written')
+    const m = await run((await built('esbuild', root, src)).file)
+    const ask = (values) => m.resolver(values, undefined, { fields: {}, criteriaMode: 'all' })
+    assert.deepEqual(Object.keys((await ask({ email: 'a@b.co' })).errors), [])
+    const bad = await ask({ email: 'nope' })
+    assert.ok(!JSON.stringify(bad).includes('ata2:'), JSON.stringify(bad))
+    assert.deepEqual(Object.keys(bad.errors), ['email'])
+    const off = await run((await built('esbuild', root, src, { features: false })).file)
+    await assert.rejects(async () => off.resolver({ email: 'a@b.co' }, undefined, { fields: {} }), REFUSED_EMAIL)
   })
 })
