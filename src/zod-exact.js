@@ -44,33 +44,45 @@ export function patternRefusal(inst, def) {
 // too.
 export function unicodeSafe(src) {
   try { new RegExp(src, 'u') } catch { return true }
-  if (/[\uD800-\uDFFF]/.test(src)) return false
+  // A character at U+D800 or above written in the pattern, in a class or
+  // not: a surrogate, or a class that reaches them.
+  if (/[\uD800-￿]/.test(src)) return false
   const atoms = []
   const stack = []
   let topAlt = false
   let i = 0
+  // An escape that means one thing with the u flag and another without, or
+  // that names a character at U+D800 or above.
+  const plainEscape = (at) => {
+    const e = src[at + 1]
+    if (e === 'u' && src[at + 2] === '{') return false
+    if (e === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(at + 2, at + 6)) && parseInt(src.slice(at + 2, at + 6), 16) >= 0xD800) return false
+    if (e === 'p' || e === 'P' || e === 'k' || /[1-9]/.test(e)) return false
+    return true
+  }
   while (i < src.length) {
     const c = src[i]
     const look = stack.some((g) => g)
     if (c === '\\') {
+      if (!plainEscape(i)) return false
       const e = src[i + 1]
-      if (e === 'u' && src[i + 2] === '{') return false
-      if (e === 'u' && /^[dD][89abAB]/.test(src.slice(i + 2, i + 4))) return false
-      if (e === 'p' || e === 'P' || e === 'k' || /[1-9]/.test(e)) return false
       atoms.push({ risky: e === 'S' || e === 'W' || e === 'D', end: i + 2, look })
       i += 2
       continue
     }
     if (c === '[') {
-      const start = i
-      const negated = src[i + 1] === '^'
-      let risky = negated
+      let risky = src[i + 1] === '^'
       i++
       while (i < src.length && src[i] !== ']') {
-        if (src[i] === '\\') { const e = src[i + 1]; if (e === 'S' || e === 'W' || e === 'D') risky = true; i += 2 } else i++
+        if (src[i] === '\\') {
+          if (!plainEscape(i)) return false
+          const e = src[i + 1]
+          if (e === 'S' || e === 'W' || e === 'D') risky = true
+          i += 2
+        } else i++
       }
       i++
-      atoms.push({ risky, end: i, look, start })
+      atoms.push({ risky, end: i, look })
       continue
     }
     if (c === '(') {

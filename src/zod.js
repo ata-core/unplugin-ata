@@ -151,25 +151,28 @@ const messageOf = (d, fallback) => {
   return typeof m === 'string' ? m : fallback
 }
 function exactChecks(schema, def, at, out, refines, tokens, placed) {
+  // Not a refinement dropRefinements could take out: the check is written
+  // into the JSON Schema with another meaning, so these always stop the build.
+  const refuse = (why) => { out.push(`${at}: ${why}`); (out.hard || (out.hard = [])).push(`${at}: ${why}`) }
   const list = []
   if (def.check === 'string_format' || def.check === 'multiple_of') list.push([schema, def])
   for (const c of def.checks || []) if (c && c._zod && c._zod.def) list.push([c, c._zod.def])
   list.forEach(([inst, d], k) => {
     if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) {
-      if (k < list.length - 1) { out.push(`${at}: a check written after url(), which zod runs on the value url() hands back`); return }
-      if (!placed) { out.push(`${at}: url() inside a union or record, which a page cannot place`); return }
+      if (k < list.length - 1) { refuse('a check written after url(), which zod runs on the value url() hands back'); return }
+      if (!placed) { refuse('url() inside a union or record, which a page cannot place'); return }
       const text = urlCheckText(d)
-      if (text === null) { out.push(`${at}: url() with a hostname or protocol that is not a regex`); return }
+      if (text === null) { refuse('url() with a hostname or protocol that is not a regex'); return }
       if (refines === null) return
       refines.push({ at, tokens: tokens.slice(), kind: 'r', text, message: messageOf(d, 'Invalid URL'), extra: [], guard: 's', drop: 'format' })
       refines.push({ at, tokens: tokens.slice(), kind: 't', text: urlValueText(d), guard: 's' })
       return
     }
-    if (d.check === 'string_format') { const why = patternRefusal(inst, d); if (why) out.push(`${at}: ${why}`); return }
+    if (d.check === 'string_format') { const why = patternRefusal(inst, d); if (why) refuse(why); return }
     if (d.check === 'multiple_of') {
-      if (!placed) { out.push(`${at}: multipleOf inside a union or record, which a page cannot place`); return }
+      if (!placed) { refuse('multipleOf inside a union or record, which a page cannot place'); return }
       const text = multipleOfText(d.value, inst)
-      if (text === null) { out.push(`${at}: multipleOf(${String(d.value)}), whose rounding the build cannot match to this zod`); return }
+      if (text === null) { refuse(`multipleOf(${String(d.value)}), whose rounding the build cannot match to this zod`); return }
       if (refines !== null) refines.push({ at, tokens: tokens.slice(), kind: 'r', text, message: messageOf(d, `Invalid number: must be a multiple of ${d.value}`), extra: [], guard: 'n', drop: 'multipleOf' })
     }
   })
@@ -275,6 +278,7 @@ function walkZod(schema, at, out, seen, refines, tokens, placed) {
   if (def.rest) go(def.rest, `${at}[...]`, undefined, false)
   if (def.keyType) go(def.keyType, `${at}{key}`, undefined, false)
   if (def.valueType) go(def.valueType, `${at}{}`, undefined, false)
+  if (def.catchall) go(def.catchall, `${at}{*}`, undefined, false)
   if (def.left) go(def.left, `${at}&0`, undefined, false)
   if (def.right) go(def.right, `${at}&1`, undefined, false)
   if (def.type === 'lazy' && typeof def.getter === 'function') { try { go(def.getter(), at, undefined, false) } catch {} }
@@ -521,6 +525,9 @@ export async function schemasOf(file, mod, entry, log, refinesOut = null, vendor
     const dropped = adapter.walk(schema, [], carried)
     if (refinesOut !== null) refinesOut[name] = carried
     if (vendorsOut !== null) vendorsOut[name] = adapter
+    if (dropped.hard && dropped.hard.length) {
+      throw new Error(`unplugin-ata: ${adapter.vendor}: ${path.basename(file)} export ${name}: ${dropped.hard.join(', ')}. The JSON Schema would check these with another meaning than ${adapter.vendor} does, so a page would not answer as the schema does; dropRefinements does not take them out. Write the rule another way (a pattern with the u flag, a refine), or keep the schema out of this option.`)
+    }
     if (dropped.length) {
       if (!entry.dropRefinements) {
         throw new Error(`unplugin-ata: ${adapter.vendor}: ${path.basename(file)} export ${name}: ${dropped.join(', ')}. The conversion drops these without a word, and a page would then not answer as the ${adapter.vendor} schema does. Write the rule as a JSON Schema constraint (pattern, minimum, enum), move a transform after validation, or set dropRefinements: true to take them out knowingly.`)
