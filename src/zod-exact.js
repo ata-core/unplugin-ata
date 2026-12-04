@@ -113,10 +113,17 @@ export function unicodeSafe(src) {
 // and tests the hostname and the protocol (without its colon) against the
 // regexes, and for its http protocol (z.httpUrl) asks for `://` unless it
 // normalizes. The regexes are written in as zod holds them.
+// The parse is asked with `new URL()`, not `URL.canParse()`, though zod
+// calls the second where it exists: the two give one answer by the URL
+// standard, but on Node 20 and 22 canParse answers false for a non-ASCII URL
+// (`https://münchen.de`) once a call to it has been optimized, so a carried
+// canParse refused a URL zod took in the same process, or took one zod
+// refused, by how warm each call was. new URL() gives the standard's answer,
+// which is zod's in browsers and on Node 24.
 const lit = (re) => `new RegExp(${JSON.stringify(re.source)}, ${JSON.stringify(re.flags)})`
 export function urlCheckText(d) {
   if (!('normalize' in d) && !('hostname' in d) && !('protocol' in d)) {
-    return "(v) => { const t = v.trim(); try { if (typeof URL.canParse === 'function') return URL.canParse(t); new URL(t); return true } catch { return false } }"
+    return '(v) => { const t = v.trim(); try { new URL(t); return true } catch { return false } }'
   }
   if (d.hostname !== undefined && !(d.hostname instanceof RegExp)) return null
   if (d.protocol !== undefined && !(d.protocol instanceof RegExp)) return null

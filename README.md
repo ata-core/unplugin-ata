@@ -141,7 +141,7 @@ const r = widgetEvent.validate(event)
 if (!r.valid) log(r.errors.map((e) => ({ path: e.instancePath, message: e.message })))
 ```
 
-The page answers as zod does. The schema written is the input schema (`io: 'input'`), so an unknown key passes as it passes `z.object`; the key is left in place rather than stripped, and `z.strictObject` stays closed. Where zod writes its own regex beside a format name (email, uuid, the iso formats), the regex alone is kept, since zod's verdict is its regex. A pattern zod runs without the u flag is refused where the u flag the page runs it with would read a character outside the BMP differently (`z.string().regex(/^.$/)`), and so is one with another flag (`/b/i`). `z.url()`, `z.httpUrl()` and `url({ hostname, protocol, normalize })` are carried as zod's own check, the platform's URL parser and zod's regexes, with the value zod hands back; `multipleOf` as zod's own rounding. A format zod checks with more than its pattern (`ipv6()`, `cidrv6()`, `base64()`, `base64url()`, `jwt()`, a `z.stringFormat` with a function) and `includes()` with a position are refused by export and path, as are `url()` and `multipleOf` where a page cannot place them (a union, a record, a tuple, a catchall, an intersection); `dropRefinements` does not take these out. Up to 0.17.0 `z.httpUrl()` and `jwt()` were written as a bare format name, and the page took values the zod schema refuses. The type the page sees is the library's own: for a TypeScript module the declarations say `z.input<typeof import('./widget.js').widgetEvent>`, `InferInput<...>` for valibot or `Static<...>` for TypeBox, so `WidgetEventInput` is what the library infers, down to the branded and literal types; a JavaScript module gets a type written from the schema. Errors come in the plain shape by default, keyword, `instancePath`, `schemaPath`, `params` and `message`; `validatorOptions: { richErrors: true }` asks for ata's rich shape.
+The page answers as zod does. The schema written is the input schema (`io: 'input'`), so an unknown key passes as it passes `z.object`; the key is left in place rather than stripped, and `z.strictObject` stays closed. Where zod writes its own regex beside a format name (email, uuid, the iso formats), the regex alone is kept, since zod's verdict is its regex. A pattern zod runs without the u flag is refused where the u flag the page runs it with would read a character outside the BMP differently (`z.string().regex(/^.$/)`), and so is one with another flag (`/b/i`). `z.url()`, `z.httpUrl()` and `url({ hostname, protocol, normalize })` are carried as zod's own check, the platform's URL parser and zod's regexes, with the value zod hands back; the check parses with `new URL()`, since Node 20 and 22 answer `URL.canParse()`, which zod calls, with false for a non-ASCII host once the call is warm, so a warm zod on those versions refuses `https://münchen.de` where the page takes it. `multipleOf` is carried as zod's own rounding. A format zod checks with more than its pattern (`ipv6()`, `cidrv6()`, `base64()`, `base64url()`, `jwt()`, a `z.stringFormat` with a function) and `includes()` with a position are refused by export and path, as are `url()` and `multipleOf` where a page cannot place them (a union, a record, a tuple, a catchall, an intersection); `dropRefinements` does not take these out. In the `zod` option a refused check stops the build, with a message that names the file, the export and the path (`widget.ts export s: $.v: a pattern with the y flag is not carried`); a `zodResolver(schema)` or `schema.safeParse()` call that meets one is left as written and keeps zod, as before. Up to 0.19.0 `z.httpUrl()`, `url({ hostname, protocol })` and `jwt()` were written as a bare format name, a pattern lost its flags, a check inside a catchall or on a schema used at a second place was dropped, and `z.string().regex(/^.$/)` accepted a single character outside the BMP, an emoji, which zod refuses, on all three paths, so the page took values the zod schema refuses. The type the page sees is the library's own: for a TypeScript module the declarations say `z.input<typeof import('./widget.js').widgetEvent>`, `InferInput<...>` for valibot or `Static<...>` for TypeBox, so `WidgetEventInput` is what the library infers, down to the branded and literal types; a JavaScript module gets a type written from the schema. Errors come in the plain shape by default, keyword, `instancePath`, `schemaPath`, `params` and `message`; `validatorOptions: { richErrors: true }` asks for ata's rich shape.
 
 A `.refine(fn)` or `.transform(fn)` whose function reads nothing but its own parameter is carried: its text is written into the module and run on the value at its place once the compiled check has passed, in zod's order, so a refine written after a transform sees the transformed value. A refine reports with zod's message and path (`refine((d) => d.from <= d.to, { message, path: ['to'] })` reports at `/dates/to`); a transform's result is written into the data `validate()` hands back, as a filled default is, so `validate(input).data` is what zod's `parse` gives, and `isValidObject()` leaves the input as it was. Of 337 refine calls in 195 public TypeScript files, 258 are such functions, and 88 of 153 transforms. Three refines on a three-field signup schema take the page module from 1.2 KB to 1.7 KB gzipped, the runner included. A `.pipe()` into a second schema is carried as a second compiled check on the value as it stands, at its place. A function that closes over an outside name (`(v) => v.length < MAX`), a `superRefine` or a transform that takes `ctx` (zod exposes no function for the first, the second can raise issues), a `preprocess` (it runs before the schema, which the compiled check cannot), or a refine inside a union, has no form a page can carry, and `z.toJSONSchema` drops it without a word, so a page built from such a schema would accept what the zod schema rejects. The build refuses it by export and path instead: `widget.ts export signup: $.n: refine closes over MAX, $.name: transform`. Write the rule as a constraint (`pattern`, `minimum`, `enum`), move the transform after validation, or set `dropRefinements: true` to take them out knowingly, which the build reports; a server that keeps zod still runs them. A zod type JSON Schema cannot carry (`z.date()`, `z.map()`, a function) is refused the same way. One difference in the error list: a carried refine's error appears once the schema's own checks pass, where zod lists both at once; the verdict is the same.
 
@@ -268,6 +268,7 @@ prints the same as data. A build prints the same lines in its report.
 | `features` | `true` | With an ata-validator whose root import resolves, for a browser, to its 2.0 browser entry (`lib/core/entry.mjs`), every validator a file leaves on the runtime whose schema, options and `addSchema()` documents the build can read is asked of that entry, in the copy the file resolves, the way `load()` asks it at run time: build, read the piece the refusal names, register it, build again. The file keeps its own import and gets the imports of those pieces (one format's file each: on an entry that leaves email to a piece, `format: 'email'` adds `ata-validator/features/formatEmail` and nothing for the other formats; `uniqueItems`, `defaults` under `useDefaults: true`, `patterns`, `draft7`, `metaschemas`, and the option pieces) and one `Validator.use()`, so the page is not refused on its first call. `ataResolver(schema, options)` is left as written where `@hookform/resolvers` resolves the same ata-validator; where it resolves another copy, the call becomes the same resolver around a Validator of the file's own, which gets the pieces. In every build not known to be for Node (the pieces are harmless on the Node entry), the Vite dev server included, and never `richErrors`. A validator whose schema the build cannot read (a function's parameter, a value built at run time) gets nothing and is named in the report: register its pieces with `Validator.use()`, or build it with `load()` from `ata-validator/load`. An ata-validator whose root import is still the 1.x entry (every 1.x release) is left as it is. `false` registers nothing. |
 | `zodResolver` | `true` | Compile `zodResolver(schema)` from `@hookform/resolvers/zod` away where the schema is written in the file from parts the build carries, so zod leaves that page. See [react-hook-form with zod](#react-hook-form-with-zod-zodresolverschema). |
 | `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
+| `zodAlways` | `false` | A `zodResolver` or `safeParse` call in a file built for a browser is left as written where zod stays on the page through a module the file still imports, since the compiled check would then be added to zod instead of replacing it. `true` compiles every call the build can read. See [where zod stays on the page](#where-zod-stays-on-the-page). |
 | `sharedErrors` | `'auto'` | Where a compiled validator's error detail comes from. A compact module carries its verdict and its schema and takes its errors from `ata-validator/error-runtime`, which the bundle holds once. `'auto'` scans the project's sources at build start (skipping `node_modules`, build output and test files), adds up what the replaceable calls a page loads together would save, and uses the runtime when the total pays for it; a file the scan did not see decides alone, which takes a schema of several hundred properties. Measured on projects of 1 to 40 SchemaStore schemas, no bundle came out bigger than with `false`, and 40 schemas went from 724 KB to 405 KB gzipped, on ata-validator 1.51.0. `true` writes every schema that allows it compact, and `false` never. The scan adds little to the build, measured in separate processes with esbuild: 84 to 85 ms for three validators, 681 to 715 ms for forty. Errors and verdicts are the same either way; a rejected document costs more, since its errors come from an interpreted walk. Needs ata-validator 1.50.0; with an older one every module stays self-contained, as before. |
 
 ## compileAway: keep `new Validator`, drop the compiler
@@ -492,6 +493,62 @@ and a call that passes options. An application that changes zod's messages
 as a whole (`z.config(...)`, a locale, a global error map) gets no call
 replaced, since the build would learn messages the page does not show.
 `zodResolver: false` turns the rewrite off.
+
+`nullable()`, `nullish()`, `default()`, `z.any()`, `z.unknown()` and loose
+objects are carried from 0.19.0; until then a form with one of them kept its
+call. From the same version a number that is not finite is reported in the
+words of the application's own zod (4.3.6 says `received number` where 4.6.7
+names the value), so a build on a zod that words it the earlier way no longer
+keeps a form for that message alone.
+
+#### Where zod stays on the page
+
+The compiled form takes zod out of a file. Where a module the file still
+imports brings zod with it, the page keeps zod and the compiled check comes
+on top of it. Three shapes of this were found in real applications: an env
+module in the t3-env style, a registry of components that reaches a form the
+build keeps, and a module of schemas and constants the file reads a constant
+from. One form page with its application's env module beside it is 115,046 B
+gzipped as written and 116,377 B with the form compiled (esbuild minified,
+gzip level 9, ata-validator 1.65.0, zod 4.6.7).
+
+So from 0.19.0, in a file built for a browser, a `zodResolver` or `safeParse`
+call the build could compile is left as written when zod stays, and the page
+is the 115,046 B it was. The report names the module:
+
+```
+[unplugin-ata] left as written: app/signup/Form.tsx:12 zodResolver(schema): compiled form would add bytes: zod stays through env.ts
+```
+
+The build reads this from the file's static imports as its own rewrite leaves
+them, and from each module under it the same way, so a form under a form does
+not keep zod for a schema the build takes out. A type import is not followed,
+nor an import of a TypeScript file that no value is read from, a dynamic
+`import()`, or a module that starts with `'use server'`.
+
+The rule is asked where the build knows the code goes to a browser, by the
+targets `smallFormats` reads. Where the target is not known (Rollup, Rolldown,
+Bun, `unplugin-ata scan`) it is asked for a file that says `'use client'` or
+imports `zodResolver`. A build for a server compiles as before.
+
+What it does not see: zod that comes through an installed package, through a
+layout or another component on the same page that the file does not import,
+and zod that stays in the file itself for another call. These pages are
+compiled as before. It reads imports, not the bundler's chunks, so it can also
+leave a call where the bundler would have dropped zod from the module it
+names. On six open source applications, 74 client files had every call
+compiled; the rule left 51 of them as written, and an esbuild bundle of each
+file kept zod in 47 of those and dropped it from 4, all four through one
+barrel file that re-exports a module whose zod is only read inside functions
+the page never calls. In those applications, at commits pinned in November
+2026, 23 of 167 `zodResolver` calls are compiled and drop zod: an esbuild
+bundle of each of their files holds none of it. The rule leaves 50 as written,
+and the other 94 are kept for a reason of their own (a module the build cannot
+find, a name it cannot read, a function in the schema, a kind above that is
+not carried).
+
+`zodAlways: true` turns the rule off and compiles every call the build can
+read.
 
 ### zod without a form library: `schema.safeParse(value)`
 
