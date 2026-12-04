@@ -1,7 +1,7 @@
 // ata-validator's 2.0 browser and worker entry (lib/core/entry.mjs), the
 // Validator a browser, workerd or edge-light build resolves `ata-validator`
-// to. It holds the engine alone: a schema that names a format outside the
-// ones it carries, a default under `useDefaults: true`, uniqueItems, a
+// to. It holds the engine alone: a schema that names a format (email, uri
+// and date-time included), a default under `useDefaults: true`, uniqueItems, a
 // pattern for the linear engine, an older dialect's spelling to fill
 // defaults in, or a meta-schema is refused on its first call ("ata2: ...")
 // until the page registers the piece with Validator.use(). Here the build
