@@ -82,15 +82,18 @@ describe('needs() on an entry without the common formats', { skip }, () => {
     assert.deepEqual(web.needs(fm(['email', 'uri']), { formats: { email: () => true } }, []).names, ['formatUri'])
   })
 
-  // zod writes its own regex beside the format name for every string format
-  // but the url ones, and the plugin keeps the regex alone (src/zod.js
-  // patternOnly): those need the pattern engine at most, never a format
-  // piece. z.url() is written as `format: 'uri'` and needs the uri piece.
+  // zod writes its own regex beside the format name, and the plugin keeps
+  // the regex alone (src/zod.js patternOnly): those need the pattern engine
+  // at most, never a format piece. z.url() is carried as zod's own check, a
+  // function run beside the compiled one (src/zod-exact.js), so the
+  // `format: 'uri'` the conversion writes is taken out and no piece is
+  // needed. z.ipv6(), which zod checks with the URL parser and not its
+  // pattern, is declined.
   it('zod: the JSON Schema each string format is written as, and the pieces it needs', async () => {
     const rows = [
       ['email', z.email()], ['string().email', z.string().email()], ['uuid', z.uuid()], ['guid', z.guid()],
       ['iso.datetime', z.iso.datetime()], ['string().datetime', z.string().datetime()], ['iso.date', z.iso.date()],
-      ['iso.time', z.iso.time()], ['iso.duration', z.iso.duration()], ['ipv4', z.ipv4()], ['ipv6', z.ipv6()], ['hostname', z.hostname()],
+      ['iso.time', z.iso.time()], ['iso.duration', z.iso.duration()], ['ipv4', z.ipv4()], ['hostname', z.hostname()],
     ]
     const file = path.join(dir, 'zod-formats.mjs')
     for (const [name, s] of rows) {
@@ -100,11 +103,14 @@ describe('needs() on an entry without the common formats', { skip }, () => {
       const got = web.needs(js, undefined, [])
       assert.ok(got.names.every((n) => n === 'patterns'), `${name}: ${got.names}`)
     }
-    for (const [name, s] of [['url', z.url()], ['string().url', z.string().url()]]) {
-      const js = (await schemasOf(file, { s }, {}, null)).s
-      assert.equal(js.format, 'uri', name)
-      assert.deepEqual(web.needs(js, undefined, []).names, ['formatUri'], name)
+    for (const [name, s] of [['url', z.url()], ['string().url', z.string().url()], ['httpUrl', z.httpUrl()]]) {
+      const carried = {}
+      const js = (await schemasOf(file, { s }, {}, null, carried)).s
+      assert.equal(js.format, undefined, name)
+      assert.ok(carried.s.some((r) => r.kind === 'r' && /new URL|URL\.canParse/.test(r.text)), name)
+      assert.deepEqual(web.needs(js, undefined, []).names, [], name)
     }
+    await assert.rejects(() => schemasOf(file, { s: z.object({ ip: z.ipv6() }) }, {}, null), /ipv6\(\) is not carried/)
   })
 
   // zodResolver(schema) and schema.safeParse(value) are compiled into a
@@ -126,8 +132,8 @@ describe('needs() on an entry without the common formats', { skip }, () => {
     }
   })
 
-  it('zod: a validator of a .validators.mjs module that stays on the runtime gets the uri piece', () => {
-    // The module as the zod option writes it; an api without the compiled
+  it('a generated validators module with format uri (TypeBox through the from option) that stays on the runtime gets the uri piece', () => {
+    // The module as the from option writes a TypeBox schema; an api without the compiled
     // modules keeps its validator on the runtime, as a schema the compiler
     // declines would be.
     const code = "import { Validator } from 'ata-validator'\nconst v0 = new Validator({\"type\":\"object\",\"properties\":{\"site\":{\"type\":\"string\",\"format\":\"uri\"},\"mail\":{\"type\":\"string\",\"pattern\":\"^[^@]+@[^@]+$\"}}}, {\"richErrors\":false})\nexport const ev = { validate: (data) => v0.validate(data), isValidObject: (data) => v0.isValidObject(data) }\n"
