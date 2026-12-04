@@ -42,7 +42,7 @@ const S = [
   '1ec9414c-232a-6b00-b3c8-9e6bdeced846', '017f22e2-79b0-7cc3-98c4-dc0c0c07398f', 'c123abc', 'C1234567', '01BX5ZZKBKACTAV9WEVGEMMVRZ', 'abcdefghijklmnopqrstu', 'abcdefghijklmnopqrst', 'cv37img5tppgl4002kb0',
   '192.168.1.255', '0.0.0.0', '10.0.0.0/8', '0.0.0.0/0', '2001:db8:0:0:0:0:2:1', 'fe80::1/64', '01:23:45:67:89:ab', '01:23:45:67:89', '23:59:59.999', '2026-12-04T10:00:00.123+03:00', '2026-12-04T10:00:00.1234Z', '👍🏽', '⚡', 'D41D8CD98F00B204E9800998ECF8427E', '1B2M2Y8AsgTpgAmY7PhCfg==', '1B2M2Y8AsgTpgAmY7PhCfg',
   // hostnames
-  'e.com', 'a-b.e.com', '-e.com', 'e-.com', 'a'.repeat(64) + '.com', 'localhost', 'e.com.', 'münchen.de', '1.2.3.4',
+  'pL', '{L}', 'e.com', 'a-b.e.com', '-e.com', 'e-.com', 'a'.repeat(64) + '.com', 'localhost', 'e.com.', 'münchen.de', '1.2.3.4',
 ]
 const N = [0, 1, -1, 1.5, -0, NaN, Infinity, -Infinity, 2 ** 31, 2 ** 31 - 1, -(2 ** 31), -(2 ** 31) - 1, 2 ** 32, 2 ** 32 - 1, 2 ** 53, 2 ** 53 - 1, -(2 ** 53), 1e300, 3.4e38, 3.5e38, 1e-50, 5, 10, 0.1, 0.3, 6, 9, 4, 0.30000000000000004]
 const OTHER = [null, true, 1, 'a', [], {}]
@@ -51,6 +51,10 @@ const OTHER = [null, true, 1, 'a', [], {}]
 // number APIs N, each with OTHER.
 const STRINGS = [
   'z.string()', 'z.string().min(3)', 'z.string().max(3)', 'z.string().length(2)', 'z.string().regex(/^a/)', 'z.string().regex(/b/i)', 'z.string().regex(/^.$/)', 'z.string().regex(/^.$/u)',
+  // Patterns the u flag would read otherwise: a property escape and a code
+  // point escape in a class, a low surrogate, a surrogate pair, a class
+  // reaching past U+D7FF.
+  'z.string().regex(/^[\\p{L}]+$/)', 'z.string().regex(/^[\\u{1F600}]$/)', 'z.string().regex(/\\uDE00/)', 'z.string().regex(/^[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]$/)', 'z.string().regex(/^[\\u00C0-\\uFFFF]+$/)',
   "z.string().startsWith('ab')", "z.string().endsWith('c')", "z.string().includes('b')", "z.string().includes('b', { position: 2 })", 'z.string().lowercase()', 'z.string().uppercase()',
   'z.email()', 'z.string().email()', 'z.email({ pattern: z.regexes.html5Email })', 'z.email({ pattern: z.regexes.rfc5322Email })', 'z.email({ pattern: z.regexes.unicodeEmail })', 'z.email({ pattern: z.regexes.browserEmail })',
   'z.uuid()', "z.uuid({ version: 'v4' })", 'z.uuidv4()', 'z.uuidv6()', 'z.uuidv7()', 'z.guid()', 'z.string().uuid()',
@@ -97,11 +101,20 @@ async function viaZodOption(expr, i) {
   const out = compileAway(await fs.readFile(written, 'utf8'), written, ata, {})
   // A schema the compiler declines stays on the runtime on the page too,
   // which the server row already answers for.
-  if (!out || out.code.includes('new Validator(')) return [['zod option, server', (v) => server.s.isValidObject({ v })]]
+  // The same module as a page's build transforms it.
+  const built = await hooks.transform.call({}, await fs.readFile(written, 'utf8'), written)
+  const viaBuild = []
+  if (built) {
+    const builtFile = path.join(dir, `m${i}.built.mjs`)
+    await fs.writeFile(builtFile, built.code)
+    const b = await load(builtFile)
+    viaBuild.push(['zod option, page build', (v) => b.s.isValidObject({ v })])
+  }
+  if (!out || out.code.includes('new Validator(')) return [['zod option, server', (v) => server.s.isValidObject({ v })], ...viaBuild]
   const pageFile = path.join(dir, `m${i}.page.mjs`)
   await fs.writeFile(pageFile, out.code)
   const page = await load(pageFile)
-  return [['zod option, server', (v) => server.s.isValidObject({ v })], ['zod option, page', (v) => page.s.isValidObject({ v })], ['zod option, page validate', (v) => page.s.validate({ v }).valid]]
+  return [['zod option, server', (v) => server.s.isValidObject({ v })], ['zod option, page', (v) => page.s.isValidObject({ v })], ['zod option, page validate', (v) => page.s.validate({ v }).valid], ...viaBuild]
 }
 async function viaResolver(expr, i) {
   const file = path.join(dir, `r${i}.js`)
@@ -183,5 +196,52 @@ describe('the zod option: carried checks at every place', () => {
       await fs.writeFile(file, `import { z } from 'zod'\nexport const s = z.object({ a: ${expr} })\n`)
       await assert.rejects(() => compileZod(path.basename(file), dir, write, files, load, null), /url\(\)/)
     }
+  })
+})
+
+// The checks that are carried or refused, at every place a schema can stand:
+// in each the `zod` option either stops the build or answers as zod.
+describe('the zod option: each check at every place', () => {
+  const CHECKS = [['z.httpUrl()', S], ['z.jwt()', S], ['z.string().regex(/b/i)', S], ['z.ipv6()', S], ['z.string().regex(/^.$/)', S], ['z.url()', S], ['z.number().multipleOf(3)', N]]
+  const PLACES = [
+    ['item', (x) => `z.array(${x})`, (v) => [v]],
+    ['nullable', (x) => `${x}.nullable()`, (v) => v],
+    ['optional', (x) => `${x}.optional()`, (v) => v],
+    ['union', (x) => `z.union([${x}, z.boolean()])`, (v) => v],
+    ['record', (x) => `z.record(z.string(), ${x})`, (v) => ({ k: v })],
+    ['tuple', (x) => `z.tuple([${x}])`, (v) => [v]],
+    ['catchall', (x) => `z.object({}).catchall(${x})`, (v) => ({ k: v })],
+    ['intersection', (x) => `z.intersection(${x}, ${x})`, (v) => v],
+  ]
+  it('declined, or zod\'s answer on every input', async (t) => {
+    const wrong = []
+    const tally = { declined: 0, carried: 0 }
+    let k = 0
+    for (const [check, pool] of CHECKS) {
+      for (const [place, wrap, value] of PLACES) {
+        const expr = `z.object({ v: ${wrap(check)} })`
+        const file = path.join(dir, `pl${k++}.mjs`)
+        await fs.writeFile(file, `import { z } from 'zod'\nexport const s = ${expr}\n`)
+        try { await compileZod(path.basename(file), dir, write, files, load, null) } catch (e) { if (/unplugin-ata/.test(String(e && e.message))) { tally.declined++; continue } throw e }
+        tally.carried++
+        const server = await load(file.replace(/\.mjs$/, '.validators.mjs'))
+        const zs = (await load(file)).s
+        for (const v of [...pool, ...OTHER]) {
+          const d = { v: value(v) }
+          const want = zs.safeParse(structuredClone(d)).success
+          let got
+          try { got = server.s.isValidObject(structuredClone(d)) } catch (e) { got = 'threw' }
+          if (got !== want) wrong.push(`${check} as ${place}: ${show(v)} zod ${want ? 'accepts' : 'rejects'}, the page ${got}`)
+        }
+      }
+    }
+    t.diagnostic(`${CHECKS.length * PLACES.length} places: ${tally.carried} carried, ${tally.declined} declined, ${wrong.length} disagreements`)
+    assert.deepEqual(wrong.slice(0, 30), [])
+  })
+
+  it('dropRefinements does not take out a check written with another meaning', async () => {
+    const file = path.join(dir, 'dropped.mjs')
+    await fs.writeFile(file, "import { z } from 'zod'\nexport const s = z.object({ ip: z.ipv6(), n: z.string().refine((v) => v.length > 1) })\n")
+    await assert.rejects(() => compileZod({ files: 'dropped.mjs', dropRefinements: true }, dir, write, files, load, null), /ipv6\(\) is not carried .*dropRefinements does not take them out/s)
   })
 })
