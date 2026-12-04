@@ -15,6 +15,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { z } from 'zod'
+import * as zodCore from 'zod/v4/core'
 
 import { compileZod } from '../src/zod.js'
 import { compileAway } from '../src/compile-away.js'
@@ -71,6 +72,21 @@ const NUMBERS = [
   'z.number().multipleOf(0.1)', 'z.number().multipleOf(3)', 'z.number().step(2)', 'z.int().min(0).max(10)',
 ]
 const ROWS = [...STRINGS.map((e) => [e, S]), ...NUMBERS.map((e) => [e, N])]
+
+// Node 20 and 22 answer URL.canParse(), which zod's url() calls, with false
+// for a non-ASCII URL (`https://münchen.de`) once a call to it has been
+// optimized, where new URL() and the URL standard take it; Node 24 does not.
+// zod's own verdict then depends on how warm the process is, and no page
+// can match it. The carried check answers by the standard (new URL()), and
+// a url() input the platform's two parsers split on is left out of the
+// comparison and counted.
+const parses = (t) => { try { new URL(t); return true } catch { return false } }
+const urlApi = (expr) => /url|Url/.test(expr)
+// The split is asked of zod's own canParseURL where this zod exports it, the
+// call whose warmth decides zod's verdict, and of URL.canParse otherwise.
+const zodCanParse = typeof zodCore.canParseURL === 'function' ? zodCore.canParseURL : (t) => URL.canParse(t)
+const platformSplit = (expr, v) => urlApi(expr) && typeof v === 'string' && zodCanParse(v.trim()) !== parses(v.trim())
+let split = 0
 
 const zodOf = (expr) => new Function('z', `return ${expr}`)(z)
 const show = (v) => typeof v === 'string' ? JSON.stringify(v) : Object.is(v, -0) ? '-0' : String(v)
@@ -137,6 +153,7 @@ describe('zod APIs on every path: declined, or zod\'s answer on every input', ()
   it('each API, valid and invalid inputs', async (t) => {
     const table = []
     const wrong = []
+    split = 0
     let compared = 0
     for (let i = 0; i < ROWS.length; i++) {
       const [expr, pool] = ROWS[i]
@@ -150,6 +167,7 @@ describe('zod APIs on every path: declined, or zod\'s answer on every input', ()
         if (checks === null) continue
         for (const [where, check] of checks) {
           for (const v of inputs) {
+            if (platformSplit(expr, v)) { split++; continue }
             const want = schema.safeParse(v).success
             let got
             try { got = await check(v) } catch (e) { got = 'threw ' + String(e && e.message).slice(0, 60) }
@@ -164,7 +182,7 @@ describe('zod APIs on every path: declined, or zod\'s answer on every input', ()
       console.log(table.map((r) => `| \`${r.api}\` | ${r.valid}/${r.invalid} | ${r.zod} | ${r.resolver} | ${r.parse} |`).join('\n'))
       console.log(wrong.join('\n'))
     }
-    t.diagnostic(`${ROWS.length} APIs, ${compared} answers compared, ${wrong.length} disagreements`)
+    t.diagnostic(`${ROWS.length} APIs, ${compared} answers compared, ${wrong.length} disagreements, ${split} url() answers left out where this platform's URL.canParse and new URL() split`)
     assert.deepEqual(wrong.slice(0, 40), [])
     // Every API has valid and invalid inputs here.
     for (const r of table) assert.ok(r.valid > 0 && r.invalid > 0, `${r.api}: ${r.valid} valid, ${r.invalid} invalid`)
@@ -188,6 +206,21 @@ describe('the zod option: carried checks at every place', () => {
     for (const d of docs) assert.equal(server.s.isValidObject(structuredClone(d)), zs.safeParse(d).success, JSON.stringify(d))
     // validate() hands back what zod's parse does: the trimmed url.
     assert.deepEqual(server.s.validate({ a: ' https://e.com ', c: [] }).data, zs.parse({ a: ' https://e.com ', c: [] }))
+  })
+
+  // The carried check asks new URL(), so a warm URL.canParse on Node 20 or
+  // 22 (see platformSplit) does not turn it against a URL the standard takes.
+  it('a carried url() takes a non-ASCII URL after the parser is warm', async (t) => {
+    const file = path.join(dir, 'warm.mjs')
+    await fs.writeFile(file, "import { z } from 'zod'\nexport const s = z.object({ a: z.url() })\n")
+    await compileZod('warm.mjs', dir, write, files, load, null)
+    const server = await load(path.join(dir, 'warm.validators.mjs'))
+    const warm = (v) => URL.canParse(v)
+    for (let i = 0; i < 20000; i++) warm('https://e.com/' + i)
+    for (let i = 0; i < 2000; i++) server.s.isValidObject({ a: 'https://e.com/' + i })
+    t.diagnostic(`URL.canParse on this platform, warm: ${URL.canParse('https://münchen.de')}`)
+    assert.equal(server.s.isValidObject({ a: 'https://münchen.de' }), true)
+    assert.equal(server.s.isValidObject({ a: 'https://exa mple.com' }), false)
   })
 
   it('url() inside a union, or with a check after it, is declined', async () => {
@@ -215,6 +248,7 @@ describe('the zod option: each check at every place', () => {
   ]
   it('declined, or zod\'s answer on every input', async (t) => {
     const wrong = []
+    split = 0
     const tally = { declined: 0, carried: 0 }
     let k = 0
     for (const [check, pool] of CHECKS) {
@@ -228,6 +262,7 @@ describe('the zod option: each check at every place', () => {
         const zs = (await load(file)).s
         for (const v of [...pool, ...OTHER]) {
           const d = { v: value(v) }
+          if (platformSplit(check, v)) { split++; continue }
           const want = zs.safeParse(structuredClone(d)).success
           let got
           try { got = server.s.isValidObject(structuredClone(d)) } catch (e) { got = 'threw' }
@@ -235,7 +270,7 @@ describe('the zod option: each check at every place', () => {
         }
       }
     }
-    t.diagnostic(`${CHECKS.length * PLACES.length} places: ${tally.carried} carried, ${tally.declined} declined, ${wrong.length} disagreements`)
+    t.diagnostic(`${CHECKS.length * PLACES.length} places: ${tally.carried} carried, ${tally.declined} declined, ${wrong.length} disagreements, ${split} url() answers left out where URL.canParse and new URL() split`)
     assert.deepEqual(wrong.slice(0, 30), [])
   })
 
