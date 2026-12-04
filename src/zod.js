@@ -28,9 +28,12 @@
 //   the rich shape's presentation runtime makes it 2.9. `validatorOptions:
 //   { richErrors: true }` asks for the rich shape.
 // - Where zod writes both its own regex (`pattern`) and a `format` name for a
-//   string (email, uuid, url, ...), the pattern alone is kept: zod's verdict
-//   is its regex, and ata's format check beside it would reject what zod
-//   accepts and carry a second checker for nothing.
+//   string (email, uuid, ...), the pattern alone is kept: zod's verdict is
+//   its regex, and ata's format check beside it would reject what zod
+//   accepts and carry a second checker for nothing. Where zod checks with
+//   more than the regex, or the regex reads otherwise on the page, the
+//   schema is refused; url() and multipleOf are carried as zod's own checks
+//   (exactChecks, src/zod-exact.js).
 // - A `.refine(fn)` whose function reads nothing but its own parameter (and
 //   the language's globals) is carried: its text is written into the module
 //   and run on the value at its place after the compiled check, with zod's
@@ -53,6 +56,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { parseExpression } from '@babel/parser'
+import { patternRefusal, urlCheckText, urlValueText, multipleOfText } from './zod-exact.js'
 
 const pascal = (s) => s.replace(/(^|[^A-Za-z0-9])([a-z0-9])/g, (_, __, c) => c.toUpperCase()).replace(/[^A-Za-z0-9]/g, '')
 
@@ -133,6 +137,56 @@ function refineCheck(c, at, out, refines, tokens, placed, guard) {
   refines.push({ at, tokens: tokens.slice(), kind: 'r', text, message, extra, guard })
 }
 
+// The checks whose JSON Schema says less, or other, than zod checks
+// (src/zod-exact.js). A string format is carried as its pattern only where
+// zod checks it with that pattern alone, and with the same meaning on the
+// page; url() is carried as zod's own check, a function the page runs at the
+// field's place, and the value it hands back, with the `format: uri` the
+// conversion writes taken out; multipleOf as zod's own rounding, with the
+// `multipleOf` taken out. Anything else is reported, so zod keeps it.
+const messageOf = (d, fallback) => {
+  let m
+  try { m = typeof d.error === 'function' ? d.error({ code: 'invalid_format', input: undefined }) : d.error } catch { m = undefined }
+  if (m !== null && typeof m === 'object') m = m.message
+  return typeof m === 'string' ? m : fallback
+}
+function exactChecks(schema, def, at, out, refines, tokens, placed) {
+  const list = []
+  if (def.check === 'string_format' || def.check === 'multiple_of') list.push([schema, def])
+  for (const c of def.checks || []) if (c && c._zod && c._zod.def) list.push([c, c._zod.def])
+  list.forEach(([inst, d], k) => {
+    if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) {
+      if (k < list.length - 1) { out.push(`${at}: a check written after url(), which zod runs on the value url() hands back`); return }
+      if (!placed) { out.push(`${at}: url() inside a union or record, which a page cannot place`); return }
+      const text = urlCheckText(d)
+      if (text === null) { out.push(`${at}: url() with a hostname or protocol that is not a regex`); return }
+      if (refines === null) return
+      refines.push({ at, tokens: tokens.slice(), kind: 'r', text, message: messageOf(d, 'Invalid URL'), extra: [], guard: 's', drop: 'format' })
+      refines.push({ at, tokens: tokens.slice(), kind: 't', text: urlValueText(d), guard: 's' })
+      return
+    }
+    if (d.check === 'string_format') { const why = patternRefusal(inst, d); if (why) out.push(`${at}: ${why}`); return }
+    if (d.check === 'multiple_of') {
+      if (!placed) { out.push(`${at}: multipleOf inside a union or record, which a page cannot place`); return }
+      const text = multipleOfText(d.value, inst)
+      if (text === null) { out.push(`${at}: multipleOf(${String(d.value)}), whose rounding the build cannot match to this zod`); return }
+      if (refines !== null) refines.push({ at, tokens: tokens.slice(), kind: 'r', text, message: messageOf(d, `Invalid number: must be a multiple of ${d.value}`), extra: [], guard: 'n', drop: 'multipleOf' })
+    }
+  })
+}
+
+// Takes `key` out of the node at `tokens` (property names, null for an
+// array's items) and out of the branches beside it (nullable() writes an
+// anyOf).
+function dropAt(node, tokens, key) {
+  if (node === null || typeof node !== 'object') return
+  for (const b of ['anyOf', 'oneOf', 'allOf']) if (Array.isArray(node[b])) node[b].forEach((x) => dropAt(x, tokens, key))
+  if (tokens.length === 0) { delete node[key]; return }
+  const [t, ...rest] = tokens
+  if (t === null) dropAt(node.items, rest, key)
+  else if (node.properties && Object.prototype.hasOwnProperty.call(node.properties, t)) dropAt(node.properties[t], rest, key)
+}
+
 // Walks a zod 4 definition for what JSON Schema cannot carry: a refine (a
 // `custom` check), a transform, a pipe or preprocess around it. Returns
 // `path: kind` strings in `out`, and in `refines` the refines a page can
@@ -141,9 +195,15 @@ function refineCheck(c, at, out, refines, tokens, placed, guard) {
 // guard. Inside a union, intersection, record, tuple or lazy schema a refine
 // cannot be placed, so it is reported, never carried. Lazy schemas are
 // followed once.
+// `seen` holds the schemas on the way down, so a lazy schema stops where it
+// meets itself, and a schema used at two places is walked at each: what it
+// carries has to be placed at both.
 export function unrepresentable(schema, at = '$', out = [], seen = new Set(), refines = null, tokens = [], placed = true) {
   if (!isZodSchema(schema) || seen.has(schema)) return out
   seen.add(schema)
+  try { return walkZod(schema, at, out, seen, refines, tokens, placed) } finally { seen.delete(schema) }
+}
+function walkZod(schema, at, out, seen, refines, tokens, placed) {
   const def = schema._zod.def
   // A transform is a pipe whose out is the function: the in side first (its
   // own checks and any earlier transform), then the function, then the
@@ -185,6 +245,7 @@ export function unrepresentable(schema, at = '$', out = [], seen = new Set(), re
     if (rewritten && cd && cd.check !== 'custom') { out.push(`${at}: ${cd.check} after a rewrite of the value (trim, toLowerCase, normalize), which the page would check on the value as it came`); continue }
     refineCheck(c, at, out, refines, tokens, placed, TYPE_GUARD[def.type] || '')
   }
+  exactChecks(schema, def, at, out, refines, tokens, placed)
   if (def.type === 'transform') out.push(`${at}: transform`)
   if (def.type === 'pipe') {
     // A preprocess runs its function before the schema, which the compiled
@@ -364,9 +425,12 @@ function walkTo(data, tokens, i, at, cb, set) {
 // ops at one place, in order: ['t', fn] transforms the value, ['r', fn,
 // message, extra] checks it. With a setter, a transformed value is written
 // back, as a filled default is; without one it only flows into later ops.
+// A check that failed stops the transforms and pipes after it, as zod does.
 function runOps(v, at, ops, g, errors, set, tokens) {
   if (g && !guard[g](v)) return
+  const had = errors ? errors.length : 0
   for (const op of ops) {
+    if (op[0] !== 'r' && errors && errors.length > had) return
     if (op[0] === 't') { v = op[1](v); if (set) set(v); continue }
     if (op[0] === 'c') {
       if (!errors) { if (!op[1](v)) return false; continue }
@@ -470,6 +534,7 @@ export async function schemasOf(file, mod, entry, log, refinesOut = null, vendor
       }
     }
     out[name] = convert(schema)
+    for (const r of carried) if (r.drop) { dropAt(out[name], r.tokens, r.drop); delete r.drop }
     // The second schema of each pipe, as JSON for a check of its own.
     for (const op of carried) if (op.kind === 'c') { op.json = convert(op.schema); delete op.schema }
   }

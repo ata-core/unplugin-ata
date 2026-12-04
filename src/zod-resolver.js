@@ -29,6 +29,7 @@
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { closesOver } from './zod.js'
+import { patternRefusal, urlCheckText } from './zod-exact.js'
 
 export const ZOD_RESOLVERS = '@hookform/resolvers/zod'
 const RT_TEXT = fs.readFileSync(new URL('./zod-resolver-rt.js', import.meta.url), 'utf8')
@@ -104,7 +105,11 @@ export function planZod (schema) {
   // url(): zod trims the value and asks the platform's URL parser, the
   // parser the page will ask too; it is run on the page as a refine is, and
   // the value it hands back is the trimmed one.
-  const URL_CHECK = (v) => { const t = v.trim(); try { if (typeof URL.canParse === 'function') return URL.canParse(t); new URL(t); return true } catch { return false } }
+  // url() with hostname or protocol can report two issues for one value
+  // (src/zod-exact.js carries it in the `zod` option, where the verdict is
+  // what is compared), and normalize hands back the parser's own text:
+  // neither is carried here.
+  const URL_CHECK = new Function(`return (${urlCheckText({})})`)()
   const url = (d, rank, ip, here, last) => {
     if ('normalize' in d || 'hostname' in d || 'protocol' in d) no('url() with normalize, hostname or protocol is not carried')
     if (!last) no('a check written after url() is not carried (url() rewrites the value it passes)')
@@ -212,7 +217,8 @@ export function planZod (schema) {
       const lastCheck0 = checks.length - 1
       if (def.check === 'string_format' && def.format === 'url' && !(def.pattern instanceof RegExp)) url(def, -0.5, ip, here, checks.length === 0)
       else if (def.check === 'string_format') {
-        if (!(def.pattern instanceof RegExp) || (def.pattern.flags !== '' && def.pattern.flags !== 'u')) no(`${def.format}() is not carried (zod does not check it with a pattern)`)
+        const refusal = patternRefusal(node, def)
+        if (refusal) no(refusal)
         const bad = ['', ' ', '\u0000', 'x', '@', '0'].find((v) => !def.pattern.test(v))
         if (bad === undefined) no('a pattern no probe breaks')
         put('pattern', def.pattern.source, [-0.5, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === def.format, 'format')])
@@ -231,11 +237,11 @@ export function planZod (schema) {
           if (d.length > 100000) no('a very long length')
           if (d.length >= 1) put('minLength', d.length, [rank, ...one(node, 'a'.repeat(d.length - 1), (i) => i.code === 'too_small' && i.exact === true, 'length')])
           put('maxLength', d.length, [rank, ...one(node, 'a'.repeat(d.length + 1), (i) => i.code === 'too_big' && i.exact === true, 'length')])
-        } else if (d.check === 'string_format' && d.pattern instanceof RegExp && (d.pattern.flags === '' || d.pattern.flags === 'u')) {
+        } else if (d.check === 'string_format' && patternRefusal(c, d) === null) {
           const bad = ['', ' ', '\u0000', 'x', '@', '0', 'A', '~', 'a b'].find((s) => !d.pattern.test(s))
           if (bad === undefined) no('a pattern no probe breaks')
           put('pattern', d.pattern.source, [rank, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === d.format && (i.pattern === undefined || i.pattern === String(d.pattern)), 'format')])
-        } else no(d.check === 'string_format' ? `${d.format}() is not carried (zod does not check it with a pattern)` : d.check === 'custom' ? 'refine() is not carried' : `the string check ${d.check} is not carried`)
+        } else no(d.check === 'string_format' ? patternRefusal(c, d) : d.check === 'custom' ? 'refine() is not carried' : `the string check ${d.check} is not carried`)
       })
     } else if (def.type === 'number') {
       const fmt = checks.filter((c) => c._zod.def.check === 'number_format')
