@@ -1250,7 +1250,7 @@ function rewrite(code, id, ata, options) {
     // strict project); the one line is excused and the module is `any`, as
     // the inlined JavaScript was. The file's own code stays checked.
     if (virtual) virtualImports.push(`// @ts-ignore: a module @ata-project/unplugin wrote at build time\nimport * as ${name} from ${JSON.stringify(virtual(src))};\n`)
-    else modules.push(inlineModule(src, name.replace(/^__ataCompiled/, ''), verdict, names, noFill))
+    else placeOnce(name.replace(/^__ataCompiled/, ''), inlineModule(src, name.replace(/^__ataCompiled/, ''), verdict, names, noFill))
   }
   const { compiledModuleFor, compiledSchemaFor } = ata
   const supportedOptions = Array.isArray(ata.compiledOptions) ? ata.compiledOptions : []
@@ -1456,6 +1456,19 @@ function rewrite(code, id, ata, options) {
 
   const addImport = (text) => { if (head === 0) s.prepend(text); else s.appendLeft(head, '\n' + text.replace(/\n$/, '')) }
   const modules = []
+  // Call sites of this file whose modules come out the same text (one schema,
+  // written the same way for the same use) share the first: the later one is
+  // that module under its own name. A module holds no state a call site
+  // changes (a wrapper or resolver around it keeps its own), and a module
+  // with format holes is a function each call site calls with its formats.
+  const written = new Map()
+  const placeOnce = (index, text) => {
+    const name = `__ataCompiled${index}`
+    const key = text.split(name).join('\u0000')
+    const first = written.get(key)
+    if (first === undefined) { written.set(key, index); modules.push(text); return }
+    modules.push(`const ${name} = __ataCompiled${first};\n`)
+  }
   const done = new Set()
   const wrappers = { full: false, verdict: false, object: false, plain: false, bare: false, bareRich: false, standard: false }
   // How many calls took each wrapper, for the build report.
@@ -1487,8 +1500,8 @@ function rewrite(code, id, ata, options) {
     for (const n of names) irKernels.add(n)
     const alias = names.length ? `const ${names.map((n) => `${n} = __ataK_${n}`).join(', ')};\n` : ''
     const ret = validOnly ? '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }' : verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'
-    if (holes) { modules.push(`const __ataCompiled${index} = (F) => {\n${alias}${body}\nsetFormats(F);\nreturn ${ret};\n};\n`); return }
-    modules.push(`const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${ret};\n})();\n`)
+    if (holes) { placeOnce(index, `const __ataCompiled${index} = (F) => {\n${alias}${body}\nsetFormats(F);\nreturn ${ret};\n};\n`); return }
+    placeOnce(index, `const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${ret};\n})();\n`)
   }
   // A table plan: data and the kernels it names, each read as the import the
   // file gets (__ataK_), outside string literals; no aliases to repeat per
@@ -1501,8 +1514,8 @@ function rewrite(code, id, ata, options) {
     // A plan and nothing else: the interpreter's object is the validator
     // (it answers isValidObject too), with no function around it.
     const bare = /^const P=(\[[^\n]*\])\nconst\{isValid,validate\}=(__ataK_table(?:Plain|Rich))\(P((?:,[^\n]*)?)\)\n?$/.exec(body)
-    if (bare) { modules.push(`const __ataCompiled${index} = ${bare[2]}(${bare[1]}${bare[3]});\n`); return }
-    modules.push(`const __ataCompiled${index} = (() => {\n${body}\nreturn ${verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'};\n})();\n`)
+    if (bare) { placeOnce(index, `const __ataCompiled${index} = ${bare[2]}(${bare[1]}${bare[3]});\n`); return }
+    placeOnce(index, `const __ataCompiled${index} = (() => {\n${body}\nreturn ${verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'};\n})();\n`)
   }
   // The IR's form of a validator: a table plan where the application chose
   // them and the schema is one the table takes, the module otherwise.
