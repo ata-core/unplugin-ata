@@ -50,8 +50,8 @@ const ERRORS = {
 // the table interpreter and the wrappers that carry errors.
 const hasErrors = (code) => /keyword:|\bE as __ataK_E\b|tablePlain|tableRich|error-runtime|compiled-bare-rich|ata-validator\/compiled'/.test(code)
 
-async function both (body, options) {
-  const code = head + body + '\n'
+async function both (body, options, validatorOptions = '') {
+  const code = head.replace(`new Validator(${SCHEMA})`, `new Validator(${SCHEMA}${validatorOptions})`) + body + '\n'
   const file = path.join(dir, `in-${n++}.mjs`)
   await fs.writeFile(file, code)
   const out = compileAway(code, file, ata, { ir: true, ...options })
@@ -91,6 +91,14 @@ describe('a validator read through valid alone carries no error functions', { sk
   }
   it('writes the default onto a valid document, as validate() does', async () => {
     const { original, rewritten } = await both(VALID_ONLY['read off the call'], {})
+    const a = { email: 'a@b.co' }; const b = { email: 'a@b.co' }
+    assert.equal(rewritten.run(b), original.run(a))
+    // ata-validator 1.x fills the default unasked; 2.x does not.
+    assert.deepEqual(b, Number(String(ata.ataVersion).split('.')[0]) < 2 ? { email: 'a@b.co', plan: 'free' } : { email: 'a@b.co' })
+    assert.deepEqual(a, b)
+  })
+  it('under useDefaults: true writes the default onto a valid document, as validate() does', async () => {
+    const { original, rewritten } = await both(VALID_ONLY['read off the call'], {}, ', { useDefaults: true }')
     const a = { email: 'a@b.co' }; const b = { email: 'a@b.co' }
     assert.equal(rewritten.run(b), original.run(a))
     assert.deepEqual(b, { email: 'a@b.co', plan: 'free' })

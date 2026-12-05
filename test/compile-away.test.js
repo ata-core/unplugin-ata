@@ -259,11 +259,17 @@ describe('compileAway decides conservatively', () => {
     const code = head + `const o = { useDefaults: false }\nconst v = new Validator(${s}, o)\nexport const f = (x) => v.validate(x)\n`
     const out = run(code)
     assert.ok(out && out.replaced === 1, 'replaced')
-    assert.match(out.code, /__ataFromCompiled\(__ataCompiled0, .*, \{"useDefaults":false\}\)/)
+    // The wrapper is told what differs from the installed Validator's own
+    // rule: 1.x fills unless useDefaults: false, 2.x only under true.
+    const fillsUnasked = Number(require('ata-validator/package.json').version.split('.')[0]) < 2
+    const tail = (o) => o.code.split('__ataFromCompiled(')[1] || ''
+    if (fillsUnasked) assert.match(out.code, /__ataFromCompiled\(__ataCompiled0, .*, \{"useDefaults":false\}\)/)
+    else assert.doesNotMatch(tail(out), /useDefaults/, 'useDefaults: false needs no argument in 2.x')
     const old = compileAway(code, path.join(root, 'x.ts'), { ...ata, compiledOptions: undefined })
     assert.equal(old, null, 'an ata-validator without compiledOptions keeps calls with options on the runtime')
     const dflt = run(head + `const v = new Validator(${s}, { useDefaults: true })\nexport const f = (x) => v.validate(x)\n`)
-    assert.ok(dflt && !/useDefaults/.test(dflt.code.split('__ataFromCompiled(')[1] || ''), 'useDefaults: true needs no argument')
+    if (fillsUnasked) assert.ok(dflt && !/useDefaults/.test(tail(dflt)), 'useDefaults: true needs no argument in 1.x')
+    else assert.match(dflt.code, /__ataFromCompiled\(__ataCompiled0, .*, \{"useDefaults":true\}\)/)
   })
 
   it('leaves a call alone when ata declines the schema', () => {

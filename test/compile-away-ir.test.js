@@ -110,12 +110,15 @@ describe('compile-away, ir option', { skip: !ata.ir && 'the installed ata-valida
   })
 
   it('a schema the IR refuses keeps the existing path', async () => {
-    // A custom error message: a module cannot carry it, so the module writer
-    // declines ("ir: ..."), and the existing path compiles or keeps the runtime.
-    const schema = "{ type: 'object', properties: { name: { type: 'string', minLength: 2, errorMessage: 'two letters at least' } } }"
+    // A custom error message behind a $ref: a module cannot carry it (from
+    // 2.0 the writer carries one whose schemaPath it knows, not one reached
+    // through a reference), so the module writer declines ("ir: ..."), and
+    // the existing path compiles or keeps the runtime.
+    const literal = { $defs: { n: { type: 'string', minLength: 2, errorMessage: 'two letters at least' } }, type: 'object', properties: { name: { $ref: '#/$defs/n' } } }
+    const schema = JSON.stringify(literal)
     const code = `import { Validator } from 'ata-validator'\nconst v = new Validator(${schema})\nexport const run = (d) => v.validate(d)\n`
     let threw = null
-    try { ata.ir.specialize({ type: 'object', properties: { name: { type: 'string', minLength: 2, errorMessage: 'two letters at least' } } }) } catch (e) { threw = e.message }
+    try { ata.ir.specialize(literal) } catch (e) { threw = e.message }
     assert.match(String(threw), /^ir: /, 'the IR declines this schema')
     const { out, rewritten, original } = await load(code, { ir: true })
     assert.ok(!out || !/ata-validator\/kernels/.test(out.code))

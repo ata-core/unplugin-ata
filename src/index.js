@@ -8,7 +8,9 @@
 // compile on each build start but a schema edit alone does not trigger one.
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createUnplugin } from 'unplugin'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, clearSizes } from './compile-away.js'
@@ -600,24 +602,152 @@ const unplugin = /* #__PURE__ */ createUnplugin(unpluginFactory)
 // runtime through ata-validator's verifySource; a disagreement throws, which
 // fails the build in every bundler. `count` is `true` for 50 documents a
 // schema or a number.
+//
+// What is held is what the page runs: an entry with `fill` is a module whose
+// wrapper fills defaults with the module's own pass before it checks, and
+// verify does the same. The runtime is built with the options the call wrote
+// (`options`), useDefaults included. Beside ata's generated documents, each
+// schema gets documents with every required property that has a default
+// taken out (defaultProbes), on which the answer and the document afterwards
+// must both be the runtime's: those are the documents where a page that
+// fills when the runtime does not (or the other way round) answers otherwise.
 async function runVerify (entries, api, count, logger) {
   if (!api.verify) throw new Error('[unplugin-ata] verify needs ata-validator 1.61.0 or later')
   const n = typeof count === 'number' ? count : 50
   const failed = []
   let checked = 0
-  for (const [key, { schema, src, options }] of entries) {
-    checked++
-    // A runtime that throws on a generated document has not answered as the
-    // module does either, and is named with the validator it happened on.
-    let r
-    // `options`: a module written with build options (formats, schemas,
-    // assertFormat) is held against a runtime built with the same ones.
-    try { r = await api.verify.verifySource(schema, src, { generate: n, name: key, ...(options ? { options } : {}) }) } catch (e) { failed.push(`${key}: could not be held against the runtime: ${e && e.message ? e.message : e}`); continue }
-    if (!api.verify.ok(r)) failed.push(api.verify.renderReport([r]))
+  let tmp = null
+  const tmpFile = (name, text) => {
+    if (tmp === null) tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'unplugin-ata-verify-'))
+    const f = path.join(tmp, name)
+    fs.writeFileSync(f, text)
+    return f
+  }
+  let k = 0
+  try {
+    for (const [key, { schema, src, options, fill }] of entries) {
+      checked++
+      // The page's form of the module: its wrapper's fill written in front of
+      // validate and isValid, from a file beside it.
+      let page = src
+      if (fill === true && /^export \{[^}]*\bapplyDefaults\b/m.test(src)) {
+        const inner = tmpFile(`m${k++}.mjs`, src)
+        const url = JSON.stringify(pathToFileURL(inner).href)
+        page = `import * as m from ${url};\nexport function validate(d) { m.applyDefaults(d); return m.validate(d) }\nexport function isValid(d) { m.applyDefaults(d); return m.isValid(d) }\nexport const ataVersion = m.ataVersion;\nexport const schemaHash = m.schemaHash;\n`
+      }
+      // A runtime that throws on a generated document has not answered as the
+      // module does either, and is named with the validator it happened on.
+      let r
+      // `options`: a module written with build options (formats, schemas,
+      // assertFormat) is held against a runtime built with the same ones.
+      // ata-validator 1.x builds verify's runtime without options: a call
+      // that wrote useDefaults is held here alone, on the generated
+      // documents as well.
+      const own = !!(options && options.useDefaults !== undefined && api.fillsUnasked === true)
+      if (!own) {
+        try { r = await api.verify.verifySource(schema, page, { generate: n, name: key, ...(options ? { options } : {}) }) } catch (e) { failed.push(`${key}: could not be held against the runtime: ${e && e.message ? e.message : e}`); continue }
+        if (!api.verify.ok(r)) { failed.push(api.verify.renderReport([r])); continue }
+      }
+      const differs = await defaultsDiffer(schema, page, options, api, n, tmpFile, `p${k++}.mjs`, own)
+      if (differs !== null) failed.push(`${key}: ${differs}`)
+    }
+  } finally {
+    if (tmp !== null) fs.rmSync(tmp, { recursive: true, force: true })
   }
   entries.clear()
   if (failed.length) throw new Error(`[unplugin-ata] verify: ${failed.length} compiled validator(s) disagree with the runtime\n${failed.join('\n')}`)
   if (checked) logger?.info?.(`[unplugin-ata] verify: ${checked} compiled validator(s) answer as the runtime does on ${n} generated documents each`)
+}
+
+// Where a schema has a required property with a default: the paths of the
+// objects that hold one and the names, `*` standing for every item of an
+// array. Followed through properties, items, prefixItems and the
+// combinators at a place; not through $ref.
+function defaultedRequired (schema) {
+  const out = []
+  const seen = new Set()
+  const walk = (s, at, depth) => {
+    if (!s || typeof s !== 'object' || Array.isArray(s) || seen.has(s) || depth > 12) return
+    seen.add(s)
+    const props = s.properties && typeof s.properties === 'object' ? s.properties : null
+    if (props && Array.isArray(s.required)) {
+      for (const name of s.required) {
+        const p = Object.prototype.hasOwnProperty.call(props, name) ? props[name] : null
+        if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'default')) out.push({ at, name })
+      }
+    }
+    if (props) for (const [name, p] of Object.entries(props)) walk(p, [...at, name], depth + 1)
+    if (s.items && typeof s.items === 'object' && !Array.isArray(s.items)) walk(s.items, [...at, '*'], depth + 1)
+    if (Array.isArray(s.prefixItems)) s.prefixItems.forEach((p, i) => walk(p, [...at, String(i)], depth + 1))
+    for (const c of ['allOf', 'anyOf', 'oneOf']) if (Array.isArray(s[c])) for (const b of s[c]) walk(b, at, depth + 1)
+    for (const c of ['if', 'then', 'else', 'not']) walk(s[c], at, depth + 1)
+  }
+  walk(schema, [], 0)
+  return out
+}
+
+// The documents: ata's generated ones and `{}`, each with one defaulted
+// required property taken out, and with all of them taken out.
+function defaultProbes (schema, api, n, generated = false) {
+  const holes = defaultedRequired(schema)
+  let gen = []
+  if (holes.length || generated) { try { gen = api.verify.generate(schema, generated ? n : Math.min(n, 20), generated ? 1 : 7) } catch { gen = [] } }
+  const extra = []
+  if (generated) for (const d of gen) { let t; try { t = JSON.stringify(d) } catch { continue } if (t !== undefined) extra.push(t) }
+  if (holes.length === 0) return extra
+  const base = [...gen, {}]
+  const drop = (doc, { at, name }) => {
+    const go = (v, i) => {
+      if (v === null || typeof v !== 'object') return
+      if (i === at.length) { if (!Array.isArray(v)) delete v[name]; return }
+      const step = at[i]
+      if (step === '*') { if (Array.isArray(v)) for (const x of v) go(x, i + 1) } else if (Object.prototype.hasOwnProperty.call(v, step)) go(v[step], i + 1)
+    }
+    go(doc, 0)
+  }
+  const out = []
+  const seen = new Set()
+  const add = (d) => { const t = JSON.stringify(d); if (t !== undefined && !seen.has(t)) { seen.add(t); out.push(t) } }
+  for (const b of base) {
+    if (b === null || typeof b !== 'object' || Array.isArray(b)) continue
+    let t
+    try { t = JSON.stringify(b) } catch { continue }
+    const all = JSON.parse(t)
+    for (const h of holes) { const d = JSON.parse(t); drop(d, h); add(d); drop(all, h) }
+    add(all)
+  }
+  for (const t of extra) add(JSON.parse(t))
+  return out
+}
+
+// The first probe on which the page and the runtime differ, in the answer or
+// in the document afterwards, as a line for the report; null where none does.
+// `generated`: ata's generated documents are compared here too, with the
+// errors' keywords and paths (verifySource could not build the runtime).
+async function defaultsDiffer (schema, page, options, api, n, tmpFile, name, generated = false) {
+  const probes = defaultProbes(schema, api, n, generated)
+  if (probes.length === 0) return null
+  let mod; let runtime
+  try {
+    mod = await import(pathToFileURL(tmpFile(name, page)).href)
+    if (typeof mod.setFormats === 'function') mod.setFormats(options && options.formats ? options.formats : {})
+    runtime = new api.Validator(schema, options || {})
+  } catch (e) { return `could not be held against the runtime on documents with a defaulted property missing: ${e && e.message ? e.message : e}` }
+  for (const text of probes) {
+    const a = JSON.parse(text); const b = JSON.parse(text)
+    let ra; let rb
+    const summary = (r) => r.valid ? true : r.valid === false ? 'invalid ' + (Array.isArray(r.errors) ? r.errors.map((e) => `${e.keyword}@${e.instancePath}`).sort().join(' ') : '') : r
+    try { ra = summary(runtime.validate(a)) } catch (e) { ra = 'threw' }
+    try { rb = summary(mod.validate(b)) } catch (e) { rb = 'threw' }
+    const ia = JSON.parse(text); const ib = JSON.parse(text)
+    let va; let vb
+    try { va = runtime.isValidObject(ia) } catch { va = 'threw' }
+    try { vb = mod.isValid(ib) } catch { vb = 'threw' }
+    if (ra !== rb || va !== vb || JSON.stringify(a) !== JSON.stringify(b)) {
+      return `document ${text.length > 300 ? text.slice(0, 300) + '...' : text}\n      runtime  ${ra === true ? 'valid' : ra}, afterwards ${JSON.stringify(a)}\n      module   ${rb === true ? 'valid' : rb}, afterwards ${JSON.stringify(b)}`
+    }
+  }
+  return null
 }
 
 export default unplugin

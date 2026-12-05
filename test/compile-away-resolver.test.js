@@ -145,6 +145,10 @@ describe('what stays on the runtime', () => {
     assert.match(out.code, /import \{ ataCompiledResolver as __ataCompiledResolver \} from '@hookform\/resolvers\/ata-validator'/)
     assert.doesNotMatch(out.code, /\bataResolver\b/)
     assert.match(out.code, /__ataCompiledResolver\(__ataCompiled1, \{"raw":true\}\)/)
-    assert.match(out.code, /return \{ validate, applyDefaults \}/)
+    // The schema has a default: the module's defaults pass goes to the
+    // resolver where the runtime resolver fills (ata-validator 1.x), and not
+    // from 2.0, where a Validator fills only under useDefaults: true.
+    if (Number(require('ata-validator/package.json').version.split('.')[0]) < 2) assert.match(out.code, /return \{ validate, applyDefaults \}/)
+    else { assert.match(out.code, /return \{ validate \}/); assert.doesNotMatch(out.code, /return \{ validate, applyDefaults \}/) }
   })
 })

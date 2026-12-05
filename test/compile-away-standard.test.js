@@ -25,6 +25,9 @@ const root = path.join(here, 'fixtures', 'compile-away-standard')
 const file = path.join(root, 'app.ts')
 const SCHEMA = "{ type: 'object', required: ['email', 'age'], additionalProperties: false, properties: { email: { type: 'string', format: 'email' }, age: { type: 'integer', minimum: 13 }, newsletter: { type: 'boolean', default: false } } }"
 const head = "import { Validator } from 'ata-validator'\nimport { sValidator } from '@hono/standard-validator'\n"
+// Whether this ata-validator fills a default unasked (1.x) or only under
+// useDefaults: true (2.x).
+const fillsUnasked = Number(require('ata-validator/package.json').version.split('.')[0]) < 2
 const opts = { ...ata, compiledStandard: true, compiledStandardWrapper: can, compiledObject: true, compiledBare: true, compiledBareRich: true, compiledVerdict: true, compiledPlain: true }
 
 // The consumers the built entries import, as stand-ins with the one thing
@@ -59,7 +62,10 @@ describe('compileAway with a Standard Schema consumer', { skip: can ? false : 'a
   it('works through a namespace import and with useDefaults: false', () => {
     const code = "import { Validator } from 'ata-validator'\nimport * as sv from '@hono/standard-validator'\n" + `const user = new Validator(${SCHEMA}, { useDefaults: false })\nexport const check = sv.sValidator('json', user)\n`
     const out = compileAway(code, file, opts)
-    assert.ok(out && out.code.includes('__ataBareStandard(__ataCompiled0, {') && out.code.includes('}, false)'), out && out.code.slice(0, 400))
+    // 1.x fills unless told not to, so the wrapper is told; 2.x fills only
+    // when told to, so it is told nothing and gets no defaults pass.
+    assert.ok(out && out.code.includes('__ataBareStandard(__ataCompiled0, {') && out.code.includes('}, false)') === fillsUnasked, out && out.code.slice(0, 400))
+    if (!fillsUnasked) assert.doesNotMatch(out.code, /return \{ validate, isValid, applyDefaults \}/)
   })
 
   it('keeps the wrapper with errors when the code also calls the validator', () => {

@@ -37,7 +37,8 @@
 //   - compiledModuleFor() returns a module for the schema, written with
 //     `order: true`, so its errors come in the runtime's order, and it exports
 //     applyDefaults where the schema has a default, which the compiled resolver
-//     calls first, as the runtime fills defaults. The resolver then answers as
+//     calls first where the runtime fills defaults (unasked in ata-validator
+//     1.x, under `useDefaults: true` from 2.0). The resolver then answers as
 //     ataResolver does; the resolvers' own tests hold the two to each other.
 //
 // `<Form schema={schema} validator={validator} />`, where `validator` is the
@@ -61,6 +62,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import { createRequire } from 'node:module'
 import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
 import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid } from './error-use.js'
@@ -640,11 +642,33 @@ export async function tablePays(sources, ata, cost = TABLE_RUNTIME_COST) {
 // so the defaults engine stays out of the bundle.
 const DEFAULTS_EXPORT = /^export \{[^}]*\bapplyDefaults\b/m
 const VERSION_EXPORT = /^export \{[^}]*\bataVersion\b/m
-function inlineModule(src, index, verdict, names) {
+// Whether the installed ata-validator fills `default` without being asked
+// (1.x) or only under `useDefaults: true` (2.x), as src/core.js loadAta reads
+// it once from the major version. An api object made without it (the build
+// entry handed in directly) is read from its version, or else from the
+// ata-validator this package resolves, once; a version that cannot be read
+// is taken as 2.x, where filling unasked would accept what the runtime
+// refuses.
+let installedMajor
+function fillsUnaskedOf(ata) {
+  if (typeof ata.fillsUnasked === 'boolean') return ata.fillsUnasked
+  const m = typeof ata.ataVersion === 'string' ? /^(\d+)\./.exec(ata.ataVersion) : null
+  if (m !== null) return Number(m[1]) < 2
+  if (installedMajor === undefined) {
+    try { installedMajor = Number(String(createRequire(import.meta.url)('ata-validator/package.json').version).split('.')[0]) } catch { installedMajor = null }
+  }
+  return Number.isInteger(installedMajor) && installedMajor < 2
+}
+// Whether a call fills its defaults: `useDefaults` as the call wrote it
+// (undefined where it did not), read the way the installed Validator reads it.
+const fillsFor = (unasked, useDefaults) => unasked ? useDefaults !== false : useDefaults === true
+function inlineModule(src, index, verdict, names, noFill = false) {
   const body = src.replace(RUNTIME_IMPORT, '').split('\n').filter((l) => !/^export\s/.test(l)).join('\n')
   // A caller that names its own exports (a form resolver) gets those only.
+  // A module whose wrapper does not fill (2.x without useDefaults: true)
+  // leaves its defaults pass out.
   const base = verdict ? '{ isValid }' : '{ validate, isValid }'
-  const add = [DEFAULTS_EXPORT.test(src) && 'applyDefaults', VERSION_EXPORT.test(src) && 'ataVersion'].filter(Boolean)
+  const add = [DEFAULTS_EXPORT.test(src) && !noFill && 'applyDefaults', VERSION_EXPORT.test(src) && 'ataVersion'].filter(Boolean)
   const out = names || (add.length ? base.replace(/\s*\}$/, ', ' + add.join(', ') + ' }') : base)
   return `const __ataCompiled${index} = (() => {\n${pruneModule(body, out.replace(/[{}\s]/g, '').split(','))}\nreturn ${out};\n})();\n`
 }
@@ -741,7 +765,8 @@ const RJSF_FORMS = /^@rjsf\/(core|mui|antd|chakra-ui|fluentui-rc|semantic-ui|dai
 // Validator taken out: the same field errors from the same error list (the
 // first error of a field, every one under criteriaMode 'all', a missing
 // property reported at the property), through the resolvers' own
-// toNestErrors, and defaults filled first as the Validator fills them.
+// toNestErrors, and defaults filled first where it is handed the module's
+// defaults pass, which is where the Validator would fill them.
 const OWN_RESOLVER = `import { toNestErrors as __ataNest, validateFieldsNatively as __ataNative } from '@hookform/resolvers';
 import { appendErrors as __ataAppend } from 'react-hook-form';
 const __ataFieldErrors = (errs, all) => { const out = Object.create(null); for (let i = 0; i < errs.length; i += 1) { const e = errs[i]; const p = (e.keyword === 'required' ? e.instancePath + '/' + e.params.missingProperty : e.instancePath).substring(1).replace(/\\//g, '.'); if (!out[p]) out[p] = { message: e.message, type: e.keyword }; if (all) { const t = out[p].types; const m = t && t[e.keyword]; out[p] = __ataAppend(p, all, out, e.keyword, m ? [].concat(m, e.message || '') : e.message) } } return out };
@@ -752,13 +777,18 @@ const __ataCompiledResolver = (c, ro = {}) => async (values, _, o) => { if (c.ap
 // '' for none, the literal's text for `{ raw: <boolean> }`, NOT_STATIC for
 // anything else, which keeps the call on the runtime.
 // `schemaOptionsRead`: the second argument is options buildOptionsOf took.
-function resolverOptionsArg(args, code, ctx, schemaOptionsRead = false) {
+// `unasked` false (ata-validator 2.x): the Validator's options may also be
+// `{ useDefaults: <boolean> }`, which the module writes (resolverUseDefaults).
+// In 1.x filling is what the resolver does unasked, and an option about it
+// keeps the call on the runtime as before.
+function resolverOptionsArg(args, code, ctx, schemaOptionsRead = false, unasked = true) {
   if (args.length === 1) return ''
   const isUndefined = (n) => n.type === 'Identifier' && n.name === 'undefined' && !ctx.declared.has('undefined')
   const schemaOptions = args[1]
   if (!schemaOptionsRead && !isUndefined(schemaOptions)) {
     const v = staticValue(schemaOptions, ctx)
-    if (v === NOT_STATIC || v === null || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length !== 0) return NOT_STATIC
+    if (v === NOT_STATIC || v === null || typeof v !== 'object' || Array.isArray(v)) return NOT_STATIC
+    for (const [k, x] of Object.entries(v)) if (unasked || k !== 'useDefaults' || typeof x !== 'boolean') return NOT_STATIC
   }
   if (args.length === 2) return ''
   if (args.length !== 3 || isUndefined(args[2])) return args.length === 3 ? '' : NOT_STATIC
@@ -766,6 +796,13 @@ function resolverOptionsArg(args, code, ctx, schemaOptionsRead = false) {
   if (v === NOT_STATIC || v === null || typeof v !== 'object' || Array.isArray(v)) return NOT_STATIC
   for (const [k, x] of Object.entries(v)) if (k !== 'raw' || typeof x !== 'boolean') return NOT_STATIC
   return ', ' + JSON.stringify(v)
+}
+// `useDefaults` as an ataResolver call writes it in the Validator's options,
+// or undefined.
+function resolverUseDefaults(args, ctx) {
+  if (args.length < 2) return undefined
+  const v = staticValue(args[1], ctx)
+  return v !== NOT_STATIC && v !== null && typeof v === 'object' && !Array.isArray(v) ? v.useDefaults : undefined
 }
 
 // The options of `new Validator(schema, options)` as a third argument for
@@ -775,7 +812,7 @@ function resolverOptionsArg(args, code, ctx, schemaOptionsRead = false) {
 // and needs no argument.
 // `plain` (ata-validator 1.61.1 on, `ata.compiledPlain`): `richErrors: false`
 // is read too, and the call is marked for the plain wrapper.
-function compiledOptionsArg(node, ctx, supported, plainOk, out) {
+function compiledOptionsArg(node, ctx, supported, plainOk, out, unasked = true) {
   const opts = staticValue(node, ctx)
   if (opts === NOT_STATIC || opts === null || typeof opts !== 'object' || Array.isArray(opts)) return NOT_STATIC
   for (const [key, value] of Object.entries(opts)) {
@@ -785,7 +822,8 @@ function compiledOptionsArg(node, ctx, supported, plainOk, out) {
   }
   const parts = []
   if (out.plain) parts.push('"richErrors":false')
-  if (opts.useDefaults === false) parts.push('"useDefaults":false')
+  // 1.x fills unless told not to; 2.x only when told to.
+  if (unasked ? opts.useDefaults === false : opts.useDefaults === true) parts.push(`"useDefaults":${!unasked}`)
   return parts.length ? `{${parts.join(',')}}` : ''
 }
 
@@ -870,8 +908,9 @@ function buildOptionsOf(node, ctx, ata, plainOk, out, consumers) {
   }
   const parts = []
   if (out.plain) parts.push('"richErrors":false')
-  if (rest.useDefaults === false) parts.push('"useDefaults":false')
-  return { optionsArg: parts.length ? `{${parts.join(',')}}` : '', ir, formats, holes }
+  const unasked = fillsUnaskedOf(ata)
+  if (unasked ? rest.useDefaults === false : rest.useDefaults === true) parts.push(`"useDefaults":${!unasked}`)
+  return { optionsArg: parts.length ? `{${parts.join(',')}}` : '', ir, formats, holes, useDefaults: rest.useDefaults }
 }
 
 // What specialize() is given for build options: the names of the formats
@@ -1186,15 +1225,16 @@ function rewrite(code, id, ata, options) {
   // specifier to import it from.
   const virtual = options && typeof options.virtual === 'function' ? options.virtual : null
   const virtualImports = []
-  const placeModule = (name, src, verdict, names) => {
+  const placeModule = (name, src, verdict, names, noFill = false) => {
     // The checker has no declaration for a virtual module (TS2307 under a
     // strict project); the one line is excused and the module is `any`, as
     // the inlined JavaScript was. The file's own code stays checked.
     if (virtual) virtualImports.push(`// @ts-ignore: a module @ata-project/unplugin wrote at build time\nimport * as ${name} from ${JSON.stringify(virtual(src))};\n`)
-    else modules.push(inlineModule(src, name.replace(/^__ataCompiled/, ''), verdict, names))
+    else modules.push(inlineModule(src, name.replace(/^__ataCompiled/, ''), verdict, names, noFill))
   }
   const { compiledModuleFor, compiledSchemaFor } = ata
   const supportedOptions = Array.isArray(ata.compiledOptions) ? ata.compiledOptions : []
+  const unasked = fillsUnaskedOf(ata)
   const mayParse = !!(options && options.zodSafeParse === true) && code.includes('.safeParse(')
   if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes(ZOD_RESOLVERS) && !mayParse) return null
   // The scan keeps the tree it parsed for the transform, which takes it and
@@ -1430,10 +1470,14 @@ function rewrite(code, id, ata, options) {
   // ones, and verify builds the runtime with them too: each format hole is
   // given one stand-in function on both sides, which answers unlike any
   // built-in check, so a hole the module skips or binds to a built-in shows.
-  const holdIR = (schema, at, built = null) => {
+  // The module is written with the defaults rule the page's module is
+  // written with (`fill`, what irFor was given), and the runtime is built
+  // with the useDefaults the call wrote (`written`), so a page that fills
+  // where the runtime does not, or the other way round, shows.
+  const holdIR = (schema, at, built = null, fill = undefined, written = undefined) => {
     if (!(options && options.verifying instanceof Map) || !ata.kernelsUrl) return
     let full = null
-    try { full = ata.ir.specialize(schema, { verdict: true, fillSource: ata.defaultsSource || undefined, ...buildIR(built) }) } catch { full = null }
+    try { full = ata.ir.specialize(schema, { verdict: true, ...(fill !== undefined ? { useDefaults: fill } : {}), fillSource: ata.defaultsSource || undefined, ...buildIR(built) }) } catch { full = null }
     if (!full) return
     // Two validators written on one line keep an entry each.
     const base = `${id}:${at && at.loc ? at.loc.start.line : '?'}`
@@ -1447,13 +1491,15 @@ function rewrite(code, id, ata, options) {
       if (built.holes.length) o.formats = Object.fromEntries(built.holes.map((h) => [h, VERIFY_STAND_IN]))
       entry.options = o
     }
+    if (typeof written === 'boolean') entry.options = { ...(entry.options || {}), useDefaults: written }
     options.verifying.set(key, entry)
   }
-  const irFor = (schema, opts, verdictOnly, at, built = null) => {
+  // `written`: the useDefaults the call wrote, for the runtime verify builds.
+  const irFor = (schema, opts, verdictOnly, at, built = null, written = undefined) => {
     let irSrc = null
     try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null }
     if (!irSrc) return null
-    holdIR(schema, at, built)
+    holdIR(schema, at, built, opts ? opts.useDefaults : undefined, written)
     // A module with holes has setFormats(), and the formats object goes to it.
     if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v, only) => placeIR(i, x, v, only, holes) } }
     if (table && typeof ata.ir.tableModule === 'function') {
@@ -1480,9 +1526,13 @@ function rewrite(code, id, ata, options) {
       if (refused !== null) { resolverKeep(call, refused); continue }
       const built = call.arguments.length >= 2 ? buildOptionsOf(call.arguments[1], ctx, ata, false, { plain: false }, buildConsumers) : null
       if (built && built.keep) { resolverKeep(call, built.keep); continue }
-      if (built && built.optionsArg !== '') { resolverKeep(call, 'ataResolver options beside formats, schemas and assertFormat have no compiled form'); continue }
-      const extra = resolverOptionsArg(call.arguments, code, ctx, built !== null)
+      // With 2.x `useDefaults` beside them is written into the module too.
+      if (built && built.optionsArg !== '' && (unasked || built.optionsArg !== '{"useDefaults":true}')) { resolverKeep(call, 'ataResolver options beside formats, schemas and assertFormat have no compiled form'); continue }
+      const extra = resolverOptionsArg(call.arguments, code, ctx, built !== null, unasked)
       if (extra === NOT_STATIC) { resolverKeep(call, 'the options are not a literal the build can read, or name an option a compiled module cannot reproduce'); continue }
+      // Whether this resolver's Validator fills defaults: unasked in 1.x, only
+      // under `useDefaults: true` in 2.x.
+      const fill = fillsFor(unasked, built ? built.useDefaults : resolverUseDefaults(call.arguments, ctx))
       const schema = staticValue(call.arguments[0], ctx)
       if (schema === NOT_STATIC || schema === null || typeof schema !== 'object' || Array.isArray(schema)) { resolverKeep(call, 'the schema is not a value the build can read'); continue }
       // With ata-validator/ir (the `ir` option): a module with plain errors. A
@@ -1490,7 +1540,7 @@ function rewrite(code, id, ata, options) {
       // error, in order, and those are the same in the plain shape, which
       // leaves the error enrichment out of the bundle.
       if (options && options.ir && ata.ir && !virtual) {
-        const ir = irFor(schema, { richErrors: false }, false, call, built)
+        const ir = irFor(schema, unasked ? { richErrors: false } : { richErrors: false, useDefaults: fill }, false, call, built, built ? built.useDefaults : resolverUseDefaults(call.arguments, ctx))
         if (ir) {
           const index = modules.length
           ir.place(index, ir.src, false)
@@ -1509,8 +1559,10 @@ function rewrite(code, id, ata, options) {
       try { src = compiledModuleFor(schema, { format: 'esm', order: true }) } catch { src = null }
       if (!src || !src.includes('function _ataOrder(')) continue
       const index = modules.length
-      const fill = /\nfunction applyDefaults\(/.test(src)
-      placeModule(`__ataCompiled${index}`, src, false, fill ? '{ validate, applyDefaults }' : '{ validate }')
+      // The resolver fills with the module's defaults pass where it is handed
+      // one, so it is handed one only where the runtime resolver fills.
+      const fills = fill && /\nfunction applyDefaults\(/.test(src)
+      placeModule(`__ataCompiled${index}`, src, false, fills ? '{ validate, applyDefaults }' : '{ validate }')
       s.overwrite(call.start, call.end, `__ataCompiledResolver(__ataCompiled${index}${extra})`)
       resolverCalls.add(call)
       done.add(call)
@@ -1831,7 +1883,7 @@ function rewrite(code, id, ata, options) {
       if (built && built.keep) { keep(expr, built.keep); continue }
       if (built) optionsArg = built.optionsArg
       else {
-        optionsArg = compiledOptionsArg(expr.arguments[1], ctx, supportedOptions, ata.compiledPlain === true, shape)
+        optionsArg = compiledOptionsArg(expr.arguments[1], ctx, supportedOptions, ata.compiledPlain === true, shape, unasked)
         if (optionsArg === NOT_STATIC) { keep(expr, 'the options are not a literal the build can read, or name an option a compiled module cannot reproduce'); continue }
       }
     }
@@ -1879,7 +1931,7 @@ function rewrite(code, id, ata, options) {
         // fillSource: the runtime's generated defaults pass, written in where
         // the IR's own fill declines (on SchemaStore 0.56 of the time on the
         // 22 schemas it changes, slower on none).
-        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: opts.useDefaults !== false, assertFormat: opts.assertFormat !== false }, callsOnly, expr, built)
+        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: fillsFor(unasked, opts.useDefaults), assertFormat: opts.assertFormat !== false }, callsOnly, expr, built, opts.useDefaults)
         if (ir) {
           const index = modules.length
           // A table plan runs on one interpreter that has its errors anyway.
@@ -1911,7 +1963,13 @@ function rewrite(code, id, ata, options) {
     if (options && options.verifying instanceof Map) {
       let full = src
       if (verdict) { try { full = compiledModuleFor(schema, { format: 'esm' }) || src } catch { full = src } }
-      options.verifying.set(`${id}:${expr.loc ? expr.loc.start.line : '?'}`, { schema, src: full })
+      // `fill`: the wrapper fills with the module's defaults pass before it
+      // checks, which verify does the same way; `options`, the useDefaults
+      // the call wrote, for the runtime.
+      const written = /"useDefaults":(true|false)/.exec(optionsArg)
+      const entry = { schema, src: full, fill: unasked ? !/"useDefaults":false/.test(optionsArg) : /"useDefaults":true/.test(optionsArg) }
+      if (written) entry.options = { useDefaults: written[1] === 'true' }
+      options.verifying.set(`${id}:${expr.loc ? expr.loc.start.line : '?'}`, entry)
     }
     // Code that never reads errors gets the verdict wrapper and no errors at
     // all, so a compact module would only add the runtime.
@@ -1924,11 +1982,15 @@ function rewrite(code, id, ata, options) {
     // nothing reads `~standard` or registers a check on it, so a bare wrapper
     // does, the verdict and the plain errors without that API surface. It
     // reads only these of the module, so the rest is cut.
+    // Whether the wrapper fills: the call's useDefaults read as the installed
+    // Validator reads it. The bare wrappers take it as their last argument,
+    // `false` to stop a 1.x one, `true` to start a 2.x one.
+    const fillsHere = unasked ? !/"useDefaults":false/.test(optionsArg) : /"useDefaults":true/.test(optionsArg)
+    const useDefaults = unasked ? (fillsHere ? '' : ', false') : (fillsHere ? ', true' : '')
     if (standardOnly) {
       wrappers.standard = true
       kinds.standard++
-      const useDefaults = /"useDefaults":false/.test(optionsArg) ? ', false' : ''
-      placeModule(`__ataCompiled${index}`, src, false, `{ validate, isValid${DEFAULTS_EXPORT.test(src) && !useDefaults ? ', applyDefaults' : ''} }`)
+      placeModule(`__ataCompiled${index}`, src, false, `{ validate, isValid${DEFAULTS_EXPORT.test(src) && fillsHere ? ', applyDefaults' : ''} }`)
       // The schema as written: `~standard.jsonSchema` hands it out as the runtime does.
       s.overwrite(expr.start, expr.end, `__ataBareStandard(__ataCompiled${index}, ${JSON.stringify(schema)}${useDefaults})`)
       done.add(expr)
@@ -1938,12 +2000,11 @@ function rewrite(code, id, ata, options) {
     const bare = ata.compiledBare === true && !binding.handed && (verdict || (plain && onlyCalled))
     // The same for a validator that reads ata's own errors (`ata.compiledBareRich`).
     const bareRich = !bare && !verdict && !plain && !compact && ata.compiledBareRich === true && onlyCalled
-    const fills = DEFAULTS_EXPORT.test(src) && !/"useDefaults":false/.test(optionsArg)
-    placeModule(`__ataCompiled${index}`, src, verdict, bare || bareRich ? `{ ${verdict ? '' : 'validate, '}isValid${fills ? ', applyDefaults' : ''} }` : undefined)
+    const fills = DEFAULTS_EXPORT.test(src) && fillsHere
+    placeModule(`__ataCompiled${index}`, src, verdict, bare || bareRich ? `{ ${verdict ? '' : 'validate, '}isValid${fills ? ', applyDefaults' : ''} }` : undefined, !unasked && !fillsHere)
     if (bareRich) {
       wrappers.bareRich = true
       kinds.errors++
-      const useDefaults = /"useDefaults":false/.test(optionsArg) ? ', false' : ''
       s.overwrite(expr.start, expr.end, `__ataBareRich(__ataCompiled${index}, ${JSON.stringify(compiledSchemaFor(schema))}${useDefaults})`)
       done.add(expr)
       continue
@@ -1951,7 +2012,6 @@ function rewrite(code, id, ata, options) {
     if (bare) {
       wrappers.bare = true
       if (verdict) kinds.verdict++; else kinds.plain++
-      const useDefaults = /"useDefaults":false/.test(optionsArg) ? ', false' : ''
       s.overwrite(expr.start, expr.end, `${verdict ? '__ataBareVerdict' : '__ataBarePlain'}(__ataCompiled${index}${useDefaults})`)
       done.add(expr)
       continue

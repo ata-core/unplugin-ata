@@ -263,6 +263,13 @@ async function loadAta() {
   try { ataDir = path.dirname(createRequire(import.meta.url).resolve('ata-validator/package.json')) } catch { ataDir = null }
   if (ataVersion === null && ataDir !== null) { try { ataVersion = JSON.parse(readFileSync(path.join(ataDir, 'package.json'), 'utf8')).version || null } catch { ataVersion = null } }
   const irDefault = ir !== null && atLeast(ataVersion, IR_DEFAULT_MIN)
+  // Whether a Validator fills `default` without being asked: in 1.x filling
+  // was on unless `useDefaults: false`; from 2.0 a default is filled only
+  // under `useDefaults: true`. Read once from the major version; a version
+  // the build cannot read is taken as 2.x, where filling unasked would accept
+  // a document the runtime refuses.
+  const ataMajor = typeof ataVersion === 'string' && /^\d+\./.test(ataVersion) ? Number(ataVersion.split('.')[0]) : null
+  const fillsUnasked = ataMajor !== null && ataMajor < 2
   let compiledStandard = false
   if (canCompileAway) {
     try {
@@ -349,18 +356,25 @@ async function loadAta() {
         // rjsf passes its own options to bundleStandalone, and before 6.12 none
         // of the caller's: `order` and `useDefaults` are added on the
         // ata-validator copy rjsf loads, for the length of the call.
-        const { Validator: RjsfValidator } = createRequire(entry)('ata-validator')
+        const rjsfReq = createRequire(entry)
+        const { Validator: RjsfValidator } = rjsfReq('ata-validator')
+        // rjsf's runtime validator is `new Validator(schema, options)` with no
+        // useDefaults of its own: it fills where that ata-validator fills
+        // unasked (1.x) and not from 2.0, read from the copy rjsf loads.
+        let rjsfMajor = null
+        try { rjsfMajor = Number(String(rjsfReq('ata-validator/package.json').version).split('.')[0]) } catch { rjsfMajor = null }
+        const fills = Number.isInteger(rjsfMajor) && rjsfMajor < 2
         const ordered = (schema) => {
           const own = Object.getOwnPropertyDescriptor(RjsfValidator, 'bundleStandalone')
           const bundle = RjsfValidator.bundleStandalone
-          RjsfValidator.bundleStandalone = function (schemas, opts) { return bundle.call(this, schemas, { ...opts, order: true, useDefaults: true }) }
+          RjsfValidator.bundleStandalone = function (schemas, opts) { return bundle.call(this, schemas, { ...opts, order: true, useDefaults: fills }) }
           try { return fn(schema) } finally {
             if (own) Object.defineProperty(RjsfValidator, 'bundleStandalone', own)
             else delete RjsfValidator.bundleStandalone
           }
         }
         const probe = typeof fn === 'function' ? ordered({ type: 'object', properties: { a: { type: 'string', minLength: 2, default: 'ab' } }, additionalProperties: false }) : ''
-        if (/function _cpLen\(/.test(probe) && /function _ataOrder\(/.test(probe) && /\{applyDefaults\(d\);/.test(probe) && probe.includes('module.exports')) compile = ordered
+        if (/function _cpLen\(/.test(probe) && /function _ataOrder\(/.test(probe) && /\{applyDefaults\(d\);/.test(probe) === fills && probe.includes('module.exports')) compile = ordered
       } catch { compile = null }
       rjsfCopies.set(entry, compile)
     }
@@ -390,6 +404,8 @@ async function loadAta() {
     // the runtime.
     compiledBuildOptions: canCompileAway && Array.isArray(build.compiledBuildOptions) ? build.compiledBuildOptions : [],
     ataVersion,
+    ataMajor,
+    fillsUnasked,
     ataDir,
     buildOptionsMin: BUILD_OPTIONS_MIN,
     compiledVerdict,
