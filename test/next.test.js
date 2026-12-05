@@ -51,6 +51,11 @@ describe('the Turbopack loader', () => {
     assert.equal(await run(plain, path.join(here, 'fixtures', 'plain.js')), plain)
   })
   it('passes options to the plugin', async () => {
-    assert.equal(await run(FORM, path.join(here, 'fixtures', 'off.js'), { compileAway: false }), FORM)
+    assert.equal(await run(FORM, path.join(here, 'fixtures', 'off.js'), { compileAway: false, features: false }), FORM)
+    // compileAway: false alone compiles nothing; on the 2.0 browser entry the
+    // kept validator gets its pieces.
+    const kept = await run(FORM, path.join(here, 'fixtures', 'off.js'), { compileAway: false })
+    assert.ok(kept === FORM || kept.endsWith(FORM.slice(FORM.indexOf('\n') + 1)), kept)
+    assert.match(kept, /new Validator\(/)
   })
 })

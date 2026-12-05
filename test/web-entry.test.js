@@ -342,6 +342,28 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     assert.equal(globalThis.__foreignAta, undefined, 'the other copy is not on the page')
   })
 
+  // compileAway: false keeps every validator on the runtime; on the 2.0
+  // browser entry each still needs its pieces, or the page is refused on its
+  // first call ("ata2: format email").
+  it('compileAway: false still registers the pieces the kept validators need', async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'nocompile-'))
+    const schema = { type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' }, tags: { type: 'array', uniqueItems: true } } }
+    fs.writeFileSync(path.join(root, 'form.js'), `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(schema)})\nexport const check = (d) => v.validate(d)\n`)
+    fs.writeFileSync(path.join(root, 'resolver.js'), `import { ataResolver } from '@hookform/resolvers/ata-validator'\nconst r = ataResolver(${JSON.stringify(schema)})\nexport const check = async (d) => { const o = await r(d, undefined, { fields: {}, shouldUseNativeValidation: false }); return { valid: Object.keys(o.errors).length === 0, errors: Object.entries(o.errors).map(([k, e]) => ({ keyword: e.type, instancePath: k, message: e.message })) } }\n`)
+    const docs = [{ email: 'a@b.co' }, { email: 'nope' }, { email: 'a@b.co', tags: [1, 1] }, {}]
+    const every = await esbuildPage(root, ['form.js', 'resolver.js'], true)
+    const { build } = await import('esbuild')
+    const outdir = `${root}-off`
+    await build({ entryPoints: ['form.js', 'resolver.js'].map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', plugins: [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, compileAway: false })] })
+    for (const f of ['form.js', 'resolver.js']) {
+      const answer = async (file) => { const m = await fresh(file); const out = []; for (const d of docs) { try { const r = await m.check(structuredClone(d)); out.push([r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath])]) } catch (e) { out.push(['throw', String(e && e.message)]) } } return out }
+      const a = await answer(every(f))
+      const b = await answer(path.join(outdir, f))
+      assert.ok(!JSON.stringify(b).includes('ata2:'), `${f}: ${JSON.stringify(b)}`)
+      assert.deepEqual(b, a, f)
+    }
+  })
+
   it('Vite: a form left on the runtime answers as on every piece', async () => {
     const root = await fsp.mkdtemp(path.join(dir, 'vite-'))
     fs.writeFileSync(path.join(root, 'form.js'), PAGES['common.js'][0].replace('{ abortEarly: false }', "{ abortEarly: false, formats: { color: (s) => /^#[0-9a-f]{6}$/i.test(s) } }"))

@@ -1275,7 +1275,11 @@ function rewrite(code, id, ata, options) {
   }
   let resolverName = null
   let resolverImport = null
-  const resolverKind = ata.compiledResolver ? ata.compiledResolver(id) : false
+  // `registerOnly` (compileAway: false): nothing is compiled; the validators
+  // all stay on the runtime and only get the pieces the 2.0 browser entry
+  // asks for (planWeb) and IDNA2008, so the page is not refused.
+  const registerOnly = !!(options && options.registerOnly)
+  const resolverKind = registerOnly ? 'none' : ata.compiledResolver ? ata.compiledResolver(id) : false
   if (resolverKind) {
     for (const stmt of ast.program.body) {
       if (stmt.type !== 'ImportDeclaration' || stmt.source.value !== RESOLVERS || stmt.importKind === 'type') continue
@@ -1311,6 +1315,7 @@ function rewrite(code, id, ata, options) {
       }
     }
   }
+  if (registerOnly) { rjsfName = null; rjsfCustomize = null; schemaOfName = null }
   const rjsfCompile = rjsfName && formNames.size > 0 && ata.rjsfCompiler ? ata.rjsfCompiler(id) : null
   // Why no form of this file can be compiled, or null when one can.
   // A file with no Form is reported as such first: that holds whatever
@@ -1327,7 +1332,7 @@ function rewrite(code, id, ata, options) {
   // schema.safeParse(value) on a zod schema the file can read: no resolver
   // and nothing of react-hook-form is needed for it.
   const wantParse = zodOn && mayParse
-  let zodFile = wantResolver || wantParse ? readZodFile(ast, false) : null
+  let zodFile = !registerOnly && (wantResolver || wantParse) ? readZodFile(ast, false) : null
   if (zodFile && !(wantResolver && zodFile.resolver) && !wantParse) zodFile = null
   if (!validatorName && !resolverName && !rjsfName && !rjsfCustomize && !schemaOfName && !zodFile) return null
   let tName = null
@@ -1514,7 +1519,7 @@ function rewrite(code, id, ata, options) {
   // An ataResolver call left as written, with the reason, in the report.
   const resolverKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `ataResolver: ${reason}` }) }
   const resolverCalls = new Set()
-  if (resolverName) {
+  if (resolverName && !registerOnly) {
     for (const r of refs) {
       if (r.node.name !== resolverName) continue
       const call = r.parent
@@ -1869,7 +1874,7 @@ function rewrite(code, id, ata, options) {
     return null
   }
   for (const r of refs) {
-    if (!validatorName || r.node.name !== validatorName) continue
+    if (registerOnly || !validatorName || r.node.name !== validatorName) continue
     const expr = r.parent
     if (!expr || expr.type !== 'NewExpression' || r.key !== 'callee') continue
     if (expr.arguments.length !== 1 && expr.arguments.length !== 2) { keep(expr, `the call has ${expr.arguments.length} arguments; one schema and at most one options object are replaced`); continue }

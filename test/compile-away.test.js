@@ -285,8 +285,14 @@ describe('compileAway decides conservatively', () => {
     const on = unplugin.vite({ schemas: 'none/*.json' })
     assert.equal(on.transformInclude('/x/app.ts'), true)
     assert.equal(on.transformInclude('/x/node_modules/lib/app.js'), false)
+    // compileAway: false still reads a file for the pieces its kept
+    // validators need on the 2.0 browser entry; features: false as well
+    // leaves every file alone.
     const off = unplugin.vite({ schemas: 'none/*.json', compileAway: false })
-    assert.equal(off.transformInclude('/x/app.ts'), false)
+    assert.equal(off.transformInclude('/x/app.ts'), true)
+    assert.equal(off.transformInclude('/x/node_modules/lib/app.js'), false)
+    const none = unplugin.vite({ schemas: 'none/*.json', compileAway: false, features: false })
+    assert.equal(none.transformInclude('/x/app.ts'), false)
   })
 })
 

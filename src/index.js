@@ -217,6 +217,29 @@ export const unpluginFactory = (userOptions = {}) => {
     }
   }
 
+  // compileAway: false. The file's validators all stay on the runtime; where
+  // it resolves the 2.0 browser entry they get the pieces it asks for, and
+  // IDNA2008 where one asserts an idn format, as a kept validator does under
+  // compileAway (src/compile-away.js planWeb). A validator the entry refuses,
+  // or whose schema the build cannot read, is named as it is there.
+  const registerOnly = async (code, id, hook) => {
+    if (!code.includes('ata-validator')) return null
+    if (session.ready) await session.ready
+    if (targetsNode(hook)) return null
+    const file = id.split('?')[0]
+    let webEntry = null
+    if (userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
+    const idna = idnaFor(file)
+    if (!webEntry && !idna) return null
+    const api = await session.api()
+    const coreOut = {}
+    const out = compileAway(code, file, cachedApi(session, api), { registerOnly: true, webEntry, coreOut, idna })
+    const rel = path.relative(session.root || process.cwd(), file)
+    for (const u of coreOut.unread || []) session.logger?.warn?.(`[unplugin-ata] pieces not known: ${rel}:${u.line ?? '?'} ${u.reason}; register them with Validator.use(), or build the validator with load() from ata-validator/load`)
+    for (const u of coreOut.refused || []) session.logger?.warn?.(`[unplugin-ata] pieces not registered: ${rel}:${u.line ?? '?'} ${u.reason}; register them with Validator.use(), or build the validator with load() from ata-validator/load`)
+    return out ? { code: out.code, map: out.map } : null
+  }
+
   const hooks = {
     name: 'unplugin-ata',
     enforce: 'pre',
@@ -303,13 +326,18 @@ export const unpluginFactory = (userOptions = {}) => {
     // On unless the caller turned it off. It replaces a call only where the
     // compiled validator answers exactly as the runtime would, so being on by
     // default can cost a saving but not change a result.
+    // With compileAway: false nothing is compiled, but a validator kept on the
+    // 2.0 browser entry still gets the pieces it needs registered (and
+    // IDNA2008), or the page is refused on its first call; `features: false`
+    // turns that off too.
     transformInclude(id) {
-      if (userOptions.compileAway === false) return false
+      if (userOptions.compileAway === false && userOptions.features === false) return false
       const file = id.split('?')[0]
       return SOURCE.test(file) && !file.split(/[\\/]/).includes('node_modules')
     },
 
     async transform(code, id, hook) {
+      if (userOptions.compileAway === false) return registerOnly(code, id, hook)
       const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
       if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes('@hookform/resolvers/zod') && !mayParse) return null
       if (session.ready) await session.ready
