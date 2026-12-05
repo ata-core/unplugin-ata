@@ -81,7 +81,7 @@
     "node": ">=18.0.0"
   },
   "peerDependencies": {
-    "ata-validator": ">=1.0.0",
+    "ata-validator": ">=1.0.0 || >=2.0.0-rc.0",
     "ts-json-schema-generator": ">=2.0.0",
     "typescript": ">=5.0.0"
   },

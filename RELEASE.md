@@ -15,9 +15,10 @@ section once it is done.
 - `npm install` in this repository fails with ERESOLVE while
   `@hookform/resolvers` declares the peer `ata-validator ^1.23.0`; it needs
   `--legacy-peer-deps`, in CI as well, until that range takes 2.x.
-- `peerDependencies["ata-validator"]` stays `>=1.0.0`. With an older
-  ata-validator the build warns and keeps the runtime; it does not fail the
-  install.
+- `peerDependencies["ata-validator"]` is `>=1.0.0 || >=2.0.0-rc.0`, so the
+  2.0 release candidates install without `--legacy-peer-deps` (`>=1.0.0`
+  alone leaves every prerelease out). With an older ata-validator the build
+  warns and keeps the runtime; it does not fail the install.
 - `BUILD_OPTIONS_MIN` in `src/core.js` stays `'2.0.0'`.
 - Run the suite with `ATA_V2_TEST` naming the installed ata-validator 2.0.0
   and `ATA_V2_SUITE` naming a JSON Schema Test Suite checkout. Without them
