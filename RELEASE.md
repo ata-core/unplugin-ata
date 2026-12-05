@@ -1,12 +1,13 @@
-# Release notes for the release that follows 0.17.0
+# Release notes for the release that follows 0.20.0
 
 Not shipped (`files` in package.json names `src/` only). Remove the TODO
 section once it is done.
 
 ## TODO at release, in package.json
 
-- `version` is still `0.17.0`, which is published. Set the new number in the
-  release commit; do not publish this branch under 0.17.0.
+- `version` is `0.20.0` since release/0.20.0 was merged in, and 0.20.0 is
+  published. Set the new number in the release commit; do not publish this
+  branch under 0.20.0.
 - `devDependencies["ata-validator"]` is
   `file:../mem-lever/web-size-1123/rc/ata-validator-2.0.0.tgz`, a tarball
   packed locally from the 2.0.0 release candidate. Set it to the published
@@ -25,6 +26,35 @@ section once it is done.
   the tests of the 2.0 path are skipped.
 
 ## What changed since 0.17.0, for the release text
+
+0.18.0 to 0.20.0 (the zod work) are merged in and already published; the
+items below are on top of them.
+
+- With ata-validator 2.x a compiled validator fills `default` only where
+  the call passes `useDefaults: true`, as the 2.0 Validator does. Up to
+  0.20.0 every compiled wrapper filled, so with 2.x a page accepted a
+  document missing a required property with a default that the runtime
+  refuses, and a call with `useDefaults: true` on the standalone path did
+  not fill. With 1.x nothing changes. `verify: true` now holds what the page
+  runs, the fill included, against a runtime built with the call's
+  `useDefaults`, on documents with each defaulted required property taken
+  out, and compares the document afterwards.
+- With 2.x `ataResolver(schema, { useDefaults: true })` (or `false`) is
+  compiled; it was kept on the runtime.
+- An rjsf form compiled with 2.x fills defaults only where rjsf's runtime
+  validator on that ata-validator would (not from 2.0).
+- `compileAway: false` still registers the pieces a validator kept on the
+  2.0 browser entry needs; before, the page threw `ata2: format email`.
+- The scan leaves out build output at the top of the project (`dist-lib`
+  and the like) and the folder the bundler writes into. A `dist-lib` with
+  zod in it read as the application configuring zod and left every
+  zodResolver call as written, with no line in the report. A call left as
+  written for a configured zod, a missing ir, or an unresolvable
+  react-hook-form now says so with its line.
+- With 2.x a validator only asked for its verdict is a module of that one
+  export, and the resolver and zod pages carry only the error fields they
+  read. Call sites of one file that compile to the same module share it.
+- `peerDependencies["ata-validator"]` admits the 2.0 release candidates.
 
 - With ata-validator 2.0.0, a validator that passes `formats` written as
   functions, `schemas` or `assertFormat` is compiled at build time. Before,
