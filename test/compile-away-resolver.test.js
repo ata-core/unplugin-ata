@@ -138,6 +138,10 @@ describe('what stays on the runtime', () => {
   it('an ata-validator without the runtime error order', () => {
     const old = { ...ata, compiledModuleFor: (s, o) => build.compiledModuleFor(s, { ...o, order: false }) }
     assert.equal(rewrite('entry.mjs', old), null)
+    // Each call left as written says why in the report.
+    const kept = []
+    compileAway(require('node:fs').readFileSync(path.join(root, 'entry.mjs'), 'utf8'), path.join(root, 'entry.mjs'), old, { kept })
+    assert.ok(kept.length >= 3 && kept.every((k) => /^ataResolver: this ata-validator writes no module in the runtime's error order/.test(k.reason)), JSON.stringify(kept))
   })
 
   it('the replaced calls take the compiled resolver and the runtime import goes', () => {

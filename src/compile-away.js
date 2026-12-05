@@ -1334,6 +1334,25 @@ function rewrite(code, id, ata, options) {
   const wantParse = zodOn && mayParse
   let zodFile = !registerOnly && (wantResolver || wantParse) ? readZodFile(ast, false) : null
   if (zodFile && !(wantResolver && zodFile.resolver) && !wantParse) zodFile = null
+  // A zodResolver call the build does not try is named in the report with
+  // the reason, where the reason is not the caller's own `zodResolver: false`:
+  // a call left on zod without a word reads as one compiled.
+  if (!registerOnly && !wantResolver && options && Array.isArray(options.kept) && code.includes(ZOD_RESOLVERS)) {
+    const why = typeof options.zodOff === 'string' ? options.zodOff
+      : options.zodResolver === false ? null
+        : !options.ir ? 'zodResolver is compiled with ata-validator/ir, which this build does not use (the ir option)'
+          : !(ata.ir && ata.Validator) ? `the installed ata-validator ${ata.ataVersion || ''} has no ata-validator/ir`.replace('  ', ' ')
+            : 'this file does not resolve @hookform/resolvers and react-hook-form, which the compiled resolver imports'
+    const zf = why ? readZodFile(ast, false) : null
+    if (zf && zf.resolver) {
+      const { declared: d, refs: rr } = scan(ast)
+      for (const r of rr) {
+        if (r.node.name !== zf.resolver.local || d.get(zf.resolver.local) !== 1 || !r.parent || r.parent.type !== 'CallExpression' || r.key !== 'callee') continue
+        const call = r.parent
+        options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `zodResolver(${call.arguments[0] && call.arguments[0].type === 'Identifier' ? call.arguments[0].name : '...'}): ${why}`, zod: true })
+      }
+    }
+  }
   if (!validatorName && !resolverName && !rjsfName && !rjsfCustomize && !schemaOfName && !zodFile) return null
   let tName = null
   for (const stmt of ast.program.body) {
@@ -1562,7 +1581,7 @@ function rewrite(code, id, ata, options) {
       if (built) { resolverKeep(call, buildKeepReason(options, ata, virtual)); continue }
       let src = null
       try { src = compiledModuleFor(schema, { format: 'esm', order: true }) } catch { src = null }
-      if (!src || !src.includes('function _ataOrder(')) continue
+      if (!src || !src.includes('function _ataOrder(')) { resolverKeep(call, src ? 'this ata-validator writes no module in the runtime\'s error order, which the form shows' : 'ata-validator declines to compile this schema standalone (a custom error message, or a shape its error generator cannot express exactly)'); continue }
       const index = modules.length
       // The resolver fills with the module's defaults pass where it is handed
       // one, so it is handed one only where the runtime resolver fills.

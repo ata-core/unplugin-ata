@@ -27,10 +27,25 @@ const SOURCE = /\.[cm]?[jt]sx?$/
 // sources; every file's imports are kept, component files included, for the
 // loads of src/first-load.js.
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.git', '.next', '.nuxt', '.output', '.svelte-kit', '.turbo', '.cache'])
+// Build output under another name: dist-lib, dist_esm, build-prod, out.cjs,
+// lib-dist. A bundle there carries zod's own code, which reads as the
+// application configuring zod (ZOD_CONFIGURED), and validators the page
+// does not load.
+const OUTPUT_DIR = /^(?:dist|build|out)[-_.]|[-_.](?:dist|build|out)$/i
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/
 const COMPONENT = /\.(?:vue|svelte|astro)$/
-const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(/
-function scanSources(root) {
+const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(/g
+// Where a file configures zod's messages for the application: the text that
+// says so, or null. zod's own modules inside a bundle (under the path
+// comment a bundler writes, `// node_modules/zod/v4/locales/en.js`) are not
+// the application's configuration, and a file that holds them is a bundle.
+function zodConfiguredIn(code) {
+  if (!code.includes('zod') || /node_modules[\\/]zod[\\/]/.test(code)) return null
+  ZOD_CONFIGURED.lastIndex = 0
+  const m = ZOD_CONFIGURED.exec(code)
+  return m ? m[0].trim() : null
+}
+function scanSources(root, skip = null) {
   const out = []
   const imports = new Map()
   const walk = (dir, depth) => {
@@ -40,7 +55,7 @@ function scanSources(root) {
     for (const e of entries) {
       if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue
       const p = path.join(dir, e.name)
-      if (e.isDirectory()) { if (e.name !== '__tests__' && e.name !== 'test' && e.name !== 'tests') walk(p, depth + 1); continue }
+      if (e.isDirectory()) { if (e.name !== '__tests__' && e.name !== 'test' && e.name !== 'tests' && !OUTPUT_DIR.test(e.name) && !(skip && skip.has(path.resolve(p)))) walk(p, depth + 1); continue }
       const source = SOURCE.test(e.name)
       if (!e.isFile() || !(source || COMPONENT.test(e.name)) || TEST_FILE.test(e.name)) continue
       let code
@@ -49,7 +64,8 @@ function scanSources(root) {
       // zod's messages changed for the whole application (a locale, a global
       // error map): what the build learns from zod is then not what the page
       // would say, so no zodResolver call is replaced (src/zod-resolver.js).
-      if (!out.zodConfigured && code.includes('zod') && ZOD_CONFIGURED.test(code)) out.zodConfigured = true
+      // The first such file, and what in it says so, for the report.
+      if (!out.zodConfigured) { const hit = zodConfiguredIn(code); if (hit !== null) out.zodConfigured = { file: path.resolve(p), text: hit.slice(0, 40) } }
       if (source && code.includes('ata-validator')) out.push([code, p])
     }
   }
@@ -63,7 +79,9 @@ function scanSources(root) {
 function scanOnce(session) {
   if (session.scannedSources) return session.scannedSources
   const root = session.root || process.cwd()
-  const sources = scanSources(root)
+  // The bundler's own output folders, where it says them (Vite's outDir,
+  // webpack's and Rspack's output.path, esbuild's outdir), whatever their name.
+  const sources = scanSources(root, session.outDirs instanceof Set ? session.outDirs : null)
   session.scanned = new Set(sources.map(([, id]) => path.resolve(id)))
   session.scannedSources = sources
   const resolve = resolverFor(new Set(sources.imports.keys()), root, aliasesFor(root, session.options && session.options.alias))
@@ -240,6 +258,16 @@ export const unpluginFactory = (userOptions = {}) => {
     return out ? { code: out.code, map: out.map } : null
   }
 
+  // A folder the bundler writes into, which the scan leaves out.
+  const outDir = (dir, base) => {
+    if (typeof dir !== 'string' || dir === '') return
+    const abs = path.resolve(base || process.cwd(), dir)
+    // Never the project itself.
+    if (abs === path.resolve(session.root || process.cwd())) return
+    if (!(session.outDirs instanceof Set)) session.outDirs = new Set()
+    session.outDirs.add(abs)
+  }
+
   const hooks = {
     name: 'unplugin-ata',
     enforce: 'pre',
@@ -297,7 +325,14 @@ export const unpluginFactory = (userOptions = {}) => {
       // plans for one shared interpreter where that makes what a page loads
       // smaller (src/compile-away.js tableFormsPay), compiled code otherwise.
       // A file the scan did not see keeps compiled code.
-      session.zodConfigured = userOptions.compileAway !== false && (userOptions.zodResolver !== false || userOptions.zodSafeParse !== false) ? scanOnce(session).zodConfigured === true : false
+      const configured = userOptions.compileAway !== false && (userOptions.zodResolver !== false || userOptions.zodSafeParse !== false) ? scanOnce(session).zodConfigured || null : null
+      session.zodConfigured = configured !== null
+      // Said once, with the file: every zodResolver and safeParse call of the
+      // build is left as written for it, and each is named in the report.
+      if (configured) {
+        session.zodConfiguredWhy = `zod's messages are configured for the application in ${path.relative(session.root || process.cwd(), configured.file)} (${configured.text}), so the page would word errors as the build's zod does not`
+        session.logger?.info?.(`[unplugin-ata] zodResolver and safeParse calls are left as written: ${session.zodConfiguredWhy}`)
+      }
     session.tableDecision = false
       const apiForTable = userOptions.compileAway !== false && userOptions.ir !== false ? await session.api() : null
       if (apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && (userOptions.table === undefined || userOptions.table === 'auto')) {
@@ -386,7 +421,7 @@ export const unpluginFactory = (userOptions = {}) => {
       // rewrites as the build applies them to any file.
       const zodOptions = { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }
       const zodStays = SITE_FILE(code, parseOn) && (zodOptions.zodResolver || parseOn) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
-      const out = compileAway(code, file, cachedApi(session, api), { zodStays, zodResolver: zodOptions.zodResolver, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+      const out = compileAway(code, file, cachedApi(session, api), { zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their
       // versions differ (src/feature-core.js ataMismatch).
@@ -494,6 +529,7 @@ export const unpluginFactory = (userOptions = {}) => {
     // working directory. `root` given explicitly wins everywhere.
     webpack(compiler) {
       if (!userOptions.root && compiler.context) session.root = compiler.context
+      outDir(compiler.options && compiler.options.output && compiler.options.output.path, compiler.context)
       session.compiler = compiler
       session.entries = entryList(compiler.options && compiler.options.entry)
       session.entryBase = compiler.context
@@ -502,6 +538,7 @@ export const unpluginFactory = (userOptions = {}) => {
 
     rspack(compiler) {
       if (!userOptions.root && compiler.context) session.root = compiler.context
+      outDir(compiler.options && compiler.options.output && compiler.options.output.path, compiler.context)
       session.compiler = compiler
       session.entries = entryList(compiler.options && compiler.options.entry)
       session.entryBase = compiler.context
@@ -514,6 +551,7 @@ export const unpluginFactory = (userOptions = {}) => {
         if (!userOptions.root && cwd) session.root = cwd
         session.entries = entryList(build.initialOptions && build.initialOptions.entryPoints)
         session.esbuildPlatform = (build.initialOptions && build.initialOptions.platform) || 'browser'
+        outDir(build.initialOptions && (build.initialOptions.outdir || (build.initialOptions.outfile && path.dirname(build.initialOptions.outfile))), cwd)
         session.entryBase = cwd || process.cwd()
         // esbuild gives a plugin no logger either. The report goes to the
         // console as esbuild's own lines do, by the build's logLevel
@@ -593,6 +631,7 @@ export const unpluginFactory = (userOptions = {}) => {
         if (!userOptions.root) session.root = config.root || session.root
         session.vite = true
         session.viteSsr = !!(config.build && config.build.ssr)
+        outDir(config.build && config.build.outDir, config.root)
         session.viteServe = config.command === 'serve'
         const b = config.build || {}
         const lib = b.lib && b.lib.entry
