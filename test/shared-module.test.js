@@ -15,6 +15,9 @@ import { __internal } from '../src/core.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const ata = await __internal.loadAta()
+// The option that changes the module: the one that is not the installed
+// Validator's own rule for defaults (1.x fills unasked, 2.x only when told).
+const OTHER = ata.fillsUnasked ? '{ useDefaults: false }' : '{ useDefaults: true }'
 let dir
 let n = 0
 before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'tmp-shared-module-')) })
@@ -44,7 +47,7 @@ async function both (code, options) {
 describe('one module for call sites that compile to the same one', () => {
   for (const ir of [true, false]) {
     it(`two validators of one schema used the same way, ir ${ir}`, async () => {
-      const out = await both(`import { Validator } from 'ata-validator'\nconst S = ${S}\nconst a = new Validator(S)\nexport const ok = (d) => a.isValidObject(d)\nconst b = new Validator(S)\nexport const ok2 = (d) => b.isValidObject(d)\nconst c = new Validator(S, { useDefaults: true })\nexport const ok3 = (d) => c.isValidObject(d)\n`, { ir })
+      const out = await both(`import { Validator } from 'ata-validator'\nconst S = ${S}\nconst a = new Validator(S)\nexport const ok = (d) => a.isValidObject(d)\nconst b = new Validator(S)\nexport const ok2 = (d) => b.isValidObject(d)\nconst c = new Validator(S, ${OTHER})\nexport const ok3 = (d) => c.isValidObject(d)\n`, { ir })
       assert.equal(out.replaced, 3)
       assert.equal(bodies(out.code), 2, out.code.slice(0, 200))
       assert.equal(aliases(out.code), 1)
