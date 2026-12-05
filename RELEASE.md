@@ -37,7 +37,7 @@ items below are on top of them.
   refuses, and a call with `useDefaults: true` on the standalone path did
   not fill. With 1.x nothing changes. `verify: true` now holds what the page
   runs, the fill included, against a runtime built with the call's
-  `useDefaults`, on documents with each defaulted required property taken
+  `useDefaults`, on documents with each property that has a default taken
   out, and compares the document afterwards.
 - With 2.x `ataResolver(schema, { useDefaults: true })` (or `false`) is
   compiled; it was kept on the runtime.

@@ -675,10 +675,11 @@ const unplugin = /* #__PURE__ */ createUnplugin(unpluginFactory)
 // wrapper fills defaults with the module's own pass before it checks, and
 // verify does the same. The runtime is built with the options the call wrote
 // (`options`), useDefaults included. Beside ata's generated documents, each
-// schema gets documents with every required property that has a default
-// taken out (defaultProbes), on which the answer and the document afterwards
-// must both be the runtime's: those are the documents where a page that
-// fills when the runtime does not (or the other way round) answers otherwise.
+// schema with a default gets documents with each property that has one taken
+// out (defaultProbes), on which the answer and the document afterwards must
+// both be the runtime's: those are the documents where a page that fills
+// when the runtime does not (or the other way round) answers otherwise, or
+// hands back another document.
 async function runVerify (entries, api, count, logger) {
   if (!api.verify) throw new Error('[unplugin-ata] verify needs ata-validator 1.61.0 or later')
   const n = typeof count === 'number' ? count : 50
@@ -727,9 +728,9 @@ async function runVerify (entries, api, count, logger) {
   if (checked) logger?.info?.(`[unplugin-ata] verify: ${checked} compiled validator(s) answer as the runtime does on ${n} generated documents each`)
 }
 
-// Where a schema has a required property with a default: the paths of the
-// objects that hold one and the names, `*` standing for every item of an
-// array. Followed through properties, items, prefixItems and the
+// Where a schema has a property with a default, required or not: the paths
+// of the objects that hold one and the names, `*` standing for every item of
+// an array. Followed through properties, items, prefixItems and the
 // combinators at a place; not through $ref.
 function defaultedRequired (schema) {
   const out = []
@@ -738,9 +739,8 @@ function defaultedRequired (schema) {
     if (!s || typeof s !== 'object' || Array.isArray(s) || seen.has(s) || depth > 12) return
     seen.add(s)
     const props = s.properties && typeof s.properties === 'object' ? s.properties : null
-    if (props && Array.isArray(s.required)) {
-      for (const name of s.required) {
-        const p = Object.prototype.hasOwnProperty.call(props, name) ? props[name] : null
+    if (props) {
+      for (const [name, p] of Object.entries(props)) {
         if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'default')) out.push({ at, name })
       }
     }
@@ -755,7 +755,7 @@ function defaultedRequired (schema) {
 }
 
 // The documents: ata's generated ones and `{}`, each with one defaulted
-// required property taken out, and with all of them taken out.
+// property taken out, and with all of them taken out.
 function defaultProbes (schema, api, n, generated = false) {
   const holes = defaultedRequired(schema)
   let gen = []

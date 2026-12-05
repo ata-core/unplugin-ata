@@ -59,6 +59,19 @@ describe('verify catches a page that fills defaults the runtime does not', { ski
     })
   }
 
+  // An optional property with a default: the answer is the same either way,
+  // the document afterwards is not.
+  const OPTIONAL = { type: 'object', properties: { plan: { type: 'string', default: 'free' } } }
+  for (const ir of [true, false]) {
+    it(`a fill on an optional property, by the other major's rule, fails verify on the document afterwards, ir ${ir}`, async () => {
+      const verifying = new Map()
+      const code = `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(OPTIONAL)})\nexport const run = (d) => v.validate(d)\n`
+      const out = compileAway(code, path.join(dir, 'optional.mjs'), { ...ata, fillsUnasked: !ata.fillsUnasked }, { ir, verifying })
+      assert.ok(out && out.replaced === 1)
+      await assert.rejects(runVerify(verifying, ata, 10, null), /afterwards/)
+    })
+  }
+
   for (const opts of ['', ', { useDefaults: true }', ', { useDefaults: false }']) {
     for (const ir of [true, false]) {
       it(`what the build writes for new Validator(schema${opts}) passes, ir ${ir}`, async () => {

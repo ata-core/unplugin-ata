@@ -376,13 +376,15 @@ The compiled resolver is `ataResolver` with the Validator taken out. The
 installed `@hookform/resolvers` does not carry one, so the build writes it
 into the file: the same field errors from the same error list (a field's
 first error, or every one under `criteriaMode: 'all'`), through the package's
-own `toNestErrors`, with defaults filled as the Validator fills them. A test
+own `toNestErrors`, with defaults filled where the Validator fills them
+(unasked with ata-validator 1.x, under `useDefaults: true` from 2.0). A test
 holds it to the package's `ataResolver` on the same documents. Where a
 release of `@hookform/resolvers` exports `ataCompiledResolver`, that one is
 used instead.
 
 The schema is read as above, and the call is replaced only when it passes no
-validator options (or `undefined` or `{}` for them, with a literal
+validator options (or `undefined` or `{}` for them, or with ata-validator
+2.x `{ useDefaults: true }` or `{ useDefaults: false }`, with a literal
 `{ raw: true }` or `{ raw: false }` for the resolver's own options), when the
 file resolves `@hookform/resolvers` and `react-hook-form`, and when
 ata-validator writes modules in the runtime's error order (1.57.0). Options
