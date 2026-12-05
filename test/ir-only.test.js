@@ -58,12 +58,26 @@ describe('one export where the page calls one method', { skip }, () => {
     await same(runtime, page, (f, d) => f(d))
   })
 
-  it('a validator asked only isValidObject(), or read through valid alone: the verdict alone', async () => {
+  for (const [label, body, ret] of [
+    ['asked only isValidObject()', 'export const ok = (d) => v.isValidObject(d)', '{ isValidObject: isValid }'],
+    ['read through valid alone', 'export const valid = (d) => v.validate(d).valid', '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }'],
+  ]) {
+    it(`a validator ${label}: the verdict alone`, async () => {
+      const { out, runtime, page } = await both(`import { Validator } from 'ata-validator'\nconst v = new Validator(${S})\n${body}\n`)
+      assert.deepEqual(returns(out.code), [ret])
+      assert.doesNotMatch(out.code, /function validate\(/)
+      // The verdict is the export itself, the form `only: 'isValid'` writes.
+      assert.equal((out.code.match(/^const isValid = v\d+;$/gm) || []).length, 1)
+      await same(runtime, page, (f, d) => f(d))
+    })
+  }
+
+  // One schema compiled at several call sites of a file: the modules share
+  // their text, which gzip takes almost free, so none is written for its own
+  // use.
+  it('a schema compiled at two call sites of one file keeps both modules whole', async () => {
     const { out, runtime, page } = await both(`import { Validator } from 'ata-validator'\nconst v = new Validator(${S})\nexport const ok = (d) => v.isValidObject(d)\nconst w = new Validator(${S})\nexport const valid = (d) => w.validate(d).valid\n`)
-    assert.deepEqual(returns(out.code), ['{ isValidObject: isValid }', '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }'])
-    assert.doesNotMatch(out.code, /function validate\(/)
-    // The verdict is the export itself, the form `only: 'isValid'` writes.
-    assert.equal((out.code.match(/^const isValid = v\d+;$/gm) || []).length, 2)
+    assert.doesNotMatch(out.code, /^const isValid = v\d+;$/m)
     await same(runtime, page, (f, d) => f(d))
   })
 
@@ -73,8 +87,8 @@ describe('one export where the page calls one method', { skip }, () => {
   })
 
   it('ataResolver: the error fields the resolver reads', async () => {
-    const { out, runtime, page } = await both(`import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const r = ataResolver(${S})\nexport const fill = ataResolver(${S}, { useDefaults: true })\n`)
-    assert.deepEqual(returns(out.code), ['{ validate, isValidObject: isValid }', '{ validate, isValidObject: isValid }'])
+    const { out, runtime, page } = await both(`import { ataResolver } from '@hookform/resolvers/ata-validator'\nexport const fill = ataResolver(${S}, { useDefaults: true })\n`)
+    assert.deepEqual(returns(out.code), ['{ validate, isValidObject: isValid }'])
     assert.doesNotMatch(out.code, /schemaPath/, 'the module writes no schemaPath, which the resolver does not read')
     for (const o of [RO, ALL]) await same(runtime, page, (f, d) => f(d, undefined, o))
   })

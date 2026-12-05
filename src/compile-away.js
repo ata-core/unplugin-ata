@@ -612,6 +612,21 @@ export async function sharedErrorsPay(sources, ata) {
 export const TABLE_RUNTIME_COST = 1900
 // Each scanned file the table changes, rewritten both ways: a Map of file ->
 // { modules, plans, calls }.
+// The validators written as plans: each plan, and each call site that
+// shares one (`const __ataCompiled3 = __ataCompiled1;`).
+function planCalls(code) {
+  const plans = new Set()
+  let n = 0
+  const parts = code.split(/^(?=const __ataCompiled\d+ = )/m)
+  for (const p of parts) {
+    const m = /^const __ataCompiled(\d+) = (?:__ataCompiled(\d+);(?:\n|$))?/.exec(p)
+    if (!m) continue
+    if (m[2] !== undefined) { if (plans.has(m[2])) n++; continue }
+    const k = (p.match(/__ataK_table(?:Plain|Rich)\(/g) || []).length
+    if (k) { plans.add(m[1]); n += k }
+  }
+  return n
+}
 export function tableForms(sources, ata, errorFields, smallFormats = false) {
   const out = new Map()
   for (const [code, id] of sources) {
@@ -619,7 +634,7 @@ export function tableForms(sources, ata, errorFields, smallFormats = false) {
     try { m = compileAway(code, id, ata, { sharedErrors: false, ir: true, table: false, errorFields, smallFormats }) } catch {}
     try { t = compileAway(code, id, ata, { sharedErrors: false, ir: true, table: true, errorFields }) } catch {}
     if (!m || !t || m.code === t.code) continue
-    out.set(id, { modules: m.code, plans: t.code, calls: (t.code.match(/__ataK_table(?:Plain|Rich)\(/g) || []).length })
+    out.set(id, { modules: m.code, plans: t.code, calls: planCalls(t.code) })
   }
   return out
 }
@@ -1564,13 +1579,39 @@ function rewrite(code, id, ata, options) {
   //   { fields }           with plain errors, only the error fields the code
   //                        the build writes reads (the resolver, the zod
   //                        runtime), beside both exports.
-  // `only: 'validate'` is not asked for: its one-pass procedure answered a
-  // valid document 4 to 5% slower than the verdict first on a seven-field
-  // form (Node 25.2.1, median of 9 and 11 processes), so validate() keeps the
-  // verdict functions. Without `use` the module has both exports and every
-  // error field.
+  // `only: 'validate'` is not asked for: on a five-property form its
+  // procedure answered a valid document more slowly than the verdict first
+  // (plain errors 71.26 against 79.17 ns, rich 83.28 against 88.29, medians
+  // of 11 processes, Node 25.2.1), so validate() keeps the verdict
+  // functions. Without `use` the module has both exports and every error
+  // field.
+  // How many call sites of this file compile each schema. Where one schema
+  // is compiled at several, their modules share most of their text and
+  // gzip takes the repeats almost free; a module written for its own use
+  // breaks that, and on a file with four of one schema came out larger
+  // (2314 B gzipped before, 2333 B after, esbuild minified), so `use` is
+  // taken only for a schema compiled once in the file.
+  let sites = null
+  const siteCount = (schema) => {
+    if (sites === null) {
+      sites = new Map()
+      for (const r of refs) {
+        const isV = validatorName && r.node.name === validatorName && r.parent && r.parent.type === 'NewExpression' && r.key === 'callee'
+        const isR = resolverName && r.node.name === resolverName && r.parent && r.parent.type === 'CallExpression' && r.key === 'callee'
+        if ((!isV && !isR) || r.parent.arguments.length < 1 || r.parent.arguments[0].type === 'SpreadElement') continue
+        const v = staticValue(r.parent.arguments[0], ctx)
+        if (v === NOT_STATIC) continue
+        let k
+        try { k = JSON.stringify(v) } catch { continue }
+        sites.set(k, (sites.get(k) || 0) + 1)
+      }
+    }
+    let k
+    try { k = JSON.stringify(schema) } catch { return 2 }
+    return sites.get(k) || 0
+  }
   const irFor = (schema, opts, verdictOnly, at, built = null, written = undefined, use = null) => {
-    const one = use && !built && irWritesOnly(ata.ir) ? use : null
+    const one = use && !built && irWritesOnly(ata.ir) && siteCount(schema) <= 1 ? use : null
     const fields = one && one.fields && opts && opts.richErrors === false ? { fields: one.fields } : {}
     const shape = one && one.only === 'isValid' ? { only: 'isValid' } : { verdict: true, ...fields }
     let irSrc = null

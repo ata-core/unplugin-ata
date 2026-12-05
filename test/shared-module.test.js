@@ -59,3 +59,13 @@ describe('one module for call sites that compile to the same one', () => {
     assert.equal(aliases(out.code), 1)
   })
 })
+
+describe('table plans shared by call sites', { skip: !(ata.ir && ata.ir.tableModule) && 'no table backend' }, () => {
+  it('a plan shared by two call sites counts twice', async () => {
+    const { tableForms } = await import('../src/compile-away.js')
+    const file = path.join(dir, 'plans.mjs')
+    const code = `import { Validator } from 'ata-validator'\nconst S = ${S}\nconst a = new Validator(S, { richErrors: false })\nexport const r1 = (d) => a.validate(d)\nconst b = new Validator(S, { richErrors: false })\nexport const r2 = (d) => b.validate(d)\n`
+    const forms = tableForms([[code, file]], ata, 'auto')
+    assert.equal(forms.get(file).calls, 2)
+  })
+})
