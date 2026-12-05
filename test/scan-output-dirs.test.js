@@ -44,6 +44,12 @@ describe('the scan and earlier build output', () => {
     })
   }
 
+  // A route folder below the top whose name ends like output is read.
+  it('a form under src/sign-out/ is still scanned, and its zod configuration counts', async () => {
+    const log = await build({ 'src/form.js': FORM, 'src/sign-out/setup.js': "import { z } from 'zod'\nz.config(z.locales.de())\n" })
+    assert.ok(log.some((l) => /src\/sign-out\/setup\.js/.test(l)), log.join('\n'))
+  })
+
   // A minified bundle has no path comments; the folder the bundler writes
   // into is left out by its name in the bundler's options.
   it('a bundle in the folder the bundler writes into, whatever its name, is not read', async () => {

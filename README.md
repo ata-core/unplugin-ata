@@ -494,7 +494,8 @@ as a whole (`z.config(...)`, a locale, a global error map) gets no call
 replaced, since the build would learn messages the page does not show; the
 report names the file that does it and each call left as written. The build
 looks for that in the project's sources, not in build output: folders named
-`dist`, `build` or `out`, with a suffix or prefix (`dist-lib`, `lib-dist`),
+`dist`, `build` or `out`, and at the top of the project those names with a
+suffix or prefix (`dist-lib`, `lib-dist`),
 the folder the bundler writes into, and a bundle that holds zod's own
 modules are not read. Up to 0.20.0 a `dist-lib` with zod in it left every
 call as written without a line in the report.

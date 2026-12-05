@@ -27,10 +27,11 @@ const SOURCE = /\.[cm]?[jt]sx?$/
 // sources; every file's imports are kept, component files included, for the
 // loads of src/first-load.js.
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.git', '.next', '.nuxt', '.output', '.svelte-kit', '.turbo', '.cache'])
-// Build output under another name: dist-lib, dist_esm, build-prod, out.cjs,
-// lib-dist. A bundle there carries zod's own code, which reads as the
-// application configuring zod (ZOD_CONFIGURED), and validators the page
-// does not load.
+// Build output under another name, at the top of the project: dist-lib,
+// dist_esm, build-prod, out.cjs, lib-dist. A bundle there carries zod's own
+// code, which reads as the application configuring zod (ZOD_CONFIGURED), and
+// validators the page does not load. Only at the top: further down such a
+// name is as often a route (sign-out, pre-build) as output.
 const OUTPUT_DIR = /^(?:dist|build|out)[-_.]|[-_.](?:dist|build|out)$/i
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/
 const COMPONENT = /\.(?:vue|svelte|astro)$/
@@ -55,7 +56,7 @@ function scanSources(root, skip = null) {
     for (const e of entries) {
       if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue
       const p = path.join(dir, e.name)
-      if (e.isDirectory()) { if (e.name !== '__tests__' && e.name !== 'test' && e.name !== 'tests' && !OUTPUT_DIR.test(e.name) && !(skip && skip.has(path.resolve(p)))) walk(p, depth + 1); continue }
+      if (e.isDirectory()) { if (e.name !== '__tests__' && e.name !== 'test' && e.name !== 'tests' && !(depth === 0 && OUTPUT_DIR.test(e.name)) && !(skip && skip.has(path.resolve(p)))) walk(p, depth + 1); continue }
       const source = SOURCE.test(e.name)
       if (!e.isFile() || !(source || COMPONENT.test(e.name)) || TEST_FILE.test(e.name)) continue
       let code
