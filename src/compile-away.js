@@ -659,6 +659,23 @@ function fillsUnaskedOf(ata) {
   }
   return Number.isInteger(installedMajor) && installedMajor < 2
 }
+// Whether ata-validator/ir writes a module of one export (`only`, 2.0 on),
+// asked once of each copy: a copy without it writes both exports and ignores
+// the option, which the placement below would then misread.
+const irOnly = new WeakMap()
+function irWritesOnly(ir) {
+  if (!ir || typeof ir.specialize !== 'function') return false
+  let ok = irOnly.get(ir)
+  if (ok === undefined) {
+    try {
+      const v = ir.specialize({ type: 'string', minLength: 1 }, { only: 'validate', richErrors: false, fields: ['keyword'] })
+      const i = ir.specialize({ type: 'string', minLength: 1 }, { only: 'isValid' })
+      ok = /export function validate\(/.test(v) && !/\bisValid\b/.test(v) && !/\bmessage\b/.test(v) && !/function validate\(/.test(i) && /\bisValid\b/.test(i)
+    } catch { ok = false }
+    irOnly.set(ir, ok)
+  }
+  return ok
+}
 // Whether a call fills its defaults: `useDefaults` as the call wrote it
 // (undefined where it did not), read the way the installed Validator reads it.
 const fillsFor = (unasked, useDefaults) => unasked ? useDefaults !== false : useDefaults === true
@@ -757,6 +774,9 @@ function pruneModule(body, keep) {
 }
 
 const RESOLVERS = '@hookform/resolvers/ata-validator'
+// The zod runtime (src/zod-resolver-rt.js __ataZRun) calls validate() alone
+// and reads keyword, instancePath, schemaPath and params of each error.
+const ZOD_USE = { fields: ['keyword', 'instancePath', 'schemaPath', 'params'] }
 // rjsf's form packages: core and the themes.
 const RJSF_FORMS = /^@rjsf\/(core|mui|antd|chakra-ui|fluentui-rc|semantic-ui|daisyui|shadcn|primereact|react-bootstrap|mantine)$/
 
@@ -1454,9 +1474,13 @@ function rewrite(code, id, ata, options) {
   // isValidObject, and validate() answers with the verdict in an object.
   // Both run the defaults pass and the same verdict function, so the answer
   // and what is written onto the document are what validate() gave.
-  const placeIR = (index, src, verdictOnly, validOnly, holes = false) => {
+  // `only`: 'isValid' where the module was written with the verdict alone
+  // (irFor), which may be exported as another procedure's name
+  // (`export{v17 as isValid}`).
+  const placeIR = (index, src, verdictOnly, validOnly, holes = false, only = null) => {
     const m = /^import \{([^}]*)\} from "ata-validator\/kernels"\n/.exec(src)
-    const body = pruneModule((m ? src.slice(m[0].length) : src).replace(/^export (function|const) /gm, '$1 '), (verdictOnly ? ['isValid'] : ['validate', 'isValid']).concat(holes ? ['setFormats'] : []))
+    const text = (m ? src.slice(m[0].length) : src).replace(/^export\s*\{\s*([\w$]+)\s+as\s+isValid\s*\};?[ \t]*$/m, 'const isValid = $1;').replace(/^export (function|const) /gm, '$1 ')
+    const body = pruneModule(text, (verdictOnly || only === 'isValid' ? ['isValid'] : ['validate', 'isValid']).concat(holes ? ['setFormats'] : []))
     // The helpers the pruned body still names (a verdict module drops the
     // error constructor with the error procedures).
     const names = (m ? m[1].split(',').filter(Boolean) : []).filter((n) => new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(body))
@@ -1519,19 +1543,39 @@ function rewrite(code, id, ata, options) {
     options.verifying.set(key, entry)
   }
   // `written`: the useDefaults the call wrote, for the runtime verify builds.
-  const irFor = (schema, opts, verdictOnly, at, built = null, written = undefined) => {
+  // `use`: what the call site provably does with the module, passed to
+  // specialize where this ata-validator writes such modules (irWritesOnly),
+  // never to a table plan or a module with format holes:
+  //   { only: 'isValid' }  the verdict alone, for a validator only asked for
+  //                        it (placeIR);
+  //   { fields }           with plain errors, only the error fields the code
+  //                        the build writes reads (the resolver, the zod
+  //                        runtime), beside both exports.
+  // `only: 'validate'` is not asked for: its one-pass procedure answered a
+  // valid document 4 to 5% slower than the verdict first on a seven-field
+  // form (Node 25.2.1, median of 9 and 11 processes), so validate() keeps the
+  // verdict functions. Without `use` the module has both exports and every
+  // error field.
+  const irFor = (schema, opts, verdictOnly, at, built = null, written = undefined, use = null) => {
+    const one = use && !built && irWritesOnly(ata.ir) ? use : null
+    const fields = one && one.fields && opts && opts.richErrors === false ? { fields: one.fields } : {}
+    const shape = one && one.only === 'isValid' ? { only: 'isValid' } : { verdict: true, ...fields }
     let irSrc = null
-    try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null }
+    try { irSrc = ata.ir.specialize(schema, { ...opts, ...shape, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null }
+    // Where the one-export form is refused, the module both pages took before.
+    if (!irSrc && one) { try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null } }
+    // The verdict alone only where the text is that form: no validate().
+    const only = one && one.only === 'isValid' && irSrc && !/function validate\(/.test(irSrc) ? 'isValid' : null
     if (!irSrc) return null
     holdIR(schema, at, built, opts ? opts.useDefaults : undefined, written)
     // A module with holes has setFormats(), and the formats object goes to it.
-    if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v, only) => placeIR(i, x, v, only, holes) } }
+    if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v, valid) => placeIR(i, x, v, valid, holes) } }
     if (table && typeof ata.ir.tableModule === 'function') {
       let tab = null
       try { tab = ata.ir.tableModule(schema, opts) } catch { tab = null }
       if (tab) return { src: tab, place: placeTable }
     }
-    return { src: irSrc, place: (i, x, v, only) => placeIR(i, x, v, only) }
+    return { src: irSrc, only, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only) }
   }
   // Names a format function written in the options must not use (buildOptionsOf).
   const buildConsumers = new Set([validatorName, resolverName, defineSchema, schemaOfName].filter(Boolean))
@@ -1564,7 +1608,11 @@ function rewrite(code, id, ata, options) {
       // error, in order, and those are the same in the plain shape, which
       // leaves the error enrichment out of the bundle.
       if (options && options.ir && ata.ir && !virtual) {
-        const ir = irFor(schema, unasked ? { richErrors: false } : { richErrors: false, useDefaults: fill }, false, call, built, built ? built.useDefaults : resolverUseDefaults(call.arguments, ctx))
+        // The resolver the build writes (OWN_RESOLVER) calls validate() alone
+        // and reads keyword, instancePath, params and message of each error;
+        // a resolvers package's own ataCompiledResolver is not read here.
+        const use = resolverKind === 'own' ? { fields: ['keyword', 'instancePath', 'params', 'message'] } : null
+        const ir = irFor(schema, unasked ? { richErrors: false } : { richErrors: false, useDefaults: fill }, false, call, built, built ? built.useDefaults : resolverUseDefaults(call.arguments, ctx), use)
         if (ir) {
           const index = modules.length
           ir.place(index, ir.src, false)
@@ -1698,7 +1746,7 @@ function rewrite(code, id, ata, options) {
         const check = new ata.Validator(plan.json, { richErrors: false })
         const differs = selfCheck(schema, plan, (d) => check.validate(d))
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
-        ir = irFor(plan.json, { richErrors: false }, false)
+        ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, ZOD_USE)
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
       found.push({ call, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
@@ -1742,7 +1790,7 @@ function rewrite(code, id, ata, options) {
           // everything the other comparison does.
           const differs = selfCheck(schema, plan, (d) => check.validate(d), true)
           if (differs !== null) { parseKeep(first, name, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
-          ir = irFor(plan.json, { richErrors: false }, false)
+          ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, ZOD_USE)
         } catch (e) { parseKeep(first, name, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
         if (!ir) { parseKeep(first, name, 'ata-validator wrote no module for the schema'); continue }
         found.push({ parse: true, name, uses, flat, call: first, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
@@ -1955,7 +2003,11 @@ function rewrite(code, id, ata, options) {
         // fillSource: the runtime's generated defaults pass, written in where
         // the IR's own fill declines (on SchemaStore 0.56 of the time on the
         // 22 schemas it changes, slower on none).
-        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: fillsFor(unasked, opts.useDefaults), assertFormat: opts.assertFormat !== false }, callsOnly, expr, built, opts.useDefaults)
+        // The verdict alone for a validator only asked isValidObject() or read
+        // through `valid` alone. The error fields stay: what a file reads of
+        // each error is not followed here.
+        const use = callsOnly || validOnly ? { only: 'isValid' } : null
+        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: fillsFor(unasked, opts.useDefaults), assertFormat: opts.assertFormat !== false }, callsOnly, expr, built, opts.useDefaults, use)
         if (ir) {
           const index = modules.length
           // A table plan runs on one interpreter that has its errors anyway.
