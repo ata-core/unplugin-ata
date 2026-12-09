@@ -13,7 +13,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createUnplugin } from 'unplugin'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
-import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, clearSizes } from './compile-away.js'
+import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
 import { webEntryFor } from './web-entry.js'
@@ -175,6 +175,10 @@ export const unpluginFactory = (userOptions = {}) => {
   // webpack or Rspack compiler with the node externals preset, a loader
   // whose target is node. Everything else may resolve the browser entry, a
   // Worker through its conditions under any platform, and gets the import.
+  // `prefer`: 'bytes' takes the nodes form wherever it is smaller, 'speed'
+  // never, 'auto' (the default) on a browser target only.
+  const prefer = userOptions.prefer === 'bytes' || userOptions.prefer === 'speed' ? userOptions.prefer : 'auto'
+  const nodesWanted = (hook) => prefer === 'bytes' || (prefer === 'auto' && targetsBrowser(hook))
   const targetsNode = (hook) => {
     if (hook && typeof hook.target === 'string') return hook.target === 'node'
     if (session.compiler) { const o = session.compiler.options || {}; return !!(o.externalsPresets && o.externalsPresets.node === true) }
@@ -299,6 +303,7 @@ export const unpluginFactory = (userOptions = {}) => {
       session.sharedDecision = undefined
       session.sharedFiles = null
       session.tableFiles = null
+      session.nodesFiles = null
       clearSizes()
       session.typeSchemas.reset()
       session.scanned = null
@@ -349,6 +354,23 @@ export const unpluginFactory = (userOptions = {}) => {
           for (const f of forms.values()) calls += f.calls
           if (calls > 0) session.logger?.info?.(`[unplugin-ata] ${calls} validator(s) could be table plans: ${kept.size ? `plans in ${kept.size} of ${forms.size} file(s), where what loads together outweighs the interpreter` : 'compiled code'}`)
         }
+      }
+      // The nodes form (ata-validator/ir nodeModule): each schema a line of
+      // calls to one shared kernel. Slower per call than a written module,
+      // so only where bytes are asked for: a browser target under `prefer:
+      // 'auto'`, every target under 'bytes', never under 'speed'. Decided
+      // like the table, for the files a page loads together, against what
+      // they would be otherwise, and taken only where it is smaller.
+      if (apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && apiForTable.ir && typeof apiForTable.ir.nodeModule === 'function' && nodesWanted(null)) {
+        const api = apiForTable
+        const sources = scanOnce(session)
+        const byId = new Map(sources.map(([, id]) => [path.resolve(id), id]))
+        const forms = nodesForms(sources, cachedApi(session, api), userOptions.errorFields, forBrowser(null), session.tableFiles)
+        const kept = await perLoad(session.loads, new Set(resolved([...forms.keys()])), async (files) => (await nodesFormsPay(forms, files.map((f) => byId.get(f)))).pays)
+        session.nodesFiles = kept
+        let calls = 0
+        for (const f of forms.values()) calls += f.calls
+        if (calls > 0) session.logger?.info?.(`[unplugin-ata] ${calls} validator(s) could be the nodes form: ${kept.size ? `in ${kept.size} of ${forms.size} file(s), where what loads together is smaller with one shared kernel` : 'kept as they were'}`)
       }
     },
 
@@ -417,12 +439,13 @@ export const unpluginFactory = (userOptions = {}) => {
       // the page through its interop, beside the entry they register on.
       let webEntry = null
       if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
-      const tableOn = userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file)))
+      const nodesOn = session.nodesFiles instanceof Set && session.nodesFiles.has(path.resolve(file)) && nodesWanted(hook)
+      const tableOn = !nodesOn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
       // What a module below this file is read with (zodStaysFor): the zod
       // rewrites as the build applies them to any file.
       const zodOptions = { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }
       const zodStays = SITE_FILE(code, parseOn) && (zodOptions.zodResolver || parseOn) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
-      const out = compileAway(code, file, cachedApi(session, api), { zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+      const out = compileAway(code, file, cachedApi(session, api), { zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their
       // versions differ (src/feature-core.js ataMismatch).
@@ -694,7 +717,7 @@ async function runVerify (entries, api, count, logger) {
   }
   let k = 0
   try {
-    for (const [key, { schema, src, options, fill }] of entries) {
+    for (const [key, { schema, src, options, fill, fields }] of entries) {
       checked++
       // The page's form of the module: its wrapper's fill written in front of
       // validate and isValid, from a file beside it.
@@ -714,10 +737,10 @@ async function runVerify (entries, api, count, logger) {
       // documents as well.
       const own = !!(options && options.useDefaults !== undefined && api.fillsUnasked === true)
       if (!own) {
-        try { r = await api.verify.verifySource(schema, page, { generate: n, name: key, ...(options ? { options } : {}) }) } catch (e) { failed.push(`${key}: could not be held against the runtime: ${e && e.message ? e.message : e}`); continue }
+        try { r = await api.verify.verifySource(schema, page, { generate: n, name: key, ...(options ? { options } : {}), ...(fields ? { fields } : {}) }) } catch (e) { failed.push(`${key}: could not be held against the runtime: ${e && e.message ? e.message : e}`); continue }
         if (!api.verify.ok(r)) { failed.push(api.verify.renderReport([r])); continue }
       }
-      const differs = await defaultsDiffer(schema, page, options, api, n, tmpFile, `p${k++}.mjs`, own)
+      const differs = await defaultsDiffer(schema, page, options, api, n, tmpFile, `p${k++}.mjs`, own, fields)
       if (differs !== null) failed.push(`${key}: ${differs}`)
     }
   } finally {
@@ -792,7 +815,7 @@ function defaultProbes (schema, api, n, generated = false) {
 // in the document afterwards, as a line for the report; null where none does.
 // `generated`: ata's generated documents are compared here too, with the
 // errors' keywords and paths (verifySource could not build the runtime).
-async function defaultsDiffer (schema, page, options, api, n, tmpFile, name, generated = false) {
+async function defaultsDiffer (schema, page, options, api, n, tmpFile, name, generated = false, fields = null) {
   const probes = defaultProbes(schema, api, n, generated)
   if (probes.length === 0) return null
   let mod; let runtime
@@ -804,7 +827,8 @@ async function defaultsDiffer (schema, page, options, api, n, tmpFile, name, gen
   for (const text of probes) {
     const a = JSON.parse(text); const b = JSON.parse(text)
     let ra; let rb
-    const summary = (r) => r.valid ? true : r.valid === false ? 'invalid ' + (Array.isArray(r.errors) ? r.errors.map((e) => `${e.keyword}@${e.instancePath}`).sort().join(' ') : '') : r
+    // A nodes module is held to the fields it gives, in order (`fields`).
+    const summary = (r) => r.valid ? true : r.valid === false ? 'invalid ' + (Array.isArray(r.errors) ? (fields ? r.errors.map((e) => JSON.stringify(fields.map((f) => e[f]))) : r.errors.map((e) => `${e.keyword}@${e.instancePath}`).sort()).join(' ') : '') : r
     try { ra = summary(runtime.validate(a)) } catch (e) { ra = 'threw' }
     try { rb = summary(mod.validate(b)) } catch (e) { rb = 'threw' }
     const ia = JSON.parse(text); const ib = JSON.parse(text)

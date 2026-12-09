@@ -256,6 +256,12 @@ async function loadAta() {
   if (ir !== null) {
     try { const u = import.meta.resolve('ata-validator/kernels'); kernelsUrl = typeof u === 'string' ? u : null } catch { kernelsUrl = null }
   }
+  // The kernel of the nodes form (ata-validator/nodes), where the installed
+  // ata-validator writes that form: verify loads a nodes module the same way.
+  let nodesUrl = null
+  if (ir !== null && typeof ir.nodeModule === 'function') {
+    try { const u = import.meta.resolve('ata-validator/nodes'); nodesUrl = typeof u === 'string' ? u : null } catch { nodesUrl = null }
+  }
   let ataVersion = null
   try { ataVersion = typeof api.version === 'function' ? api.version() : null } catch { ataVersion = null }
   // Where it was resolved from, for the warnings that name it.
@@ -418,6 +424,7 @@ async function loadAta() {
     compiledStandard,
     ir,
     kernelsUrl,
+    nodesUrl,
     irDefault,
     t,
   }

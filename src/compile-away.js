@@ -65,7 +65,7 @@ import zlib from 'node:zlib'
 import { createRequire } from 'node:module'
 import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
-import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid } from './error-use.js'
+import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid, readsOnlyNodeFields } from './error-use.js'
 import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
@@ -645,6 +645,45 @@ export async function tableFormsPay(forms, files, cost = TABLE_RUNTIME_COST) {
   for (const id of files || forms.keys()) { const f = forms.get(id); if (f) { modules.push(f.modules); plans.push(f.plans); calls += f.calls } }
   if (calls === 0) return { pays: false, saving: 0, calls: 0 }
   const saving = (await gzipSizeAsync(modules.join('\n'))) - (await gzipSizeAsync(plans.join('\n')))
+  return { pays: saving > cost, saving, calls }
+}
+// Whether the application's IR validators are smaller as the nodes form
+// (ata-validator/ir nodeModule): each scanned file rewritten as today and
+// with the nodes form, and the two compared gzipped for the files a page
+// loads together. `today` is what the transform writes otherwise: plans for
+// the files in `tableFiles`, written modules for the rest, so a page that
+// took plans is held to plans and their interpreter. The nodes form is
+// taken only where it saves more than its kernel costs a bundle,
+// NODES_RUNTIME_COST: the kernel's four node functions from
+// ata-validator/nodes, every check on, minified and gzipped (1,622 bytes,
+// esbuild 0.28, gzip level 9, on the 2.0 tree that added the form), and a
+// margin of 250 bytes for the difference between gzipping the sources and
+// gzipping the bundle, so a near tie stays on today's output.
+export const NODES_RUNTIME_COST = 1622 + 250
+// Each scanned file the nodes form changes: a Map of file -> { today,
+// nodes, calls, plans }, `plans` whether today's text has table plans.
+export function nodesForms(sources, ata, errorFields, smallFormats = false, tableFiles = null) {
+  const out = new Map()
+  if (!ata.ir || typeof ata.ir.nodeModule !== 'function') return out
+  for (const [code, id] of sources) {
+    const plans = !!(tableFiles && tableFiles.has(path.resolve(id)))
+    let m = null; let n = null
+    try { m = compileAway(code, id, ata, { sharedErrors: false, ir: true, table: plans, errorFields, smallFormats }) } catch {}
+    try { n = compileAway(code, id, ata, { sharedErrors: false, ir: true, table: false, nodes: true, errorFields, smallFormats }) } catch {}
+    if (!m || !n || m.code === n.code) continue
+    const calls = (n.code.match(/^const __ataCompiled\d+ = \(\(\) => \{\nconst [^\n]*__ataN_R\b/gm) || []).length
+    if (calls === 0) continue
+    out.set(id, { today: m.code, nodes: n.code, calls, plans: plans && /__ataK_table(?:Plain|Rich)\(/.test(m.code) })
+  }
+  return out
+}
+// Whether files that load together are smaller with the nodes form.
+export async function nodesFormsPay(forms, files, cost = NODES_RUNTIME_COST) {
+  const today = []; const nodes = []; let calls = 0; let plans = false; let plansLeft = false
+  for (const id of files || forms.keys()) { const f = forms.get(id); if (f) { today.push(f.today); nodes.push(f.nodes); calls += f.calls; plans = plans || f.plans; plansLeft = plansLeft || /__ataK_table(?:Plain|Rich)\(/.test(f.nodes) } }
+  if (calls === 0) return { pays: false, saving: 0, calls: 0 }
+  // Plans that all leave take their interpreter with them.
+  const saving = (await gzipSizeAsync(today.join('\n'))) + (plans && !plansLeft ? TABLE_RUNTIME_COST : 0) - (await gzipSizeAsync(nodes.join('\n')))
   return { pays: saving > cost, saving, calls }
 }
 export async function tablePays(sources, ata, cost = TABLE_RUNTIME_COST) {
@@ -1248,6 +1287,11 @@ function rewrite(code, id, ata, options) {
   // interpreter (lib/ir/table.mjs) where one exists; decided for the whole
   // application by tablePays below.
   const table = options && options.table === true
+  // `nodes`: write an IR validator whose errors are read through instancePath
+  // and message alone (or not at all) as the nodes form, a line of calls to
+  // the shared kernel of ata-validator/nodes (ata-validator/ir nodeModule);
+  // decided for the files a page loads together by nodesFormsPay below.
+  const nodes = options && options.nodes === true
   // A written module names the smaller check of a format where ata-validator
   // has one (specialize's smallFormats, from 1.64.0; an older one ignores it).
   const smallFormats = !!(options && options.smallFormats === true)
@@ -1493,6 +1537,9 @@ function rewrite(code, id, ata, options) {
   // Under the `ir` option: the helpers of ata-validator/kernels the file's IR
   // modules use, imported once under aliases.
   const irKernels = new Set()
+  // The kernel of the nodes form the file's nodes modules call, imported once
+  // under aliases from ata-validator/nodes.
+  const nodeKernels = new Set()
   // A module with format holes (ata-validator/ir `holes`) is a function of
   // the caller's formats object: it binds them with setFormats() and returns
   // the validator, and the call that replaces `new Validator(...)` hands it
@@ -1517,6 +1564,20 @@ function rewrite(code, id, ata, options) {
     const ret = validOnly ? '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }' : verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'
     if (holes) { placeOnce(index, `const __ataCompiled${index} = (F) => {\n${alias}${body}\nsetFormats(F);\nreturn ${ret};\n};\n`); return }
     placeOnce(index, `const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${ret};\n})();\n`)
+  }
+  // A module of the nodes form: the kernel's names and the format checks it
+  // takes from ata-validator/kernels, each the file's import under an alias.
+  const placeNodes = (index, src) => {
+    const lines = src.split('\n')
+    const own = /^import \{([^}]*)\} from "ata-validator\/nodes"$/.exec(lines[0])
+    const k = lines[1] ? /^import \{([^}]*)\} from "ata-validator\/kernels"$/.exec(lines[1]) : null
+    const names = own ? own[1].split(',').filter(Boolean) : []
+    const fmts = k ? k[1].split(',').filter(Boolean) : []
+    for (const n of names) nodeKernels.add(n)
+    for (const n of fmts) irKernels.add(n)
+    const body = lines.slice((own ? 1 : 0) + (k ? 1 : 0)).join('\n').replace(/^export const /m, 'const ')
+    const alias = [...names.map((n) => `${n} = __ataN_${n}`), ...fmts.map((n) => `${n} = __ataK_${n}`)]
+    placeOnce(index, `const __ataCompiled${index} = (() => {\n${alias.length ? `const ${alias.join(', ')};\n` : ''}${body}\nreturn { validate, isValidObject: isValid };\n})();\n`)
   }
   // A table plan: data and the kernels it names, each read as the import the
   // file gets (__ataK_), outside string literals; no aliases to repeat per
@@ -1570,6 +1631,18 @@ function rewrite(code, id, ata, options) {
     if (typeof written === 'boolean') entry.options = { ...(entry.options || {}), useDefaults: written }
     options.verifying.set(key, entry)
   }
+  // `verify` holds a nodes module itself against the runtime: what the page
+  // runs, compared on the fields the form gives (each error's instancePath
+  // and message, in order), the verdict and the document afterwards.
+  const holdNodes = (schema, at, src, written) => {
+    if (!(options && options.verifying instanceof Map) || !ata.kernelsUrl || !ata.nodesUrl) return
+    const base = `${id}:${at && at.loc ? at.loc.start.line : '?'}`
+    let key = base
+    for (let n = 2; options.verifying.has(key); n++) key = `${base}#${n}`
+    const entry = { schema, fields: ['instancePath', 'message'], src: src.replace(/(['"])ata-validator\/kernels\1/g, () => JSON.stringify(ata.kernelsUrl)).replace(/(['"])ata-validator\/nodes\1/g, () => JSON.stringify(ata.nodesUrl)) }
+    if (typeof written === 'boolean') entry.options = { useDefaults: written }
+    options.verifying.set(key, entry)
+  }
   // `written`: the useDefaults the call wrote, for the runtime verify builds.
   // `use`: what the call site provably does with the module, passed to
   // specialize where this ata-validator writes such modules (irWritesOnly),
@@ -1610,7 +1683,14 @@ function rewrite(code, id, ata, options) {
     try { k = JSON.stringify(schema) } catch { return 2 }
     return sites.get(k) || 0
   }
-  const irFor = (schema, opts, verdictOnly, at, built = null, written = undefined, use = null) => {
+  const irFor = (schema, opts, verdictOnly, at, built = null, written = undefined, use = null, nodesOk = false) => {
+    // The nodes form, where the file takes it and the call site reads of its
+    // errors only what the form gives. A schema it refuses is written below.
+    if (nodes && nodesOk && !built && typeof ata.ir.nodeModule === 'function') {
+      let r = null
+      try { r = ata.ir.nodeModule(schema, { useDefaults: opts.useDefaults === true, assertFormat: opts.assertFormat !== false }) } catch { r = null }
+      if (r && r.source) { holdNodes(schema, at, r.source, written); return { src: r.source, nodes: true, place: (i, x) => placeNodes(i, x) } }
+    }
     const one = use && !built && irWritesOnly(ata.ir) && siteCount(schema) <= 1 ? use : null
     const fields = one && one.fields && opts && opts.richErrors === false ? { fields: one.fields } : {}
     const shape = one && one.only === 'isValid' ? { only: 'isValid' } : { verdict: true, ...fields }
@@ -2061,11 +2141,15 @@ function rewrite(code, id, ata, options) {
         // through `valid` alone. The error fields stay: what a file reads of
         // each error is not followed here.
         const use = callsOnly || validOnly ? { only: 'isValid' } : null
-        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: fillsFor(unasked, opts.useDefaults), assertFormat: opts.assertFormat !== false }, callsOnly, expr, built, opts.useDefaults, use)
+        // The nodes form gives each error's instancePath and message and
+        // nothing else: a call site that reads more, or hands its results to
+        // code the build does not follow, keeps the written module.
+        const nodesOk = nodes && (callsOnly || validOnly || (errorFields !== 'all' && binding.validateCalls.length > 0 && readsOnlyNodeFields(binding.validateCalls, scan)))
+        const ir = irFor(schema, { richErrors: opts.richErrors !== false, useDefaults: fillsFor(unasked, opts.useDefaults), assertFormat: opts.assertFormat !== false }, callsOnly, expr, built, opts.useDefaults, use, nodesOk)
         if (ir) {
           const index = modules.length
           // A table plan runs on one interpreter that has its errors anyway.
-          const verdictOnly = callsOnly || (validOnly && ir.place !== placeTable)
+          const verdictOnly = !ir.nodes && (callsOnly || (validOnly && ir.place !== placeTable))
           ir.place(index, ir.src, verdictOnly, validOnly && !callsOnly)
           if (verdictOnly) kinds.verdict++; else if (opts.richErrors === false) kinds.plain++; else kinds.errors++
           if (ir.holes) {
@@ -2273,6 +2357,7 @@ function rewrite(code, id, ata, options) {
   // compileSafe is the pattern engine a compact module with a pattern the
   // platform RegExp does not run takes from the runtime instead of embedding.
   if (irKernels.size) addImport(`import { ${[...irKernels].sort().map((n) => `${n} as __ataK_${n}`).join(', ')} } from 'ata-validator/kernels';\n`)
+  if (nodeKernels.size) addImport(`import { ${[...nodeKernels].sort().map((n) => `${n} as __ataN_${n}`).join(', ')} } from 'ata-validator/nodes';\n`)
   if (usesRuntime) addImport(`import { createErrors as _ataCreateErrors${usesSafeRe ? ', compileSafe as _ataCompileSafe' : ''} } from '${ERROR_RUNTIME}';\n`)
   if (virtualImports.length) addImport(virtualImports.join(''))
   if (webUse) {

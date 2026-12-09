@@ -1063,6 +1063,29 @@ slower per call than a module (445 against 22 ns on a valid order form), so
 `table: false` keeps modules everywhere, and `table: true` takes plans
 wherever they cover the schema.
 
+### `prefer`, the nodes form
+
+With ata-validator 2.0 a validator can also go out as the nodes form of
+ata-validator/ir: the schema as a line of calls to one kernel,
+`ata-validator/nodes`, that the page loads once. A page of many forms then
+pays for each form about what its schema weighs. The form gives each error's
+`instancePath` and `message` and nothing else, so the build takes it only for
+a validator whose errors the code reads through those two fields (or not at
+all), only for a schema the form covers, and only where it makes the files a
+page loads together smaller than what the build writes otherwise, the
+kernel counted at 1,622 bytes and a margin of 250. `verify` holds each nodes
+module itself against the runtime.
+
+A nodes module checks a document several times slower than a written one,
+so `prefer: 'auto'` (the default) takes it for a browser target only and a
+server keeps written modules; `prefer: 'bytes'` takes it on every target,
+`prefer: 'speed'` never. On pages of one to five forms whose errors are shown
+as messages (esbuild, minified, gzip level 9), the build kept what it wrote
+before on one and two forms and took the nodes form from three: 2,218 against
+2,225 bytes on three forms, 2,338 against 2,422 on four, 2,425 against 2,513
+on five. Forms with `const` or `additionalProperties: false`, which the form
+does not cover yet, keep their written modules or plans.
+
 ## How it works
 
 Output goes to disk, not to virtual modules. That is what makes the plugin
