@@ -655,11 +655,11 @@ export async function tableFormsPay(forms, files, cost = TABLE_RUNTIME_COST) {
 // took plans is held to plans and their interpreter. The nodes form is
 // taken only where it saves more than its kernel costs a bundle,
 // NODES_RUNTIME_COST: the kernel's four node functions from
-// ata-validator/nodes, every check on, minified and gzipped (1,622 bytes,
+// ata-validator/nodes, every check on, minified and gzipped (1,595 bytes,
 // esbuild 0.28, gzip level 9, on the 2.0 tree that added the form), and a
 // margin of 250 bytes for the difference between gzipping the sources and
 // gzipping the bundle, so a near tie stays on today's output.
-export const NODES_RUNTIME_COST = 1622 + 250
+export const NODES_RUNTIME_COST = 1595 + 250
 // Each scanned file the nodes form changes: a Map of file -> { today,
 // nodes, calls, plans }, `plans` whether today's text has table plans.
 export function nodesForms(sources, ata, errorFields, smallFormats = false, tableFiles = null) {
@@ -677,13 +677,15 @@ export function nodesForms(sources, ata, errorFields, smallFormats = false, tabl
   }
   return out
 }
-// Whether files that load together are smaller with the nodes form.
+// Whether files that load together are smaller with the nodes form. Where
+// today's text has plans, the interpreter they run on is not counted as
+// saved: another file of the same load may keep plans and with them the
+// interpreter, so the saving is the texts' alone and never overstated.
 export async function nodesFormsPay(forms, files, cost = NODES_RUNTIME_COST) {
-  const today = []; const nodes = []; let calls = 0; let plans = false; let plansLeft = false
-  for (const id of files || forms.keys()) { const f = forms.get(id); if (f) { today.push(f.today); nodes.push(f.nodes); calls += f.calls; plans = plans || f.plans; plansLeft = plansLeft || /__ataK_table(?:Plain|Rich)\(/.test(f.nodes) } }
+  const today = []; const nodes = []; let calls = 0
+  for (const id of files || forms.keys()) { const f = forms.get(id); if (f) { today.push(f.today); nodes.push(f.nodes); calls += f.calls } }
   if (calls === 0) return { pays: false, saving: 0, calls: 0 }
-  // Plans that all leave take their interpreter with them.
-  const saving = (await gzipSizeAsync(today.join('\n'))) + (plans && !plansLeft ? TABLE_RUNTIME_COST : 0) - (await gzipSizeAsync(nodes.join('\n')))
+  const saving = (await gzipSizeAsync(today.join('\n'))) - (await gzipSizeAsync(nodes.join('\n')))
   return { pays: saving > cost, saving, calls }
 }
 export async function tablePays(sources, ata, cost = TABLE_RUNTIME_COST) {

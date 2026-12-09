@@ -1073,17 +1073,20 @@ pays for each form about what its schema weighs. The form gives each error's
 a validator whose errors the code reads through those two fields (or not at
 all), only for a schema the form covers, and only where it makes the files a
 page loads together smaller than what the build writes otherwise, the
-kernel counted at 1,622 bytes and a margin of 250. `verify` holds each nodes
+kernel counted at 1,595 bytes and a margin of 250. `verify` holds each nodes
 module itself against the runtime.
 
 A nodes module checks a document several times slower than a written one,
 so `prefer: 'auto'` (the default) takes it for a browser target only and a
 server keeps written modules; `prefer: 'bytes'` takes it on every target,
 `prefer: 'speed'` never. On pages of one to five forms whose errors are shown
-as messages (esbuild, minified, gzip level 9), the build kept what it wrote
-before on one and two forms and took the nodes form from three: 2,218 against
-2,225 bytes on three forms, 2,338 against 2,422 on four, 2,425 against 2,513
-on five. Forms with `const` or `additionalProperties: false`, which the form
+as messages (esbuild, minified, gzip level 9), the build kept its written
+modules on one and two forms and took the nodes form on three, 2,189 against
+2,225 bytes. On four and five forms it kept the plans it takes there (2,422
+and 2,513 bytes), though the nodes form would have been 2,307 and 2,395: the
+comparison does not count the plans' interpreter as saved, since another file
+of the page may keep plans, so it stays on the side of what the build wrote
+before. Forms with `const` or `additionalProperties: false`, which the form
 does not cover yet, keep their written modules or plans.
 
 ## How it works

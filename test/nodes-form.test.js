@@ -136,6 +136,19 @@ describe('the nodes form', { skip }, () => {
     assert.doesNotMatch(a.out.code, /ata-validator\/nodes/)
   })
 
+  it('a load whose files took plans is not credited with the interpreter: another file of it may keep plans', async () => {
+    const names = Object.keys(FORMS)
+    const file = path.join(dir, `plans-${n++}.mjs`)
+    const code = readMessages(names)
+    await fsp.writeFile(file, code)
+    const forms = nodesForms([[code, file]], ata, undefined, true, new Set([path.resolve(file)]))
+    const f = forms.get(file)
+    assert.ok(f && /__ataK_table(?:Plain|Rich)\(/.test(f.today), 'today the file has plans')
+    const pay = await nodesFormsPay(forms, null)
+    const gz = (t) => zlib.gzipSync(t).length
+    assert.equal(pay.saving, gz(f.today) - gz(f.nodes), 'the saving is the two texts\' difference alone')
+  })
+
   it('the decision: one form stays as it was, five forms take the nodes form, and the choice is never the larger bundle', async () => {
     const { build } = await import('esbuild')
     const page = async (names) => {
