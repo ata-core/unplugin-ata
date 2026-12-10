@@ -1076,7 +1076,7 @@ page loads together smaller than what the build writes otherwise, the
 kernel counted at 1,595 bytes and a margin of 250. `verify` holds each nodes
 module itself against the runtime.
 
-A nodes module checks a document several times slower than a written one,
+A nodes module checks a document more slowly than a written one,
 so `prefer: 'auto'` (the default) takes it for a browser target only and a
 server keeps written modules; `prefer: 'bytes'` takes it on every target,
 `prefer: 'speed'` never. On pages of one to five forms whose errors are shown

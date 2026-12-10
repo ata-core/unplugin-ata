@@ -65,8 +65,8 @@ export interface Options {
    * Bytes or speed. A validator whose errors the code reads only through
    * `instancePath` and `message` (or not at all) can go out as the nodes form
    * of ata-validator/ir: a line of calls to one kernel the page loads once,
-   * which keeps a page of many schemas small and checks a document several
-   * times slower than a written module. 'auto' (the default) takes it for a
+   * which keeps a page of many schemas small and checks a document more
+   * slowly than a written module. 'auto' (the default) takes it for a
    * browser target only, and only for the files a page loads together where
    * it makes them smaller than what the build writes otherwise; a server
    * target keeps written modules. 'bytes' takes it on every target where it
