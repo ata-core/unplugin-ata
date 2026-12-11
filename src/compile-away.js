@@ -655,11 +655,11 @@ export async function tableFormsPay(forms, files, cost = TABLE_RUNTIME_COST) {
 // took plans is held to plans and their interpreter. The nodes form is
 // taken only where it saves more than its kernel costs a bundle,
 // NODES_RUNTIME_COST: the kernel's four node functions from
-// ata-validator/nodes, every check on, minified and gzipped (2,913 bytes,
+// ata-validator/nodes, every check on, minified and gzipped (2,784 bytes,
 // esbuild 0.28, gzip level 9, on ata perf/nodes-coverage), and a
 // margin of 250 bytes for the difference between gzipping the sources and
 // gzipping the bundle, so a near tie stays on today's output.
-export const NODES_RUNTIME_COST = 2913 + 250
+export const NODES_RUNTIME_COST = 2784 + 250
 // Each scanned file the nodes form changes: a Map of file -> { today,
 // nodes, calls, plans }, `plans` whether today's text has table plans.
 export function nodesForms(sources, ata, errorFields, smallFormats = false, tableFiles = null) {

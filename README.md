@@ -1073,7 +1073,7 @@ pays for each form about what its schema weighs. The form gives each error's
 a validator whose errors the code reads through those two fields (or not at
 all), only for a schema the form covers, and only where it makes the files a
 page loads together smaller than what the build writes otherwise, the
-kernel counted at 2,913 bytes (`ata-validator/nodes` with every check) and a
+kernel counted at 2,784 bytes (`ata-validator/nodes` with every check) and a
 margin of 250. `verify` holds each nodes module itself against the runtime.
 
 A nodes module checks a document more slowly than a written one,
