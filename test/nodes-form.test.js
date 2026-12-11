@@ -121,7 +121,7 @@ describe('the nodes form', { skip }, () => {
   })
 
   it('a schema the form refuses is written as before', async () => {
-    const closed = { ...FORMS.login, additionalProperties: false }
+    const closed = { ...FORMS.login, unevaluatedProperties: false }
     const code = `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(closed)})\nexport const run = (d) => v.validate(d).errors?.map((e) => e.message)\n`
     const { out, rewritten, original } = await load(code, { nodes: true })
     assert.doesNotMatch(out.code, /ata-validator\/nodes/)

@@ -1073,21 +1073,21 @@ pays for each form about what its schema weighs. The form gives each error's
 a validator whose errors the code reads through those two fields (or not at
 all), only for a schema the form covers, and only where it makes the files a
 page loads together smaller than what the build writes otherwise, the
-kernel counted at 1,595 bytes and a margin of 250. `verify` holds each nodes
-module itself against the runtime.
+kernel counted at 2,743 bytes (`ata-validator/nodes` with every check) and a
+margin of 250. `verify` holds each nodes module itself against the runtime.
 
 A nodes module checks a document more slowly than a written one,
 so `prefer: 'auto'` (the default) takes it for a browser target only and a
 server keeps written modules; `prefer: 'bytes'` takes it on every target,
-`prefer: 'speed'` never. On pages of one to five forms whose errors are shown
-as messages (esbuild, minified, gzip level 9), the build kept its written
-modules on one and two forms and took the nodes form on three, 2,189 against
-2,225 bytes. On four and five forms it kept the plans it takes there (2,422
-and 2,513 bytes), though the nodes form would have been 2,307 and 2,395: the
-comparison does not count the plans' interpreter as saved, since another file
-of the page may keep plans, so it stays on the side of what the build wrote
-before. Forms with `const` or `additionalProperties: false`, which the form
-does not cover yet, keep their written modules or plans.
+`prefer: 'speed'` never. Because the page carries the whole kernel, a few small
+forms stay on what the build wrote before: on pages of one to five sign-in,
+contact, address and profile forms (esbuild, minified, gzip level 9) the build
+kept its written modules or plans on every page, where the nodes form would
+have been 3,092 to 3,523 bytes against 1,268 to 2,671. Five forms with more
+fields, number bounds, patterns and formats took it: 4,045 against 5,493
+bytes (`test/nodes-form.test.js`). A server that wants the form for a whole set
+of schemas, kernel written for those schemas alone, uses `ata build --mode
+nodes` of ata-validator.
 
 ## How it works
 
