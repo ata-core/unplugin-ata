@@ -398,6 +398,63 @@ export function zodFor (file, source, kind) {
 
 // A value of each kind a form can hand a field, and values that pass a leaf.
 const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x', 'abc123', 'user_name', 'Abcdef1!', 'Passw0rd!', '123456', '1234567890', '42', ' 7 ', '1e3', '2024-01-01', 'https://example.com', '+15555550100', '  ab ', ' A@B.CO ', 'ABC', 'Stra\u00dfe', 'abcdefghijklmnopqrstuvwxyz0123456789', 'a@b.co', 'A1b2c3d4', '12345', '123e4567-e89b-42d3-a456-426614174000', 0, 1, -1, 0.5, 17, 18, 100, 1e9, 2 ** 60, NaN, Infinity, true, false, [], ['a'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], {}, { length: 1 }, { length: 99 }, new Date(0)]
+// Strings a regex() of a field may match, for a field no value of the pool
+// passes: the pattern read as literal characters, single-character atoms
+// (a class, `.`, an escape such as \d), groups with alternatives (the first
+// is taken), the anchors ^ and $, and quantifiers. Each quantified part is
+// written at its least count, then at counts raised step by step and kept
+// within its bounds, so a length check beside the pattern can be met. Empty
+// for anything else (a lookaround, a back reference, \b). These are only
+// candidates: the field's own safeParse decides, and the build's check then
+// holds the plan to zod as for any other sample.
+const ONE = 'aA0zZ9-_ .@+#/:'
+function patternSamples (re) {
+  const src = re.source; const flags = re.flags.replace(/[gy]/g, ''); let i = 0
+  const fail = () => { throw ONE }
+  const one = (atom) => { const r = new RegExp(`^(?:${atom})$`, flags); for (const c of ONE) if (r.test(c)) return { lit: c }; return fail() }
+  function alt () { const first = seq(); while (src[i] === '|') { i++; seq() } return first }
+  function seq () {
+    const items = []
+    while (i < src.length && src[i] !== '|' && src[i] !== ')') {
+      let node; const c = src[i]
+      if (c === '^' || c === '$') { i++; continue }
+      if (c === '(') {
+        i++
+        if (src[i] === '?') { if (src[i + 1] !== ':') fail(); i += 2 }
+        node = alt(); if (src[i] !== ')') fail(); i++
+      } else if (c === '[') {
+        let j = i + 1; if (src[j] === '^') j++; if (src[j] === ']') j++
+        while (j < src.length && src[j] !== ']') j += src[j] === '\\' ? 2 : 1
+        if (j >= src.length) fail()
+        node = one(src.slice(i, j + 1)); i = j + 1
+      } else if (c === '\\') {
+        const e = src[i + 1]
+        if (e === undefined || /[bB1-9kc]/.test(e)) fail()
+        let len = 2
+        if (e === 'x') len = 4
+        else if (e === 'u') len = src[i + 2] === '{' ? src.indexOf('}', i) - i + 1 : 6
+        else if (e === 'p' || e === 'P') len = src.indexOf('}', i) - i + 1
+        if (len < 2) fail()
+        node = one(src.slice(i, i + len)); i += len
+      } else if ('*+?{}'.includes(c)) fail()
+      else { node = c === '.' ? one('.') : { lit: c }; i++ }
+      let min = 1; let max = 1; const q = src[i]
+      if (q === '*' || q === '+' || q === '?') { min = q === '+' ? 1 : 0; max = q === '?' ? 1 : Infinity; i++ } else if (q === '{') {
+        const m = /^\{(\d+)(,(\d*))?\}/.exec(src.slice(i)); if (!m) fail()
+        min = +m[1]; max = m[2] === undefined ? min : m[3] === '' ? Infinity : +m[3]; i += m[0].length
+      }
+      if (min !== 1 || max !== 1) { if (src[i] === '?') i++; node = { rep: node, min, max } }
+      items.push(node)
+    }
+    return { seq: items }
+  }
+  const write = (n, k) => n.lit !== undefined ? n.lit : n.seq ? n.seq.map((x) => write(x, k)).join('') : write(n.rep, k).repeat(Math.min(n.max, Math.max(n.min, k)))
+  let tree
+  try { tree = alt(); if (i !== src.length) return [] } catch (e) { if (e === ONE) return []; throw e }
+  return [...new Set([0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64].map((k) => write(tree, k)))]
+}
+const regexSamples = (def) => def.type === 'string' ? (def.checks || []).map((c) => c._zod.def).filter((d) => d.check === 'string_format' && d.pattern instanceof RegExp).flatMap((d) => patternSamples(d.pattern)) : []
+
 // An object that is not a plain one is written with what it inherits, so a
 // prototype an answer should not have is a difference like any other.
 const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefined' : typeof v === 'number' && !Number.isFinite(v) ? '\u0000' + String(v) : v !== null && typeof v === 'object' && !Array.isArray(v) && k !== '\u0000proto' && Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null ? { '\u0000proto': Object.getPrototypeOf(v), ...v } : v)
@@ -430,7 +487,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
       arrays.push({ ip, item, n, min, max })
       return Array.from({ length: n }, () => copyOf(item))
     }
-    const candidates = def.type === 'enum' ? Object.values(def.entries) : def.type === 'literal' ? def.values : POOL
+    const candidates = def.type === 'enum' ? Object.values(def.entries) : def.type === 'literal' ? def.values : POOL.concat(regexSamples(def))
     const ok = candidates.find((c) => c !== undefined && node.safeParse(c).success)
     if (ok === undefined && !optional) throw new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`)
     leaves.push(ip)
