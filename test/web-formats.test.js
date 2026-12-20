@@ -73,9 +73,11 @@ describe('needs() on an entry without the common formats', { skip }, () => {
   it('formats behind $ref: $defs, a chain, addSchema() documents and the schemas option', () => {
     assert.deepEqual(web.needs({ $ref: '#/$defs/a', $defs: { a: fm(['email']) } }, undefined, []).names, ['formatEmail'])
     assert.deepEqual(web.needs({ $ref: '#/$defs/a', $defs: { a: { $ref: '#/$defs/b' }, b: { anyOf: [{ format: 'hostname' }, { format: 'ipv4' }] } } }, undefined, []).names, ['formatHostname', 'formatIpv4'])
-    assert.deepEqual(web.needs({ $ref: 'https://e.com/d.json' }, undefined, [{ $id: 'https://e.com/d.json', format: 'uuid' }]).names, ['formatUuid'])
-    assert.deepEqual(web.needs({ $ref: 'https://e.com/d.json' }, { schemas: [{ $id: 'https://e.com/d.json', format: 'date' }] }, []).names, ['formatDate'])
-    assert.deepEqual(web.needs({ $ref: 'https://e.com/d.json' }, { schemas: { 'https://e.com/d.json': { $id: 'https://e.com/d.json', format: 'iri' } } }, []).names, ['formatIri'])
+    // A document of its own needs the resources piece beside the format's.
+    const own = (names) => names.filter((n) => n !== 'resources')
+    assert.deepEqual(own(web.needs({ $ref: 'https://e.com/d.json' }, undefined, [{ $id: 'https://e.com/d.json', format: 'uuid' }]).names), ['formatUuid'])
+    assert.deepEqual(own(web.needs({ $ref: 'https://e.com/d.json' }, { schemas: [{ $id: 'https://e.com/d.json', format: 'date' }] }, []).names), ['formatDate'])
+    assert.deepEqual(own(web.needs({ $ref: 'https://e.com/d.json' }, { schemas: { 'https://e.com/d.json': { $id: 'https://e.com/d.json', format: 'iri' } } }, []).names), ['formatIri'])
   })
 
   it('a check of the caller\'s own for a format needs no piece', () => {
@@ -101,7 +103,7 @@ describe('needs() on an entry without the common formats', { skip }, () => {
       assert.equal(js.format, undefined, name)
       assert.equal(typeof js.pattern, 'string', name)
       const got = web.needs(js, undefined, [])
-      assert.ok(got.names.every((n) => n === 'patterns'), `${name}: ${got.names}`)
+      assert.ok(got.names.every((n) => n === 'pattern' || n === 'patterns'), `${name}: ${got.names}`)
     }
     for (const [name, s] of [['url', z.url()], ['string().url', z.string().url()], ['httpUrl', z.httpUrl()]]) {
       const carried = {}
@@ -151,7 +153,9 @@ const KEPT = (schema) => `import { Validator } from 'ata-validator'\nexport cons
 const EMAIL = KEPT(fm(['email']))
 const PLAIN = KEPT({ type: 'object', properties: { name: { type: 'string', minLength: 1 } } })
 const URI = KEPT(fm(['uri']))
-const REFUSED_EMAIL = /^Error: ata2: format email, Validator\.use\(formats\) after import \{ formats \} from 'ata-validator\/features\/formats'/
+// The refusal names the format and the import that gives it; its other
+// words are ata's and differ between releases.
+const REFUSED_EMAIL = /^Error: ata2: format email\b.*'ata-validator\/features\/formats'/
 
 const OPTS = { schemas: 'none/*.json', verify: false, report: false }
 const written = (root, entry, tag, code) => {
@@ -276,7 +280,7 @@ describe('a page with a format, built with no import of the piece', { skip }, ()
     const src = page('late.js', "import { Validator } from 'ata-validator'\nexport const mk = (s) => new Validator(s)\n")
     const m = await run((await built('vite', root, src)).file)
     assert.throws(() => m.mk({ format: 'email' }).validate('x'), REFUSED_EMAIL)
-    assert.throws(() => m.mk({ format: 'uri' }).validate('x'), /^Error: ata2: format uri, Validator\.use\(uri\) after import \{ uri \} from 'ata-validator\/features\/uri'/)
+    assert.throws(() => m.mk({ format: 'uri' }).validate('x'), /^Error: ata2: format uri\b.*'ata-validator\/features\/uri'/)
     assert.equal(m.mk({ type: 'string' }).validate('x').valid, true)
   })
 

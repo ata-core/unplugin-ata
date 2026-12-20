@@ -171,10 +171,11 @@ describe('needs(): what the web entry asks for', { skip }, () => {
       if (got.refused !== undefined) continue
       // IDNA2008 stands in as a check of the caller's for an idn name whose
       // piece is registered, as the page's import gives it.
-      assert.equal(builds(got.names, schema, options, docs || [], got.idna), true, JSON.stringify(schema).slice(0, 200))
+      const idnFor = (names) => got.idna.filter((n) => names.includes(featureOf(n)))
+      assert.equal(builds(got.names, schema, options, docs || [], idnFor(got.names)), true, JSON.stringify(schema).slice(0, 200))
       for (const n of got.names) {
         const rest = got.names.filter((x) => x !== n)
-        const r = builds(rest, schema, options, docs || [], got.idna)
+        const r = builds(rest, schema, options, docs || [], idnFor(rest))
         assert.ok(typeof r === 'string' && r.startsWith('ata2:'), `${n} withheld from ${JSON.stringify(schema).slice(0, 200)}: ${r}`)
         withheld++
       }
