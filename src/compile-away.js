@@ -2262,7 +2262,14 @@ function rewrite(code, id, ata, options) {
     // richErrors registered would give every validator of the bundle the
     // rich error fields: left to the page, which is refused where it asks.
     if (webPlan.names.includes('richErrors')) { webPlan.names = webPlan.names.filter((n) => n !== 'richErrors'); webPlan.refused.push({ line: null, reason: 'richErrors, which registered would give every validator of the bundle the rich error fields' }) }
-    webPlan.names = webPlan.names.filter((n) => web.files.has(n))
+    // A piece the copy does not export cannot be imported: named in the
+    // report, never dropped without a word, since the page is refused where
+    // it asks for it.
+    const missing = webPlan.names.filter((n) => !web.files.has(n))
+    if (missing.length) {
+      webPlan.names = webPlan.names.filter((n) => web.files.has(n))
+      webPlan.refused.push({ line: null, reason: `${missing.map((n) => 'ata-validator/features/' + n).join(', ')}, which the ata-validator this file resolves does not export` })
+    }
     // ataResolver from a package that resolves another ata-validator: the
     // resolver around a Validator of the file's own, as ataResolver builds
     // it, where @hookform/resolvers and react-hook-form resolve from here.

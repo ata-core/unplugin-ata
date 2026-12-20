@@ -37,12 +37,18 @@ export const IDNA_SPECIFIER = 'ata-validator/idna'
 // for ata: that costs the import, never an answer.
 const IDN_FORMATS = ['idn-hostname', 'idn-email']
 export function needsIdna(schema, options, docs) {
-  if (options && options.assertFormat === false) return false
+  return idnFormats(schema, options, docs).length > 0
+}
+
+// The idn formats needsIdna() finds, by name. Both where the schema cannot be
+// written as JSON text, so that the page gets the import.
+export function idnFormats(schema, options, docs) {
+  if (options && options.assertFormat === false) return []
   let text
-  try { text = JSON.stringify([schema, docs, options && options.schemas]) || '' } catch { return true }
-  if (!text.includes('"format":"idn-')) return false
+  try { text = JSON.stringify([schema, docs, options && options.schemas]) || '' } catch { return IDN_FORMATS.slice() }
+  if (!text.includes('"format":"idn-')) return []
   const own = options && options.formats
-  return IDN_FORMATS.some((n) => text.includes('"format":"' + n + '"') && !(own && typeof own === 'object' && Object.hasOwn(own, n) && typeof own[n] === 'function'))
+  return IDN_FORMATS.filter((n) => text.includes('"format":"' + n + '"') && !(own && typeof own === 'object' && Object.hasOwn(own, n) && typeof own[n] === 'function'))
 }
 
 const copies = new Map()
@@ -179,12 +185,12 @@ export async function featureCoreFor(file) {
       const f = m[name] !== undefined ? m[name] : m.default && m.default[name]
       if (f && typeof f === 'object') features.set(name, f)
     }
-    // The check: the core in this process with every feature registered, so
-    // that a schema the core refuses for something no feature gives (a
-    // keyword its engine does not build, an option it does not know) keeps
-    // the module on the full entry. featuresFor() stops before the engine is
-    // built and does not see those.
-    try { C.Validator.use(...features.values()) } catch { return null }
+    // The check: the core in this process with every feature it takes
+    // registered, so that a schema the core refuses for something no feature
+    // gives (a keyword its engine does not build, an option it does not know)
+    // keeps the module on the full entry. A feature this core does not take
+    // (one for another entry) is left out, not counted as a broken copy.
+    for (const f of features.values()) { try { C.Validator.use(f) } catch {} }
     const check = (schema, options, schemas) => {
       const v = new C.Validator(schema, options)
       if (schemas) for (const s of schemas) v.addSchema(s)
@@ -199,12 +205,13 @@ export async function featureCoreFor(file) {
     const join = typeof F.joinFeatures === 'function'
       ? (...sets) => [...F.joinFeatures(...sets)].sort()
       : (...sets) => [...new Set(sets.flat())].sort()
-    // Whether this copy's Validator refuses an option by its name alone,
-    // as the 2.0 entries refuse every key they do not know ("ata2: option
-    // <name>", thrown by the constructor). Asked of the copy, so the answer
-    // is that version's.
+    // Whether this copy's Validator refuses an option by its name alone, as
+    // the 2.0 entries refuse every key they do not know. Asked of the copy's
+    // featuresFor() with the option set to false, which no piece is needed
+    // for: it throws only for a key the Validator does not know. Whether it
+    // throws is the answer; its wording is never read.
     const refuses = (key) => {
-      try { new C.Validator(true, { [key]: true }); return false } catch (e) { return typeof (e && e.message) === 'string' && e.message === 'ata2: option ' + key }
+      try { F.featuresFor(true, { [key]: false }); return false } catch { return true }
     }
     let version = null
     try { version = pkg.version || null } catch { version = null }

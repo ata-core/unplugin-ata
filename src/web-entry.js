@@ -1,14 +1,20 @@
-// ata-validator's 2.0 browser and worker entry (lib/core/entry.mjs), the
-// Validator a browser, workerd or edge-light build resolves `ata-validator`
-// to. It holds the engine alone: a schema that names a format (email, uri
-// and date-time included), a default under `useDefaults: true`, uniqueItems, a
-// pattern for the linear engine, an older dialect's spelling to fill
-// defaults in, or a meta-schema is refused on its first call ("ata2: ...")
-// until the page registers the piece with Validator.use(). Here the build
-// asks that entry, in the copy the file itself resolves, what each schema
-// it can read needs, and the file gets those pieces' imports and one
+// ata-validator's 2.0 browser and worker entry, the Validator a browser,
+// workerd or edge-light build resolves `ata-validator` to (the root export's
+// browser target, index.v2.browser.mjs). It holds the engine alone: a schema
+// that names a format, a default under `useDefaults: true`, uniqueItems, a
+// pattern, an older dialect's spelling or a meta-schema is refused on its
+// first call until the page registers the piece with Validator.use(). Here
+// the build asks the copy the file itself resolves what each schema it can
+// read needs, and the file gets those pieces' imports and one
 // Validator.use() (src/compile-away.js planWeb). The file's own import of
 // the Validator is left as written.
+//
+// The question goes to that copy's featuresFor() (`ata-validator/features`),
+// which ata documents as the pieces that entry needs registered, by the name
+// `ata-validator/features/<name>` exports each under. The build never reads a
+// refusal's wording: where featuresFor() throws, its message is shown to the
+// user as it is, and nothing is registered for that validator. Which file a
+// piece is, is read from the copy's package exports, never from a fixed path.
 //
 // A schema the build cannot read is not asked: such a page registers its
 // pieces itself, or builds its validator with `load()` from
@@ -17,8 +23,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads'
+import { idnFormats } from './feature-core.js'
 
-const ENTRY = 'lib/core/entry.mjs'
 const V2_BROWSER_ENTRY = 'index.v2.browser.mjs'
 
 function packageDir(file) {
@@ -48,27 +54,39 @@ function rootIsV2(root) {
   return typeof t === 'string' && path.posix.normalize(t.replace(/^\.\//, '')) === V2_BROWSER_ENTRY
 }
 
-// The pieces of a copy: every file of the folder behind `./features/*`, by
-// the name the page imports it under (`ata-validator/features/<name>`).
-function piecesOf(dir, pkg) {
-  const pattern = importTarget(pkg.exports['./features/*'])
-  if (!pattern || pattern.split('*').length !== 2) return null
-  const [pre, post] = pattern.split('*')
-  const folder = path.join(dir, pre.slice(0, pre.lastIndexOf('/') + 1))
-  const lead = pre.slice(pre.lastIndexOf('/') + 1)
-  try {
-    return fs.readdirSync(folder).filter((f) => f.startsWith(lead) && f.endsWith(post)).map((f) => {
-      const name = f.slice(lead.length, f.length - post.length)
-      return [name, path.join(dir, pre + name + post)]
-    })
-  } catch { return null }
+// The file a subpath of the package's exports names under the import
+// condition, as Node resolves it: the key itself where the exports list it,
+// else the pattern key whose part before the `*` is the longest that fits.
+// Null where none names an existing file.
+export function exportFile(dir, ex, sub) {
+  let target = null
+  if (Object.hasOwn(ex, sub)) target = importTarget(ex[sub])
+  else {
+    let best = null
+    for (const k of Object.keys(ex)) {
+      const star = k.indexOf('*')
+      if (star < 0 || k.indexOf('*', star + 1) >= 0) continue
+      const pre = k.slice(0, star)
+      const post = k.slice(star + 1)
+      if (sub.length > pre.length + post.length && sub.startsWith(pre) && sub.endsWith(post) && (best === null || pre.length > best.pre.length)) best = { k, pre, post }
+    }
+    if (best !== null) {
+      const t = importTarget(ex[best.k])
+      if (typeof t === 'string' && t.split('*').length === 2) target = t.replace('*', sub.slice(best.pre.length, sub.length - best.post.length))
+    }
+  }
+  if (typeof target !== 'string') return null
+  const file = path.join(dir, target)
+  return fs.existsSync(file) ? file : null
 }
 
 const copies = new Map()
 
 // The web entry of the copy `file` resolves: { dir, version, files, needs }.
-// Null where that copy has none (every 1.x release, and a 2.0 copy whose
-// root a browser build takes is not the 2.0 browser entry).
+// Null where that copy has none: every 1.x release, a 2.0 copy whose root a
+// browser build takes is not the 2.0 browser entry, and one without
+// `ata-validator/features`. `files.has(name)` says whether the copy exports
+// `ata-validator/features/<name>`.
 export function webEntryFor(file) {
   const dir = packageDir(file)
   if (dir === null) return null
@@ -76,10 +94,17 @@ export function webEntryFor(file) {
   let out = null
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
-    const entry = path.join(dir, ENTRY)
     const ex = pkg && pkg.exports && typeof pkg.exports === 'object' ? pkg.exports : null
-    const pieces = ex && rootIsV2(ex['.']) && fs.existsSync(entry) ? piecesOf(dir, pkg) : null
-    if (pieces) out = { dir, version: pkg.version || null, files: new Set(pieces.map(([n]) => n)), needs: asker(entry, pieces), sameAta }
+    const index = ex && rootIsV2(ex['.']) ? exportFile(dir, ex, './features') : null
+    if (index !== null) {
+      const known = new Map()
+      const has = (name) => {
+        if (typeof name !== 'string' || !/^\w+$/.test(name)) return false
+        if (!known.has(name)) known.set(name, exportFile(dir, ex, './features/' + name) !== null)
+        return known.get(name)
+      }
+      out = { dir, version: pkg.version || null, files: { has }, needs: asker(index), sameAta }
+    }
   } catch { out = null }
   copies.set(dir, out)
   return out
@@ -87,11 +112,13 @@ export function webEntryFor(file) {
 
 // needs(schema, options, docs): { names, idna } where `names` are the pieces
 // a Validator of the entry built from `schema` with `options`, and given
-// `docs` through addSchema(), needs registered, and `idna` the formats it
-// asks IDNA2008 for; or { refused: message } where the entry refuses the
-// schema for something no piece gives. Synchronous: the entry is asked in a
-// thread of its own (src/web-entry-worker.js), and this thread waits for the
-// answer.
+// `docs` through addSchema(), needs registered (the copy's featuresFor()),
+// and `idna` the idn formats it asserts with no check of the caller's, which
+// need IDNA2008 on the page (src/feature-core.js idnFormats); or
+// { refused: message } where featuresFor() throws, the message as it is.
+// Synchronous: featuresFor() runs in a thread of its own
+// (src/web-entry-worker.js), so that IDNA2008, which it loads on globalThis,
+// stays out of the build's process, and this thread waits for the answer.
 //
 // A thread that cannot start, throws or does not answer within WAIT_MS fails
 // the copy: every later question to it is refused at once, with the same
@@ -99,7 +126,7 @@ export function webEntryFor(file) {
 // written and the build reports them (src/index.js).
 const WAIT_MS = 10000
 const WORKER = new URL('./web-entry-worker.js', import.meta.url)
-function asker(entry, pieces, script = WORKER, wait = WAIT_MS) {
+function asker(index, script = WORKER, wait = WAIT_MS) {
   let worker = null
   let port = null
   let failed = null
@@ -109,8 +136,8 @@ function asker(entry, pieces, script = WORKER, wait = WAIT_MS) {
     if (worker === null) {
       const ch = new MessageChannel()
       // execArgv: none of the build's own flags (a loader, --inspect) for a
-      // thread that only imports the entry and its pieces.
-      try { worker = new Worker(script, { workerData: { entry, features: pieces, port: ch.port2 }, transferList: [ch.port2], execArgv: [] }) } catch (e) {
+      // thread that only imports the copy's featuresFor().
+      try { worker = new Worker(script, { workerData: { index, port: ch.port2 }, transferList: [ch.port2], execArgv: [] }) } catch (e) {
         ch.port1.close()
         failed = 'the entry could not be asked: ' + String(e && e.message)
         return { refused: failed }
@@ -135,10 +162,9 @@ function asker(entry, pieces, script = WORKER, wait = WAIT_MS) {
     try { worker.postMessage({ flag, question: { schema, options: o, formats, docs: docs || [] } }) } catch (e) { return { refused: String(e && e.message) } }
     const got = Atomics.wait(flag, 0, 0, wait) === 'timed-out' ? null : receiveMessageOnPort(port)
     if (got) {
-      // Where every query of the entry is one module (Bun), the thread holds
-      // what this question registered: the next question gets a new one.
-      if (got.message.shared) drop()
-      return got.message.answer
+      const a = got.message.answer
+      if (a && Array.isArray(a.names)) return { names: a.names, idna: idnFormats(schema, options, docs) }
+      return { refused: a && typeof a.refused === 'string' ? a.refused : 'the entry gave no answer the build reads' }
     }
     // A thread that did not answer is let go, with its port: a late answer
     // must not be read as the next question's.
