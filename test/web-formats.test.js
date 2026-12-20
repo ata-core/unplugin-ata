@@ -37,7 +37,10 @@ const featureOf = (name) => ('format-' + name).replace(/-./g, (m) => m[1].toUppe
 
 let dir = null
 let web = null
-if (V2 && fs.existsSync(path.join(V2, 'lib', 'core', 'entry.mjs'))) {
+// A 2.0 copy: its root export's browser target is the 2.0 browser entry,
+// read from its package.json, never from a file path inside it.
+const rootIsV2 = (dir) => { try { let n = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).exports['.']; while (n && typeof n === 'object') n = n.browser ?? n.import ?? n.default; return n === './index.v2.browser.mjs' } catch { return false } }
+if (V2 && rootIsV2(V2)) {
   dir = await fsp.mkdtemp(path.join(here, 'fixtures', 'tmp-wformats-'))
   const dest = path.join(dir, 'node_modules', 'ata-validator')
   fs.mkdirSync(dest, { recursive: true })
