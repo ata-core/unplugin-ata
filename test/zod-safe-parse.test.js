@@ -53,6 +53,29 @@ describe('safeParse compiled away: the plan against zod', () => {
     assert.ok(rejected > answers / 2 && rejected < answers, `${rejected} of ${answers} answers were rejections`)
     if (seed === 1) assert.ok(indexed >= 100, `only ${indexed} answers had an index in a path`)
   })
+  // A required field with a regex() that no fixed sample passes: the build
+  // writes a sample from the pattern, zod decides whether the field takes
+  // it, and the plan is then held to zod as any other. A pattern the build
+  // cannot write a sample for (a lookahead, a word boundary) is still left
+  // as written, with the reason.
+  it('a required field with regex(): a sample written from the pattern, and the same answers as zod', async () => {
+    const order = z.object({ email: z.email(), items: z.array(z.object({ sku: z.string().regex(/^[A-Z]{3}-[0-9]{4}$/), qty: z.int().min(1).max(99), note: z.string().max(200).optional() })).min(1).max(50), code: z.string().min(8).regex(/^(?:[a-f]|\d){2,}[-_.]x$/), zip: z.string().regex(/^\d{5}(-\d{4})?$/), coupon: z.string().regex(/^[A-Z0-9]{6,12}$/).optional() })
+    const plan = planZod(order)
+    const v = new ata.Validator(plan.json, { richErrors: false })
+    assert.equal(selfCheck(order, plan, (d) => v.validate(d)), null)
+    assert.equal(selfCheck(order, plan, (d) => v.validate(d), true), null)
+    const mine = RT.schema({ validate: (d) => v.validate(d) }, plan.table, plan.paths, plan.refines, plan.fns)
+    const good = { email: 'a@b.co', items: [{ sku: 'ABC-1234', qty: 2 }], code: 'aa00ff_x', zip: '12345' }
+    for (const d of [good, { ...good, items: [{ sku: 'abc-1234', qty: 2 }] }, { ...good, zip: '1234' }, { ...good, code: 'zz_x' }, { ...good, coupon: 'abc' }, { ...good, coupon: 'ABCDEF' }, {}, ...ROOTS]) {
+      assert.equal(show(read(mine.safeParse(clone(d)))), show(read(order.safeParse(clone(d)))), `on ${show(d)}`)
+    }
+    for (const re of [/^(?=.*\d)[a-z0-9]{8}$/, /^\bQ[a-z]{3}\b$/]) {
+      const s = z.object({ f: z.string().regex(re) })
+      const p = planZod(s)
+      const w = new ata.Validator(p.json, { richErrors: false })
+      assert.throws(() => selfCheck(s, p, (d) => w.validate(d)), (e) => e instanceof ZodRefused && /f: the build has no sample value/.test(e.message), String(re))
+    }
+  })
   it('flattens an error as zod does, a field named like a method of every object included', () => {
     // The keys come from a refine's path: a field of those names is one zod
     // reads from the prototype of what it is given, and such a schema is
