@@ -134,11 +134,12 @@ describe('zod', () => {
     }
     await fs.writeFile(file, src)
     assert.ok(sizes.compiled < 4096, `compiled page ${sizes.compiled} B gz`)
-    // Three times, not ten: on ata-validator 2.0 the entry a browser build
+    // Twice, not ten: on ata-validator 2.0 the entry a browser build
     // resolves is the 2.0 one. This page measured 26,456 B on its full entry
-    // against 3,915 compiled, and 9,889 B on the browser entry that holds the
-    // engine alone (perf/web-size) against 2,767.
-    assert.ok(sizes.runtime > 3 * sizes.compiled, `runtime page ${sizes.runtime} B gz against ${sizes.compiled}`)
+    // against 3,915 compiled, 9,889 B on the browser entry that holds the
+    // engine alone (perf/web-size) against 2,767, and 6,168 B against 2,753
+    // on 2.0.0-rc.2, whose browser entry is the keyword-table core.
+    assert.ok(sizes.runtime > 2 * sizes.compiled, `runtime page ${sizes.runtime} B gz against ${sizes.compiled}`)
     console.log(`    one validator on a page built without the plugin, gzipped: ${sizes.compiled} B compiled, ${sizes.runtime} B as new Validator`)
   })
 
