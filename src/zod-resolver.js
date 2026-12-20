@@ -404,14 +404,20 @@ const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x',
 // is taken), the anchors ^ and $, and quantifiers. Each quantified part is
 // written at its least count, then at counts raised step by step and kept
 // within its bounds, so a length check beside the pattern can be met. Empty
-// for anything else (a lookaround, a back reference, \b). These are only
-// candidates: the field's own safeParse decides, and the build's check then
-// holds the plan to zod as for any other sample.
+// for anything else (a lookaround, a back reference, \b), for a count over
+// SAMPLE_MAX, and a sample over SAMPLE_MAX characters is not written. These
+// are only candidates: the field's own safeParse decides, and the build's
+// check then holds the plan to zod as for any other sample.
 const ONE = 'aA0zZ9-_ .@+#/:'
+const SAMPLE_MAX = 1024
 function patternSamples (re) {
+  try { return samplesOf(re) } catch { return [] }
+}
+function samplesOf (re) {
   const src = re.source; const flags = re.flags.replace(/[gy]/g, ''); let i = 0
   const fail = () => { throw ONE }
-  const one = (atom) => { const r = new RegExp(`^(?:${atom})$`, flags); for (const c of ONE) if (r.test(c)) return { lit: c }; return fail() }
+  // A character the atom matches: one of ONE, or one the atom itself writes.
+  const one = (atom) => { const r = new RegExp(`^(?:${atom})$`, flags); for (const c of ONE + atom.replace(/[\\[\]^-]/g, '')) if (r.test(c)) return { lit: c }; return fail() }
   function alt () { const first = seq(); while (src[i] === '|') { i++; seq() } return first }
   function seq () {
     const items = []
@@ -435,23 +441,36 @@ function patternSamples (re) {
         else if (e === 'u') len = src[i + 2] === '{' ? src.indexOf('}', i) - i + 1 : 6
         else if (e === 'p' || e === 'P') len = src.indexOf('}', i) - i + 1
         if (len < 2) fail()
-        node = one(src.slice(i, i + len)); i += len
+        // An escaped character that is not a class stands for itself.
+        const hex = e === 'x' || e === 'u' ? src.slice(i + 2, i + len).replace(/[{}]/g, '') : null
+        node = hex !== null ? (/^[0-9a-fA-F]+$/.test(hex) ? { lit: String.fromCodePoint(parseInt(hex, 16)) } : fail()) : /[dDwWsSpPnrtfv0]/.test(e) ? one(src.slice(i, i + len)) : /[A-Za-z0-9]/.test(e) ? fail() : { lit: e }
+        i += len
       } else if ('*+?{}'.includes(c)) fail()
       else { node = c === '.' ? one('.') : { lit: c }; i++ }
       let min = 1; let max = 1; const q = src[i]
       if (q === '*' || q === '+' || q === '?') { min = q === '+' ? 1 : 0; max = q === '?' ? 1 : Infinity; i++ } else if (q === '{') {
         const m = /^\{(\d+)(,(\d*))?\}/.exec(src.slice(i)); if (!m) fail()
         min = +m[1]; max = m[2] === undefined ? min : m[3] === '' ? Infinity : +m[3]; i += m[0].length
+        if (min > SAMPLE_MAX) fail()
       }
       if (min !== 1 || max !== 1) { if (src[i] === '?') i++; node = { rep: node, min, max } }
       items.push(node)
     }
     return { seq: items }
   }
-  const write = (n, k) => n.lit !== undefined ? n.lit : n.seq ? n.seq.map((x) => write(x, k)).join('') : write(n.rep, k).repeat(Math.min(n.max, Math.max(n.min, k)))
-  let tree
-  try { tree = alt(); if (i !== src.length) return [] } catch (e) { if (e === ONE) return []; throw e }
-  return [...new Set([0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64].map((k) => write(tree, k)))]
+  const write = (n, k) => {
+    let out
+    if (n.lit !== undefined) out = n.lit
+    else if (n.seq) out = n.seq.map((x) => write(x, k)).join('')
+    else { const part = write(n.rep, k); const times = Math.min(n.max, Math.max(n.min, k)); if (part.length * times > SAMPLE_MAX) fail(); out = part.repeat(times) }
+    if (out.length > SAMPLE_MAX) fail()
+    return out
+  }
+  const tree = alt()
+  if (i !== src.length) return []
+  const out = new Set()
+  for (const k of [0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 64]) { try { out.add(write(tree, k)) } catch (e) { if (e !== ONE) throw e } }
+  return [...out]
 }
 const regexSamples = (def) => def.type === 'string' ? (def.checks || []).map((c) => c._zod.def).filter((d) => d.check === 'string_format' && d.pattern instanceof RegExp).flatMap((d) => patternSamples(d.pattern)) : []
 
