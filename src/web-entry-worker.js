@@ -3,9 +3,8 @@
 // which pieces a schema needs on that copy's 2.0 browser and worker entry.
 //
 // featuresFor() keeps no registration between questions, so one thread
-// answers every question of a copy. A thread of its own so that IDNA2008,
-// which ata-validator registers on globalThis, is never loaded into the
-// build's process.
+// answers every question of a copy. A thread of its own because the module is
+// imported asynchronously and src/web-entry.js answers synchronously.
 //
 // The answer is the list featuresFor() returns, or its error's message as
 // it is: the build shows that message to the user and never reads it.

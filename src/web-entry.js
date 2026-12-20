@@ -116,9 +116,9 @@ export function webEntryFor(file) {
 // and `idna` the idn formats it asserts with no check of the caller's, which
 // need IDNA2008 on the page (src/feature-core.js idnFormats); or
 // { refused: message } where featuresFor() throws, the message as it is.
-// Synchronous: featuresFor() runs in a thread of its own
-// (src/web-entry-worker.js), so that IDNA2008, which it loads on globalThis,
-// stays out of the build's process, and this thread waits for the answer.
+// Synchronous: the copy's features module is an ES module, imported in a
+// thread of its own (src/web-entry-worker.js), and this thread waits for the
+// answer, as compile-away runs inside a synchronous transform.
 //
 // A thread that cannot start, throws or does not answer within WAIT_MS fails
 // the copy: every later question to it is refused at once, with the same
