@@ -69,7 +69,15 @@ describe('safeParse compiled away: the plan against zod', () => {
     for (const d of [good, { ...good, items: [{ sku: 'abc-1234', qty: 2 }] }, { ...good, zip: '1234' }, { ...good, code: 'zz_x' }, { ...good, coupon: 'abc' }, { ...good, coupon: 'ABCDEF' }, {}, ...ROOTS]) {
       assert.equal(show(read(mine.safeParse(clone(d)))), show(read(order.safeParse(clone(d)))), `on ${show(d)}`)
     }
-    for (const re of [/^(?=.*\d)[a-z0-9]{8}$/, /^\bQ[a-z]{3}\b$/]) {
+    // Escapes, a class the fixed characters miss, and nested quantifiers are
+    // written; a count or a sample past the bound is not, and ends as before.
+    for (const re of [/^A\x42[B-D]\$\u{1F600}x$/u, /^((((((a+)+)+)+)+)+)+$/, /^(ab|cd){2}[\]a]$/]) {
+      const s = z.object({ f: z.string().regex(re) })
+      const p = planZod(s)
+      const w = new ata.Validator(p.json, { richErrors: false })
+      assert.equal(selfCheck(s, p, (d) => w.validate(d)), null, String(re))
+    }
+    for (const re of [/^(?=.*\d)[a-z0-9]{8}$/, /^\bQ[a-z]{3}\b$/, /^a{999999999}$/, /^a{2000}$/, /^(?<n>Q)Z$/]) {
       const s = z.object({ f: z.string().regex(re) })
       const p = planZod(s)
       const w = new ata.Validator(p.json, { richErrors: false })
