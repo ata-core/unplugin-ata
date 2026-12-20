@@ -93,3 +93,20 @@ describe('an ata-validator without the 2.0 core', () => {
     } finally { await fsp.rm(root, { recursive: true, force: true }) }
   })
 })
+
+// The copy installed beside the plugin, where its root is the 2.0 browser
+// entry: the build asks it which options its Validator refuses by name. The
+// answer is whether the copy's featuresFor() throws for the key, never what
+// its message says.
+const INSTALLED = path.join(here, '..', 'node_modules', 'ata-validator')
+const installedPkg = JSON.parse(fs.readFileSync(path.join(INSTALLED, 'package.json'), 'utf8'))
+const installedV2 = ((n) => { while (n && typeof n === 'object') n = n.browser ?? n.import ?? n.default; return n })(installedPkg.exports && installedPkg.exports['.']) === './index.v2.browser.mjs'
+describe('the installed 2.0 ata-validator', { skip: installedV2 ? false : `the installed ata-validator ${installedPkg.version} has no 2.0 browser entry at its root` }, () => {
+  it('has a plugin core, and refuses exactly the options its Validator does not know', async () => {
+    const core = await featureCoreFor(path.join(here, 'probe.js'))
+    assert.ok(core, 'featureCoreFor() answers for the installed copy')
+    assert.equal(core.version, installedPkg.version)
+    for (const k of ['coerceTypes', 'removeAdditional', 'useDefaults', 'richErrors', 'verbose', 'abortEarly', 'schemas', 'baseURI', 'assertFormat', 'formats']) assert.equal(core.refuses(k), false, k)
+    for (const k of ['engine', 'strictSchema', 'bogus', 'allErrors']) assert.equal(core.refuses(k), true, k)
+  })
+})

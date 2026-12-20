@@ -97,7 +97,7 @@
     "@rspack/core": "^1.7.0",
     "@sinclair/typebox": "^0.34.52",
     "@valibot/to-json-schema": "^1.8.0",
-    "ata-validator": "file:../mem-lever/web-size-1123/rc/ata-validator-2.0.0.tgz",
+    "ata-validator": "2.0.0-rc.2",
     "esbuild": "^0.28.0",
     "react": "^19.3.1",
     "react-hook-form": "^7.92.0",
