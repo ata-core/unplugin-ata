@@ -3,7 +3,7 @@
 // loader, rewrites a file the way the plugin's transform does, and leaves a
 // file outside the application or without a validator unchanged.
 
-import { describe, it } from 'node:test'
+import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -17,8 +17,8 @@ const require = createRequire(import.meta.url)
 const loader = require('../src/turbopack.cjs')
 const here = path.dirname(fileURLToPath(import.meta.url))
 
-const run = (source, resourcePath, options = {}, target = undefined) => new Promise((resolve, reject) => {
-  loader.call({ async: () => (err, code) => (err ? reject(err) : resolve(code)), getOptions: () => options, resourcePath, rootContext: here, target }, source)
+const run = (source, resourcePath, options = {}, target = undefined, rootContext = here) => new Promise((resolve, reject) => {
+  loader.call({ async: () => (err, code) => (err ? reject(err) : resolve(code)), getOptions: () => options, resourcePath, rootContext, target }, source)
 })
 
 const FORM = "import { Validator } from 'ata-validator'\nconst v = new Validator({ type: 'object', properties: { email: { type: 'string', format: 'email' } }, required: ['email'] })\nexport const check = (d) => v.validate(d)\n"
@@ -48,8 +48,8 @@ describe('withAta', () => {
     try {
       const [page, rest] = at('16.0.0')
       assert.equal(page.condition, 'browser'); assert.deepEqual(rest.condition, { not: 'browser' })
-      assert.deepEqual(page.loaders[0].options, { report: false, outDir: 'out-x', ataPage: true })
-      assert.deepEqual(rest.loaders[0].options, { report: false, outDir: 'out-x' })
+      assert.deepEqual(page.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root), ataPage: true })
+      assert.deepEqual(rest.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root) })
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
   it('refuses to overwrite a rule of the same pattern', () => {
@@ -65,10 +65,14 @@ describe('the Turbopack loader', () => {
   })
   it('takes the server fields out of createEnv for a page, and never for the edge, which is `web` too', async () => {
     const env = "import { createEnv } from '@t3-oss/env-nextjs'\nimport { z } from 'zod'\nexport const env = createEnv({ server: { SECRET: z.string() }, client: { NEXT_PUBLIC_A: z.string() }, runtimeEnv: {} })\n"
-    const file = path.join(here, 'fixtures', 'env-next.ts')
-    const page = await run(env, file, { ataPage: true }, 'web')
+    // A folder of its own: a zod setting anywhere under the root counts, and
+    // other tests write one while this runs.
+    const root = fs.mkdtempSync(path.join(here, 'fixtures', 'env-next-'))
+    after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const file = path.join(root, 'env-next.ts')
+    const page = await run(env, file, { ataPage: true }, 'web', root)
     assert.doesNotMatch(page, /SECRET|from 'zod'/)
-    for (const [options, target] of [[{}, 'web'], [{ zodEnv: true }, 'web'], [{ ataPage: true }, 'node'], [{}, 'node']]) assert.match(await run(env, file, options, target), /SECRET/, `${JSON.stringify(options)} ${target}`)
+    for (const [options, target] of [[{}, 'web'], [{ zodEnv: true }, 'web'], [{ ataPage: true }, 'node'], [{}, 'node']]) assert.match(await run(env, file, options, target, root), /SECRET/, `${JSON.stringify(options)} ${target}`)
   })
   it('names the file in every map it gives: Turbopack reads it', async () => {
     const file = path.join(here, 'fixtures', 'schemas-map.ts')

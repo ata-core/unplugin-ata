@@ -22,13 +22,13 @@ function hasConditions () {
 export default function withAta (nextConfig = {}, options = {}) {
   // Where Next writes: a build left there by an earlier run is not source.
   if (typeof nextConfig.distDir === 'string') options = { ...options, outDir: nextConfig.distDir }
-  const loader = { loader: require.resolve('./turbopack.cjs'), options }
+  const loader = { loader: require.resolve('./turbopack.cjs'), options: { ...options, ataDir: process.cwd() } }
   const turbopack = nextConfig.turbopack || {}
   const rules = { ...(turbopack.rules || {}) }
   const own = rules[SOURCES]
   if (own !== undefined) throw new Error(`[unplugin-ata] withAta: turbopack.rules already has '${SOURCES}'; add ${loader.loader} to its loaders yourself`)
   rules[SOURCES] = hasConditions()
-    ? [{ condition: 'browser', loaders: [{ ...loader, options: { ...options, ataPage: true } }] }, { condition: { not: 'browser' }, loaders: [loader] }]
+    ? [{ condition: 'browser', loaders: [{ ...loader, options: { ...loader.options, ataPage: true } }] }, { condition: { not: 'browser' }, loaders: [loader] }]
     : { loaders: [loader] }
   return {
     ...nextConfig,

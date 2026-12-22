@@ -45,7 +45,7 @@ module.exports = function ataTurbopackLoader (source) {
     const depend = (f) => this.addDependency(f);
     if (parts) { const p = await hooks.pagePart(source, file, first, depend); if (p && p.split) return done(null, p.code, mapFor(p.map, file, source)); }
     // Turbopack runs the loader once for the browser and once for the server.
-    const out = await hooks.transform.call({ addWatchFile: (f) => this.addDependency(f) }, source, file, { target: this.target, page: ataPage === true });
+    const out = await hooks.transform.call({ addWatchFile: (f) => this.addDependency(f) }, source, file, { target: this.target, page: ataPage === true, production: this.mode === 'production' });
     const code = out ? out.code : source;
     const p = parts ? await hooks.pagePart(code, file, false, depend, true) : null;
     if (p && !p.same) return done(null, p.code, mapFor(p.map || (out && out.map), file, source));

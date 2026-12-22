@@ -55,6 +55,24 @@ export function relativeResolve (spec, from) {
   return existing(path.resolve(path.dirname(from), spec.split('?')[0]))
 }
 
+// An import by a path of the application's own tsconfig.json, where the
+// build's root is above the application: Turbopack gives the repository's.
+// Next.js reads the application's paths for the packages it is linked to as
+// well. An installed dependency has none.
+export function appPaths (aliases) {
+  return (spec, from) => {
+    if (typeof spec !== 'string' || spec === '' || spec[0] === '.' || spec[0] === '/' || spec.includes('\u0000')) return null
+    if (path.dirname(path.resolve(from)).split(path.sep).includes('node_modules')) return null
+    const plain = spec.split('?')[0]
+    for (const [find, to] of aliases) {
+      if (plain !== find && !(find.endsWith('/') ? plain.startsWith(find) : plain.startsWith(find + '/'))) continue
+      const hit = existing(path.join(to, plain.slice(find.length)))
+      if (hit) return hit
+    }
+    return null
+  }
+}
+
 const packages = new Map()
 export function workspaceResolve (spec, from) {
   if (typeof spec !== 'string' || spec === '' || spec[0] === '.' || spec[0] === '/' || spec[0] === '#' || spec.includes('\u0000') || /^[a-z]+:/i.test(spec)) return null
