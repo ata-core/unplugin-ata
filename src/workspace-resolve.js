@@ -91,6 +91,11 @@ export function workspaceResolve (spec, from) {
         if (!real.split(path.sep).includes('node_modules')) found = { real, pkg: JSON.parse(fs.readFileSync(path.join(real, 'package.json'), 'utf8')) }
         else found = false
       } catch { found = null }
+      // A package may import itself by its name where it has `exports`, as in
+      // Node; its own folder comes before the node_modules above it.
+      if (!found && !dir.split(path.sep).includes('node_modules')) {
+        try { const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')); if (pkg.name === name && pkg.exports !== undefined) found = { real: fs.realpathSync(dir), pkg } } catch {}
+      }
       packages.set(at, found)
     }
     if (found === false) return null

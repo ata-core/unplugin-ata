@@ -33,8 +33,8 @@ describe('a form by the pages it is on', () => {
     return root
   }
   // Whether the form is compiled, and the files its answer rests on.
-  const run = async (files, { form = 'app/form.tsx', app = '', mode = 'production' } = {}) => {
-    const root = await project(files); const file = path.join(root, app, form); const deps = []
+  const run = async (files, { form = 'app/form.tsx', app = '', mode = 'production', root: at } = {}) => {
+    const root = at || await project(files); const file = path.join(root, app, form); const deps = []
     const code = await new Promise((resolve, reject) => loader.call({
       async: () => (e, code) => e ? reject(e) : resolve(code), getOptions: () => ({ report: false, verify: false, ataDir: path.join(root, app), ataPage: true }),
       resourcePath: file, resourceQuery: '', rootContext: root, target: 'web', mode, addDependency: (f) => deps.push(path.relative(root, f)),
@@ -106,6 +106,17 @@ describe('a form by the pages it is on', () => {
     assert.match(form, /@\/parts\/schema/)
     const files = { 'web/tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./*"]}}}', 'web/app/page.tsx': PAGE, 'web/app/form.tsx': form, 'web/parts/schema.ts': `import { z } from 'zod'\nexport const schema = z.object({ name: z.string().min(1) })\n` }
     assert.equal(await compiled(files, { app: 'web' }), true)
+  })
+
+  it('a linked package that imports itself by its name is read', async () => {
+    const files = { 'app/page.tsx': PAGE, 'app/form.tsx': FORM, 'app/layout.tsx': layout('@x/ui/bell'), 'packages/ui/package.json': '{"name":"@x/ui","exports":{".":"./index.ts","./bell":"./bell.tsx"}}', 'packages/ui/bell.tsx': `'use client'\nimport { one } from '@x/ui'\nexport const Bell = () => one\n` }
+    const linked = async (index) => {
+      const root = await project({ ...files, 'packages/ui/index.ts': index })
+      await fs.mkdir(path.join(root, 'node_modules/@x'), { recursive: true }); await fs.symlink(path.join(root, 'packages/ui'), path.join(root, 'node_modules/@x/ui'), 'junction')
+      return (await run(files, { root })).compiled
+    }
+    assert.equal(await linked(`export const one = 1\n`), true)
+    assert.equal(await linked(`import { z } from 'zod'\nexport const one = z.string()\n`), false)
   })
 
   it('an import that is not found holds the form', async () => {
