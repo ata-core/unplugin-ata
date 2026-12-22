@@ -69,7 +69,7 @@ import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyS
 import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
-import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
+import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, ZOD_THROWS, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1280,6 +1280,30 @@ function privateFormats(ast, ctx, decl, name, done) {
   return open(ast.program) ? null : { feature, stmt }
 }
 
+// Whether a file may call parse() on a schema: a name it imports or declares
+// with const, and none of the platform's own. Read from the text, so that a
+// file full of JSON.parse() is not parsed for it.
+const PLATFORM = new Set(['JSON', 'Date', 'Number', 'path'])
+export function mayCallParse (code) {
+  if (!code.includes('.parse(')) return false
+  for (const [, n] of code.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.parse\(/g)) if (!PLATFORM.has(n) && new RegExp(`\\bconst\\s+${n.replace(/\$/g, '\\$')}(?![\\w$])|\\bimport\\s[^;'"]*(?<![\\w$])${n.replace(/\$/g, '\\$')}(?![\\w$])`).test(code)) return true
+  return false
+}
+// Whether a catch of the file reads one of these names from anything.
+function catchesFor (ast, names) {
+  let hit = false
+  const go = (n, inside) => {
+    if (!n || typeof n.type !== 'string' || hit) return
+    const here = inside || n.type === 'CatchClause' || (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.property.name === 'catch')
+    if (here && (n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && !n.computed && names.has(n.property.name)) { hit = true; return }
+    for (const k of Object.keys(n)) { if (k === 'loc' || k === 'parent' || k[0] === '_' || /Comments$/.test(k)) continue; const v = n[k]; if (Array.isArray(v)) for (const c of v) go(c, here); else if (v && typeof v === 'object') go(v, here) }
+  }
+  go(ast.program, false)
+  return hit
+}
+// What only zod's own error answers to.
+const ERROR_METHODS = new Set(['format', 'flatten', 'addIssue', 'addIssues', 'isEmpty', 'errors'])
+
 // The build with one rule over the rewrite below: a zodResolver or safeParse
 // call is left as written where zod stays on the page anyway. The compiled
 // form takes zod out of a file; where a module the file still imports brings
@@ -1306,7 +1330,7 @@ export function compileAway(code, id, ata, options) {
   const zodKept = kept ? kept.slice(keptAt).filter((k) => k.zod) : []
   if (kept) kept.length = keptAt
   if (verifying) for (const k of [...verifying.keys()]) if (!verified.has(k)) verifying.delete(k)
-  const again = rewrite(code, id, ata, { ...options, zodResolver: false, zodSafeParse: false })
+  const again = rewrite(code, id, ata, { ...options, zodResolver: false, zodSafeParse: false, zodParse: false })
   if (kept) {
     for (const k of zodKept) kept.push(k)
     for (const site of sites) kept.push({ line: site.line, reason: `${site.label}: compiled form would add bytes: zod stays through ${through}`, zod: true, ...(site.parse ? { parse: true } : {}), stays: true })
@@ -1350,7 +1374,10 @@ function rewrite(code, id, ata, options) {
   const supportedOptions = Array.isArray(ata.compiledOptions) ? ata.compiledOptions : []
   const unasked = fillsUnaskedOf(ata)
   const mayParse = !!(options && options.zodSafeParse === true) && code.includes('.safeParse(')
-  if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes(ZOD_RESOLVERS) && !mayParse) return null
+  // `zodParse`: only where the caller reads the pages the file is on, since the
+  // error is thrown to code this file does not show.
+  const mayThrow = !!(options && options.zodParse === true) && mayCallParse(code)
+  if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes(ZOD_RESOLVERS) && !mayParse && !mayThrow) return null
   // The scan keeps the tree it parsed for the transform, which takes it and
   // lets it go, so a long dev session holds no old versions of a file.
   let ast = asts.get(code)
@@ -1446,8 +1473,9 @@ function rewrite(code, id, ata, options) {
   // schema.safeParse(value) on a zod schema the file can read: no resolver
   // and nothing of react-hook-form is needed for it.
   const wantParse = zodOn && mayParse
-  let zodFile = !registerOnly && (wantResolver || wantParse) ? readZodFile(ast, false) : null
-  if (zodFile && !(wantResolver && zodFile.resolver) && !wantParse) zodFile = null
+  const wantThrow = zodOn && mayThrow
+  let zodFile = !registerOnly && (wantResolver || wantParse || wantThrow) ? readZodFile(ast, false) : null
+  if (zodFile && !(wantResolver && zodFile.resolver) && !wantParse && !wantThrow) zodFile = null
   // A zodResolver call the build does not try is named in the report with
   // the reason, where the reason is not the caller's own `zodResolver: false`:
   // a call left on zod without a word reads as one compiled.
@@ -1830,10 +1858,11 @@ function rewrite(code, id, ata, options) {
   let parseDone = 0
   let parseRuntime = false
   let zodFlat = false
+  let zodThrows = false
   // A compiled refine calls zod: the file imports it once more for that.
   let zodBound = false
   const zodSchemas = []
-  const parseKeep = (call, name, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `${name}.safeParse(): ${reason}`, zod: true, parse: true }) }
+  const parseKeep = (call, name, reason, method = 'safeParse') => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `${name}.${method}(): ${reason}`, zod: true, parse: true }) }
   if (zodFile && !virtual) {
     const zHere = zodFile.zod ? zodFor(id, zodFile.zod.source, zodFile.zod.kind) : null
     // A schema the file imports by name is read from the module it comes
@@ -1977,6 +2006,38 @@ function rewrite(code, id, ata, options) {
         found.push({ parse: true, name, uses, flat, successOnly, call: first, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
       }
     }
+    // name.parse(value): the value back or zod's error, whole (planThrow). A
+    // catch of this file that asks the error for one of zod's methods keeps it.
+    if (wantThrow) {
+      const byName = new Map()
+      for (const r of refs) {
+        const m = r.parent
+        if (!m || m.type !== 'MemberExpression' || r.key !== 'object' || m.computed || m.property.name !== 'parse') continue
+        const call = m.__parent
+        if (!call || call.type !== 'CallExpression' || call.callee !== m) continue
+        const name = r.node.name
+        if (!zodFile.consts.has(name) && !named.has(name)) continue
+        if (!byName.has(name)) byName.set(name, [])
+        byName.get(name).push({ ref: r.node, member: m, call })
+      }
+      const asksZod = byName.size > 0 && catchesFor(ast, ERROR_METHODS)
+      for (const [name, uses] of byName) {
+        const first = uses[0].call
+        const keep = (reason) => parseKeep(first, name, reason, 'parse')
+        if (declared.get(name) !== 1) continue
+        const { from, why, zodModule } = sourceOf(name, null)
+        if (!from) { if (zodModule) keep(why); continue }
+        if (uses.some((u) => u.call.arguments.length !== 1 || u.call.arguments[0].type === 'SpreadElement')) { keep('parse is called with other than one argument'); continue }
+        if (asksZod) { keep('a catch in this file calls a method only zod\'s error has'); continue }
+        let plan = null
+        try {
+          const schema = build(from)
+          if (!schema || !schema._zod) { keep('the schema is not a zod 4 schema'); continue }
+          plan = planThrow(schema)
+        } catch (e) { keep(e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
+        found.push({ throws: true, name, uses, flat: [], call: first, names: from.names, imp: from.imp, parts: from.parts, plan })
+      }
+    }
     // A constant or an import something else in the file uses as a value
     // cannot go, and neither can a call whose schema it is.
     let take = found
@@ -1984,14 +2045,14 @@ function rewrite(code, id, ata, options) {
       const names = new Set(take.flatMap((f) => f.names))
       const removed = new Set([...names].map((n) => zodFile.consts.get(n).stmt))
       // A z.flattenError(...) the build rewrites no longer names zod.
-      const calls = new Set(take.flatMap((f) => f.parse ? [...f.uses.map((u) => u.member), ...f.flat.filter((x) => x.call.arguments.length === 1).map((x) => x.call.callee)] : [f.call]))
+      const calls = new Set(take.flatMap((f) => f.parse || f.throws ? [...f.uses.map((u) => u.member), ...f.flat.filter((x) => x.call.arguments.length === 1).map((x) => x.call.callee)] : [f.call]))
       return { names, removed, calls, uses: usesOf(ast, new Set([...names, ...take.filter((f) => f.imp).map((f) => f.imp.name), ...take.flatMap((f) => f.parts.map((x) => x.name))]), removed, calls) }
     }
     for (;;) {
       const { uses } = state()
       const kept = take.filter((f) => f.names.every((n) => uses.get(n).values === 0 && declared.get(n) === 1) && (!f.imp || uses.get(f.imp.name).values === 0))
       if (kept.length === take.length) break
-      for (const f of take) if (!kept.includes(f)) { if (f.parse) parseKeep(f.call, f.name, 'the schema is also used elsewhere in this file as a value (handed to a call, exported, or read through another method), so zod stays'); else zodKeep(f.call, 'the schema is also used as a value elsewhere in this file, so it cannot leave it') }
+      for (const f of take) if (!kept.includes(f)) { if (f.parse || f.throws) parseKeep(f.call, f.name, 'the schema is also used elsewhere in this file as a value (handed to a call, exported, or read through another method), so zod stays', f.throws ? 'parse' : 'safeParse'); else zodKeep(f.call, 'the schema is also used as a value elsewhere in this file, so it cannot leave it') }
       take = kept
     }
     if (take.length) {
@@ -2007,6 +2068,18 @@ function rewrite(code, id, ata, options) {
         return `((${reads.join(', ')}) => ${text})(${reads.map(() => '__ataZod').join(', ')})`
       }).join(', ')}]`
       for (const f of take) {
+        if (f.throws) {
+          const local = `__ataZP${zodSchemas.length}`
+          const { values, issue } = f.plan
+          // The issue names the values again: written once.
+          const body = Object.entries(issue).map(([k, v]) => `${JSON.stringify(k)}: ${k === 'values' && lit(v) === lit(values) ? `${local}V.slice()` : lit(v)}`).join(', ')
+          zodSchemas.push(`const ${local}V = ${lit(values)};\nconst ${local} = /*#__PURE__*/ __ataZThrower(${local}V, () => ({ ${body} }));\n`)
+          for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
+          if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: true, label: `${f.name}.parse()` })
+          zodThrows = true
+          parseDone++
+          continue
+        }
         const index = modules.length
         f.ir.place(index, f.ir.src, !!f.successOnly)
         if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: !!f.parse, label: f.parse ? `${f.name}.safeParse()` : `zodResolver(${f.call.arguments[0] && f.call.arguments[0].type === 'Identifier' ? f.call.arguments[0].name : '...'})` })
@@ -2420,6 +2493,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
+  if (zodThrows) addImport(ZOD_THROWS)
   if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from 'ata-validator/compiled-verdict';\n`)
   if (wrappers.full) addImport(`import { fromCompiled as __ataFromCompiled } from 'ata-validator/compiled';\n`)
   if (wrappers.object) addImport(`import { fromCompiledObject as __ataFromCompiledObject } from 'ata-validator/compiled-object';\n`)

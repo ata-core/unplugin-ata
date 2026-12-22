@@ -18,7 +18,7 @@ import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { moduleParts, usedOf, zodReach, nameNeedsZod, loadsNothing, withoutEffects, packageFiles } from './zod-reach.js'
 import { nextPages, formsByPage, packageBringsZod, isKnown } from './page-loads.js'
 import { splitModule, redirectImports, fixedExport, CLEAN } from './zod-split.js'
-import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes } from './compile-away.js'
+import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes, mayCallParse } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
 import { webEntryFor } from './web-entry.js'
@@ -206,7 +206,7 @@ export const unpluginFactory = (userOptions = {}) => {
   // is a hook's argument, is taken as one for a browser. `zodAlways: true`
   // compiles every call the build can read, as before.
   const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/|\s)*['"]use client['"]/
-  const SITE_FILE = (code, parseOn) => code.includes('@hookform/resolvers/zod') || (parseOn && code.includes('.safeParse('))
+  const SITE_FILE = (code, parseOn, throwsOn = false) => (throwsOn && mayCallParse(code)) || code.includes('@hookform/resolvers/zod') || (parseOn && code.includes('.safeParse('))
   // `ataDir` is withAta's: the folder Next.js runs in.
   const ofApp = typeof userOptions.ataDir === 'string' ? appPaths(aliasesFor(userOptions.ataDir)) : () => null
   // What the compile follows a schema's import with: the build's own paths,
@@ -251,6 +251,20 @@ export const unpluginFactory = (userOptions = {}) => {
       },
     })
   }
+  // schema.parse(value) throws its error to code no file shows: a handler or
+  // an error boundary that may ask for an instance of zod's class. It is
+  // compiled only where the build reads every page the file is on, which is
+  // Next.js's production build (pageForms), and none of them says its name.
+  const throwsOn = (hook) => {
+    if (userOptions.zodSafeParse === false || !pageOnly(hook) || session.zodConfigured !== false) return false
+    if (hook && typeof hook.target === 'string' ? hook.production !== true : !(session.compiler && session.compiler.options.mode === 'production')) return false
+    return pagesOf().length > 0
+  }
+  const pagesOf = () => {
+    const root = userOptions.ataDir || session.root || process.cwd()
+    if (!session.nextPages || session.nextPages.root !== root) session.nextPages = { root, pages: nextPages(root) }
+    return session.nextPages.pages
+  }
   const zodOptionsFor = (api) => ({ zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: byPaths(), ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) })
   const ZOD_IMPORT = /^(?:zod(?:\/.*)?|@hookform\/resolvers\/zod)$/
   // What the modules below a file are, each read once per version of it: as
@@ -259,9 +273,9 @@ export const unpluginFactory = (userOptions = {}) => {
   // it. A build for a page and one for the edge are read apart.
   const factsFor = (hook, api, zodOptions) => {
     if (!session.zodFacts) session.zodFacts = new Map()
-    const page = pageOnly(hook)
-    if (!session.zodFacts.has(page)) session.zodFacts.set(page, new Map())
-    const known = session.zodFacts.get(page)
+    const page = pageOnly(hook); const throws = throwsOn(hook); const key = page + ' ' + throws
+    if (!session.zodFacts.has(key)) session.zodFacts.set(key, new Map())
+    const known = session.zodFacts.get(key)
     return (f) => {
       let stat
       try { stat = fs.statSync(f) } catch { return null }
@@ -273,8 +287,8 @@ export const unpluginFactory = (userOptions = {}) => {
         if (SOURCE.test(f) && stat.size <= 1 << 20) {
           const source = fs.readFileSync(f, 'utf8'); let text = source
           if (page && !f.split(/[\\/]/).includes('node_modules')) { const e = envFor(text, f, api, zodOptions); if (e && e.code !== undefined) text = e.code }
-          if (SITE_FILE(text, zodOptions.zodSafeParse) && !f.split(/[\\/]/).includes('node_modules')) {
-            try { const r = compileAway(text, f, api, { ...zodOptions, sharedErrors: false }); if (r) text = r.code } catch {}
+          if (SITE_FILE(text, zodOptions.zodSafeParse, throws) && !f.split(/[\\/]/).includes('node_modules')) {
+            try { const r = compileAway(text, f, api, { ...zodOptions, zodParse: throws, sharedErrors: false }); if (r) text = r.code } catch {}
           }
           const r = runtimeImports(text, f)
           if (r) {
@@ -395,6 +409,8 @@ export const unpluginFactory = (userOptions = {}) => {
       }
       if (hit) return path.relative(root, hit)
       const found = pageForms(hook, facts)
+      // Its error goes to whoever loads it: only a page that was read.
+      if (written.includes('__ataZThrower') && !(found && found.has(from))) return 'a page the build did not read'
       const held = found && found.get(from)
       return held ? `${path.relative(root, held.through)}, on the page ${path.relative(root, held.page)}` : null
     }
@@ -411,7 +427,7 @@ export const unpluginFactory = (userOptions = {}) => {
     if (!session.pageForms) session.pageForms = new Map()
     if (session.pageForms.has(root)) return session.pageForms.get(root)
     session.pageForms.set(root, null)
-    const pages = nextPages(root)
+    const pages = pagesOf()
     if (!pages.length) return null
     const split = splitsPages(hook) ? pageParts(facts) : null
     const inside = (specs, f) => { const out = []; for (const s of specs) { const to = ZOD_IMPORT.test(s) ? null : fileOf(s, f); if (to && to !== f) out.push(to) } return out }
@@ -419,7 +435,7 @@ export const unpluginFactory = (userOptions = {}) => {
     // found: what is not known does not count as free of zod.
     const byPackage = (specs, f, server = false) => { for (const s of specs) if (!ZOD_IMPORT.test(s) && s[0] !== '.' && s[0] !== '/' && fileOf(s, f) === null && packageBringsZod(s, f, server)) return s; for (const s of specs) if (!ZOD_IMPORT.test(s) && fileOf(s, f) === null && !isKnown(s, f)) return s; return null }
     const unread = (f) => SOURCE.test(f) ? { zod: f, next: [], later: [], form: null } : null
-    const formOf = (f, x) => x.text !== x.source && SITE_FILE(x.source, userOptions.zodSafeParse !== false) ? f : null
+    const formOf = (f, x) => x.text !== x.source && SITE_FILE(x.source, userOptions.zodSafeParse !== false, throwsOn(hook)) ? f : null
     // getServerSideProps and the like leave a page before it is bundled, with
     // the imports only they read.
     const asPage = new Map()
@@ -459,13 +475,19 @@ export const unpluginFactory = (userOptions = {}) => {
       for (const s of loaded) for (const to of inside([s], f)) next.push(to + '\0')
       return { zod: zod || byPackage(used, f) ? f : null, next, later: inside(importsOf(x.text).d, f).map((t) => t + '\0*'), form: formOf(f, x) }
     }
+    const client = (node) => {
+      const out = byNode(node)
+      const x = out && facts(node.split('\0')[0].replace(CLEAN, ''))
+      if (!x) return out
+      return { ...out, light: x.text.includes('__ataZThrower') && !x.text.includes('__ataCompiled'), names: /\bZodError\b/.test(x.source) ? node.split('\0')[0].replace(CLEAN, '') : null }
+    }
     looked = new Map()
     let answer
-    try { answer = formsByPage(pages, { server, client: byNode, start: split ? (f) => f : (f) => f + '\0*' }) } finally { looked = null }
+    try { answer = formsByPage(pages, { server, client, start: split ? (f) => f : (f) => f + '\0*' }) } finally { looked = null }
     const { forms, loads } = answer
     // What a form's answer was read from: a change there asks it again.
     const read = new Map()
-    for (const l of loads) for (const f of l.forms) { if (!read.has(f)) read.set(f, new Set()); for (const n of [...l.read, ...(pages.find((p) => p.page === l.page)?.files || [])]) read.get(f).add(n.split('\0')[0].replace(CLEAN, '')) }
+    for (const l of loads) for (const f of [...l.forms, ...l.light]) { if (!read.has(f)) read.set(f, new Set()); for (const n of [...l.read, ...(pages.find((p) => p.page === l.page)?.files || [])]) read.get(f).add(n.split('\0')[0].replace(CLEAN, '')) }
     session.pageReads = read
     session.pageForms.set(root, forms)
     return forms
@@ -517,7 +539,7 @@ export const unpluginFactory = (userOptions = {}) => {
   // nothing of it changes. `depend` is called with each file the answer was
   // read from.
   const pagePart = async (code, file, first, depend, rewritten = false) => {
-    const hook = { target: 'web', page: true }
+    const hook = { target: 'web', page: true, production: true }
     if (!splitsPages(hook)) return null
     if (session.ready) await session.ready
     const facts = factsFor(hook, cachedApi(session, await session.api()), zodOptionsFor(await session.api()))
@@ -685,8 +707,10 @@ export const unpluginFactory = (userOptions = {}) => {
         }
       }
       const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
-      if (!mayRewrite(code)) return pureOf(code, hook)
+      const mayThrow = pageOnly(hook) && mayCallParse(code)
+      if (!mayRewrite(code) && !mayThrow) return pureOf(code, hook)
       if (session.ready) await session.ready
+      const throws = mayThrow && throwsOn(hook)
       // A module a schema's parts were read from is a dependency of this
       // file the bundler no longer sees once the import has left it: it is
       // named to the bundler, so a change to it rebuilds this file in a
@@ -732,9 +756,9 @@ export const unpluginFactory = (userOptions = {}) => {
       // What a module below this file is read with (zodStaysFor): the zod
       // rewrites as the build applies them to any file.
       const zodOptions = zodOptionsFor(api)
-      const zodStays = SITE_FILE(code, parseOn) && (zodOptions.zodResolver || parseOn) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
+      const zodStays = SITE_FILE(code, parseOn, throws) && (zodOptions.zodResolver || parseOn || throws) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
       const standalone = !!session.standalone && session.standalone === realFile(file)
-      const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+      const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their

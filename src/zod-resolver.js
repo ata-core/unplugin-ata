@@ -62,12 +62,15 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   // field issues the order in which the plan visited the fields suffices.
   // Strict objects and refinements can also issue after their children.
   const arrays = kinds.arrays !== false
-  const parts = { rewrites, refines, strict, resolver, parse, flat, arrays, tree: arrays || strict || refines }
+  const parts = { rewrites, refines, strict, resolver, parse, flat, throws: false, arrays, tree: arrays || strict || refines }
   for (const k of ['nulls', 'defaults', 'missing', 'loose']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
   return earlier(bare(text), !!kinds.number)
 }
+// The part that answers parse(), which needs nothing of the rest.
+export const ZOD_THROWS = bare(/\/\/<throws>\n([\s\S]*?)\/\/<\/throws>\n/.exec(RT_TEXT)[1])
+const thrower = new Function(ZOD_THROWS + '\nreturn __ataZThrower')()
 export const ZOD_RUNTIME_PLAIN = zodRuntimeFor(false, false, false)
 export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validateFieldsNatively as __ataZNative } from '@hookform/resolvers';\nimport { appendErrors as __ataZAppend } from 'react-hook-form';\n"
 // The same text as functions of this process: selfCheck uses the issue list
@@ -404,6 +407,40 @@ export function parseRefusal (plan) {
     for (const seg of r[4].slice(1).split('/')) { pat += '/' + seg; if (plan.paths[pat] && plan.paths[pat].a) return 'a refine whose path leads into an array is not carried for safeParse' }
   }
   return null
+}
+
+// What schema.parse(value) needs on the page, { values, issue }, for a schema
+// whose whole error is one constant: an enum or a literal. It is held to
+// zod's own parse here, on the values, on what is near them and on what is
+// not a value at all: what comes back, and everything of the error a catch
+// can read. A zod that throws something else keeps the call.
+export function planThrow (schema, make = thrower) {
+  const def = schema._zod.def
+  if (def.type !== 'enum' && def.type !== 'literal') no('parse() is carried for an enum or a literal: the error of another schema says more than the build carries')
+  if ((def.checks || []).length) no(`a check on ${def.type === 'enum' ? 'an enum' : 'a literal'}`)
+  if (typeof def.error === 'function' && def.error.length) no('a message that depends on the value')
+  const values = [...schema._zod.values]
+  if (!values.length || !values.every((v) => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)))) no('an enum value that is not a string, number or boolean')
+  const said = schema.safeParse('\u0000 not a member')
+  if (said.success || said.error.issues.length !== 1) no('zod did not report one issue for a value that is not a member')
+  const issue = said.error.issues[0]
+  if (JSON.stringify(JSON.parse(JSON.stringify(issue))) !== JSON.stringify(issue) || Object.values(issue).some((v) => v === undefined || typeof v === 'function')) no('an issue that cannot be written down')
+  const text = JSON.stringify(issue)
+  const mine = make(values, () => JSON.parse(text))
+  // Where zod keeps its methods, on the error or on its class, changed between
+  // versions; what toString gives is compared on its own.
+  const HIDDEN = new Set(['_zod', 'toString', 'format', 'flatten', 'addIssue', 'addIssues', 'isEmpty', 'stack', 'cause'])
+  const seen = (s, v) => {
+    let out
+    try { out = s.parse(v) } catch (e) {
+      const own = Object.getOwnPropertyNames(e).filter((k) => !HIDDEN.has(k)).sort().map((k) => [k, Object.prototype.propertyIsEnumerable.call(e, k)])
+      return JSON.stringify([e instanceof Error, e.constructor.name, Object.prototype.toString.call(e), e.name, e.message, String(e), e.issues, JSON.stringify(e), Object.keys(e), own, String(e.stack).startsWith('ZodError: ' + e.message)])
+    }
+    return Object.is(out, v) ? 'the value' : 'another value'
+  }
+  const near = values.flatMap((v) => [v, String(v), Number(v), [v], v + ' ', ' ' + v, String(v).toUpperCase(), String(v).toLowerCase(), Object(v)])
+  for (const v of [...near, undefined, null, '', 0, -0, 1, NaN, Infinity, true, false, {}, [], Symbol('x'), () => 1, 1n, new Date(0), 'constructor', '__proto__', 'toString']) if (seen(schema, v) !== seen(mine, v)) no('zod throws an error here that the build does not make')
+  return { values, issue }
 }
 
 // The zod a file imports, as that file resolves it: the value its local name

@@ -110,7 +110,9 @@ export interface Options {
    * use of the schema in the file is such a call and what it returns is read
    * only through `success`, `data`, the `code`, `path` and `message` of
    * each of `error.issues`, and `error.flatten()`. The compiled schema is held to zod's own
-   * safeParse at build time before anything is replaced. `false` leaves
+   * safeParse at build time before anything is replaced. In a Next.js
+   * production build `schema.parse(value)` on an enum or a literal is compiled
+   * for a page as well, and throws an error that reads as zod's. `false` leaves
    * every schema as written. Default true.
    */
   zodSafeParse?: boolean

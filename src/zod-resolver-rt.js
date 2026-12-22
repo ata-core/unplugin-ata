@@ -280,6 +280,25 @@ const __ataZPath = (P, ip) => {
 }
 const __ataZSchema = (compiled, T, P, R, F) => ({ safeParse: (values) => { const r = __ataZRun(compiled.validate, T, P, values, R, F); return r.issues === undefined ? { success: true, data: r.data } : { success: false, error: { issues: r.issues.map((i) => ({ code: i[1], path: __ataZPath(P, i[0]), message: i[2] })) } } } })
 //</parse>
+//<throws>
+// schema.parse(value) on an enum or a literal: the value back, or the error
+// zod throws. Who catches it is not known, so what can be read of it is zod's:
+// its name, its class's name, its issues whole, its message (the issues as
+// text) and how it prints. It is not an instance of zod's class and has none
+// of its methods.
+const __ataZThrower = (values, issue) => {
+  const Thrown = Object.defineProperty(class extends Error {}, 'name', { value: 'ZodError' })
+  const parse = (v) => {
+    if (values.includes(v)) return v
+    const e = new Thrown(); const issues = [issue()]
+    const own = (k, value, shown) => Object.defineProperty(e, k, { value, writable: shown, enumerable: shown, configurable: shown })
+    own('name', 'ZodError', true); own('issues', issues, false); own('message', JSON.stringify(issues, null, 2), true); own('toString', () => e.message, false)
+    if (Error.captureStackTrace) Error.captureStackTrace(e, parse)
+    throw e
+  }
+  return { parse }
+}
+//</throws>
 //<flat>
 // error.flatten() and z.flattenError(error), with no mapper: the messages
 // under the first key of each path, and those of the whole in formErrors.

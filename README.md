@@ -267,7 +267,7 @@ prints the same as data. A build prints the same lines in its report.
 | `smallFormats` | `'auto'` | A written module checks `email`, `uri` and `uri-reference` with ata-validator's smaller regular expressions, which give the same answers as its scanners in fewer bytes and take about 20 to 35 ns longer a check. `'auto'` takes them where the build knows the code goes to a browser: webpack and Rspack by the compiler's target, Vite outside an ssr build, esbuild by `platform`, Turbopack by the loader's target. Rollup, Rolldown and Bun keep the scanners unless you pass `true`. Needs ata-validator 1.64.0; an older one keeps the scanners. |
 | `features` | `true` | With an ata-validator whose root import resolves, for a browser, to its 2.0 browser entry (`lib/core/entry.mjs`), every validator a file leaves on the runtime whose schema, options and `addSchema()` documents the build can read is asked of that entry, in the copy the file resolves, the way `load()` asks it at run time: build, read the piece the refusal names, register it, build again. The file keeps its own import and gets the imports of those pieces (one format's file each: on an entry that leaves email to a piece, `format: 'email'` adds `ata-validator/features/formatEmail` and nothing for the other formats; `uniqueItems`, `defaults` under `useDefaults: true`, `patterns`, `draft7`, `metaschemas`, and the option pieces) and one `Validator.use()`, so the page is not refused on its first call. `ataResolver(schema, options)` is left as written where `@hookform/resolvers` resolves the same ata-validator; where it resolves another copy, the call becomes the same resolver around a Validator of the file's own, which gets the pieces. In every build not known to be for Node (the pieces are harmless on the Node entry), the Vite dev server included, and never `richErrors`. A validator whose schema the build cannot read (a function's parameter, a value built at run time) gets nothing and is named in the report: register its pieces with `Validator.use()`, or build it with `load()` from `ata-validator/load`. An ata-validator whose root import is still the 1.x entry (every 1.x release) is left as it is. `false` registers nothing. |
 | `zodResolver` | `true` | Compile `zodResolver(schema)` from `@hookform/resolvers/zod` away where the schema is written in the file from parts the build carries, so zod leaves that page. See [react-hook-form with zod](#react-hook-form-with-zod-zodresolverschema). |
-| `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
+| `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. In a Next.js production build `schema.parse(value)` on an enum or a literal is compiled for a page too. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
 | `zodAlways` | `false` | A `zodResolver` or `safeParse` call in a file built for a browser is left as written where zod stays on the page through a module the file still imports, since the compiled check would then be added to zod instead of replacing it. `true` compiles every call the build can read. See [where zod stays on the page](#where-zod-stays-on-the-page). |
 | `zodPure` | `true` | Mark a constant that only builds a zod schema as free of side effects, so a page that reads another export of the same module does not load zod for a schema nothing reads. Off for a server build. See [schemas nothing reads](#schemas-nothing-reads). |
 | `zodEnv` | client builds | Compile the browser fields of `createEnv` from `@t3-oss/env-*` 0.13 or later, so the env module does not keep zod on every page. See [an env module with zod](#an-env-module-with-zod). |
@@ -592,7 +592,9 @@ In a Next.js production build the pages decide as well. A component of a layout
 can need zod while the form's own file does not, and then every page under that
 layout keeps it. So a form is compiled only where zod leaves every page it is
 on, each read with its layouts, slots, `_app` and the packages it imports, and
-the report names the module and the page. An import that is not found counts as
+the report names the module and the page. (A file whose only rewrite is an
+enum's `parse()` needs zod to leave one of its pages, see
+[below](#zod-without-a-form-library-schemasafeparsevalue).) An import that is not found counts as
 one that needs zod. `next dev` does not ask this, so there a form can be compiled
 that the production build leaves as written. A page or layout added under a
 persistent build cache is read when a file the form's answer rests on changes.
@@ -679,7 +681,7 @@ that makes the same `{ formErrors, fieldErrors }` from the issues, so
 `result.error.flatten().fieldErrors` works as written. A result that is
 returned, stored, spread or handed to a call keeps zod, and so do a flatten
 with a mapper, `z.treeifyError(error)`, `z.prettifyError(error)`,
-`error.format()`, `error.message`, `schema.parse()`, `safeParseAsync` and a
+`error.format()`, `error.message`, `parseAsync`, `safeParseAsync` and a
 schema that is exported or used as a value. The report names each schema left
 as written and why, and `unplugin-ata scan` lists them without building.
 
@@ -705,6 +707,25 @@ field the object inherits, such as a getter of a class, and the compiled check
 reports it as missing. Form values, `JSON.parse` output and object literals have
 only fields of their own. Where you pass class instances with getters, turn the
 rewrite off with `zodSafeParse: false`.
+
+`schema.parse(value)` is compiled in one case: an enum or a literal, for a page
+of a Next.js production build. The value comes back, or an error is thrown that
+reads as zod's: its `name`, its class's name, `message`, `issues` with every
+field, and `String(error)` and `JSON.stringify(error)`. Before a call is
+replaced all of that is compared with what the zod your file resolves throws.
+What it is not: an instance of zod's class, so `instanceof ZodError` is false,
+and it has no `format()`, `flatten()` or `addIssue()`. The build cannot see who
+catches it, so the call is left as written
+
+- in development, in a server or edge build, and outside Next.js,
+- where a module of a page it is on says `ZodError`, or a catch in its own file
+  calls one of those methods. The files of installed packages are not searched
+  for the name,
+- where zod leaves none of its pages. Where it leaves some and stays on others,
+  it is compiled, and the others carry the few hundred bytes of the check too.
+
+With zod 4.6.7 the first line of `error.stack` differs in a browser: zod's says
+`ZodError`, this one also the message.
 
 Measured on a six-field signup form read as above (esbuild, minified,
 gzipped, zod 4.6.7): 93,079 B as written, 3,329 B through the plugin. The

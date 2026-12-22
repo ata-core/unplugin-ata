@@ -130,22 +130,29 @@ export function packageBringsZod (spec, from, server = false) {
 // that says 'use client', `zod` where it brings zod to the browser itself. `client(node)` gives what a module in the browser is:
 // { zod, next, later, form }: its nodes loaded with it and on demand, whether
 // zod is needed there, by it or by a package it imports, and the file of a
-// form the build compiles. The answer is a Map: file of a form -> null where
-// it is to be compiled, or { through, page } where zod stays.
+// form the build compiles; `light` for a form that adds next to nothing (an
+// enum's parse()), `names` for a module that says ZodError. The answer is a
+// Map: file of a form -> null where it is to be compiled, or
+// { through, page } where zod stays.
+// A light form is compiled where zod leaves one of its pages: held back for
+// the others, it would keep all of zod on that one for a few hundred bytes.
+// Its error is not of zod's class, so no page it is on may have a module that
+// says the class's name.
 export function formsByPage (pages, { server, client, start }) {
   // Each module is read once, however many loads it is in.
   const once = (read) => { const known = new Map(); return (n) => { if (!known.has(n)) known.set(n, read(n)); return known.get(n) } }
   server = once(server); client = once(client)
   const loads = []
   const walk = (from, seen) => {
-    const own = { forms: new Set(), hold: null, later: [], read: [] }
+    const own = { forms: new Set(), light: new Set(), names: null, hold: null, later: [], read: [] }
     const queue = from.filter((n) => !seen.has(n)); for (const n of queue) seen.add(n)
     for (let i = 0; i < queue.length; i++) {
       const x = client(queue[i])
       own.read.push(queue[i])
       if (!x) continue
       if (x.zod && own.hold === null) own.hold = x.zod
-      if (x.form) own.forms.add(x.form)
+      if (x.names && own.names === null) own.names = x.names
+      if (x.form) (x.light ? own.light : own.forms).add(x.form)
       own.later.push(...x.later)
       for (const n of x.next) if (!seen.has(n)) { seen.add(n); queue.push(n) }
     }
@@ -181,13 +188,18 @@ export function formsByPage (pages, { server, client, start }) {
   }
   // A form left as written keeps zod itself, for every load it is in.
   const out = new Map()
-  for (const l of loads) for (const f of l.forms) out.set(f, null)
+  for (const l of loads) for (const f of [...l.forms, ...l.light]) out.set(f, null)
+  const naming = new Map(); for (const l of loads) if (l.names !== null) naming.set(l.page, l.names)
+  for (const l of loads) if (naming.has(l.page)) for (const f of l.light) out.set(f, { through: naming.get(l.page), page: l.page })
+  // Where a light form is, while zod has left one of them.
+  const spots = new Map(); for (const l of loads) for (const f of l.light) { if (!spots.has(f)) spots.set(f, []); spots.get(f).push(l) }
   for (let more = true; more;) {
     more = false
     for (const l of loads) {
-      if (l.hold === null) { const f = [...l.forms].find((f) => out.get(f) !== null); if (f !== undefined) { l.hold = f; more = true } else { const u = l.up.find((u) => loads[u].hold !== null); if (u !== undefined) { l.hold = loads[u].hold; more = true } } }
+      if (l.hold === null) { const f = [...l.forms, ...l.light].find((f) => out.get(f) !== null); if (f !== undefined) { l.hold = f; more = true } else { const u = l.up.find((u) => loads[u].hold !== null); if (u !== undefined) { l.hold = loads[u].hold; more = true } } }
       if (l.hold !== null) for (const f of l.forms) if (out.get(f) === null) { out.set(f, { through: l.hold, page: l.page }); more = true }
     }
+    for (const [f, on] of spots) if (out.get(f) === null && on.every((l) => l.hold !== null)) { out.set(f, { through: on[0].hold, page: on[0].page }); more = true }
   }
   return { forms: out, loads }
 }
