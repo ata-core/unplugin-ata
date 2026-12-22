@@ -596,7 +596,7 @@ An importer that reads only names of the first part gets the first part. Each
 declaration stays in one place, so state and identity are kept, and what the
 module runs when it is loaded runs as before. A module is left whole where that
 cannot be told from its text, where what it runs needs zod, where a schema is
-made from a variable that is assigned, and where the build rewrites the file
+made from a value that could change (a list written `as const` cannot), and where the build rewrites the file
 itself (it holds a `zodResolver`, a `safeParse`, a `createEnv` or a validator).
 A client component that a server component renders loads its whole module, zod
 included. `zodPure: false` turns this off. With an earlier Next.js the imports

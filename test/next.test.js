@@ -70,6 +70,14 @@ describe('the Turbopack loader', () => {
     assert.doesNotMatch(page, /SECRET|from 'zod'/)
     for (const [options, target] of [[{}, 'web'], [{ zodEnv: true }, 'web'], [{ ataPage: true }, 'node'], [{}, 'node']]) assert.match(await run(env, file, options, target), /SECRET/, `${JSON.stringify(options)} ${target}`)
   })
+  it('names the file in every map it gives: Turbopack reads it', async () => {
+    const file = path.join(here, 'fixtures', 'schemas-map.ts')
+    const pure = "import { z } from 'zod'\nexport const A = 1\nexport const s = z.object({ a: z.string() })\n"
+    for (const [source, mode, query] of [[pure, 'development', ''], [FORM, 'production', '']]) {
+      const map = await new Promise((resolve, reject) => loader.call({ async: () => (e, code, map) => e ? reject(e) : resolve(map), getOptions: () => ({ report: false, ataPage: true }), resourcePath: file, resourceQuery: query, rootContext: here, target: 'web', mode, addDependency () {} }, source))
+      assert.deepEqual([map.version, map.sources, map.sourcesContent], [3, [file], [source]])
+    }
+  })
   it('leaves node_modules and files without ata-validator alone', async () => {
     assert.equal(await run(FORM, path.join(here, 'node_modules', 'x', 'form.js')), FORM)
     const plain = 'export const x = 1\n'

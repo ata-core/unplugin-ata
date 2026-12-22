@@ -54,6 +54,8 @@ describe('a module in two parts for Turbopack', () => {
     'two modules down': { 'page.ts': `import { get } from './a'\nexport const run = () => get()\n`, 'a.ts': `import { LIMIT, env } from './m'\nexport const get = () => LIMIT\nexport const later = () => env()\n`, 'm.ts': LAZY },
     'state the first part owns, assigned by itself': { 'page.ts': `import { bump, count } from './m'\nexport const run = () => { bump(); bump(); return count }\n`, 'm.ts': LAZY + `export let count = 0\nexport function bump () { count++ }\n` },
     'a default export': { 'page.ts': `import limit from './m'\nexport const run = () => limit()\n`, 'm.ts': LAZY + `export default function limit () { return LIMIT }\n` },
+    'a list that cannot change, here and in another module': { 'page.ts': READ, 'm.ts': LAZY + `import { MORE } from './list'\nconst OWN = ['a', 'b'] as const\nexport const e = z.enum(OWN).or(z.enum(MORE))\n`, 'list.ts': `export const MORE = ['c'] as const\n` },
+    'a re-export before an import, both with effects': { 'page.ts': READ, 'm.ts': `export * from './one'\nimport './two'\n${LAZY}`, 'one.ts': `${LOG}log.push('one')\nexport const one = 1\n`, 'two.ts': `${LOG}log.push('two')\n` },
     'effects of what it imports, in their order': { 'page.ts': READ, 'm.ts': `import './one'\nimport { two } from './two'\n${LAZY}export const t = () => schema.safeParseAsync(two)\n`, 'one.ts': `${LOG}log.push('one')\n`, 'two.ts': `${LOG}log.push('two')\nexport const two = 2\n` },
   }
   for (const [name, files] of Object.entries(leaves)) {
@@ -83,11 +85,13 @@ describe('a module in two parts for Turbopack', () => {
     'a constant made from the schema': LAZY.replace('LIMIT = 7', 'LIMIT = Object.keys(z.object({ a: z.string() }).shape).length'),
     'a value made from a variable that is assigned later': `import { z } from 'zod'\nlet max = 3\nexport const schema = z.object({ n: z.string().max(max) })\nmax = 9\nexport const LIMIT = 7\nexport type S = 1\n`,
     'a list the module still fills': `import { z } from 'zod'\nconst list = ['a'] as [string, ...string[]]\nexport const schema = z.enum(list)\nlist.push('b')\nexport const LIMIT = 7\nexport type S = 1\n`,
+    'a list a function of the module fills': `import { z } from 'zod'\nconst list = ['a'] as [string, ...string[]]\nexport const schema = z.enum(list)\nfill()\nfunction fill () { list.push('b') }\nexport const LIMIT = 7\nexport type S = 1\n`,
+    'a list another module can fill': `import { z } from 'zod'\nimport { list } from './list'\nexport const schema = z.enum(list)\nexport const LIMIT = 7\nexport type S = 1\n`,
     'an import that runs something with zod': `import { made } from './made'\nexport const LIMIT = 7\nexport const get = () => made\nexport type S = 1\n`,
   }
   for (const [name, m] of Object.entries(whole)) {
     it(`left whole: ${name}`, async () => {
-      const root = await project({ 'page.ts': READ, 'm.ts': m, 'made.ts': `import { z } from 'zod'\n${LOG}export const made = z.string().parse('x')\nlog.push(made)\n` })
+      const root = await project({ 'page.ts': READ, 'm.ts': m, 'list.ts': `export const list = ['a'] as [string, ...string[]]\n`, 'made.ts': `import { z } from 'zod'\n${LOG}export const made = z.string().parse('x')\nlog.push(made)\n` })
       const [plain, split] = [await bundle(root, false), await bundle(root)]
       assert.equal(split.loaded.some((l) => l.includes('?')), false, split.loaded.join(' '))
       assert.equal(split.seen, plain.seen)

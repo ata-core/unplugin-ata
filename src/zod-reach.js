@@ -11,7 +11,7 @@ import path from 'node:path'
 import { parse } from '@babel/parser'
 import { pureSchemas } from './zod-pure.js'
 
-const ZOD_SPEC = /^(?:zod(?:\/.*)?|@hookform\/resolvers\/zod)$/
+export const ZOD_SPEC = /^(?:zod(?:\/.*)?|@hookform\/resolvers\/zod)$/
 const SKIP = new Set(['loc', 'start', 'end', 'range', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'typeAnnotation', 'returnType', 'typeParameters', 'typeArguments', 'superTypeParameters', 'implements'])
 // The TypeScript nodes that have a value in them.
 const RUN = /^TS(?:AsExpression|SatisfiesExpression|NonNullExpression|TypeAssertion|InstantiationExpression|ParameterProperty|Enum)/
@@ -215,6 +215,15 @@ function reach (from, own, start, facts, resolve, quiet) {
 }
 
 // Whether the package a file is in says none of its modules has side effects.
+// The package.json files that answer was read from, for a file.
+export function packageFiles (file) {
+  const out = []
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    const at = path.join(dir, 'package.json')
+    if (fs.existsSync(at)) { out.push(at); return out }
+    if (path.dirname(dir) === dir) return out
+  }
+}
 const packages = new Map()
 export function withoutEffects (file) {
   const dir = path.dirname(file)

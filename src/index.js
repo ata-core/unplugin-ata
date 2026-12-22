@@ -15,8 +15,8 @@ import { createUnplugin } from 'unplugin'
 import { markPure } from './zod-pure.js'
 import { envForPage, mayHoldEnv } from './zod-env.js'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
-import { moduleParts, zodReach, nameNeedsZod, loadsNothing, withoutEffects } from './zod-reach.js'
-import { splitModule, redirectImports, CLEAN } from './zod-split.js'
+import { moduleParts, zodReach, nameNeedsZod, loadsNothing, withoutEffects, packageFiles } from './zod-reach.js'
+import { splitModule, redirectImports, fixedExport, CLEAN } from './zod-split.js'
 import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
@@ -277,6 +277,9 @@ export const unpluginFactory = (userOptions = {}) => {
       return out
     }
   }
+  // Whether transform may write a file again beyond marking its schemas; such
+  // a file is never written in two as well.
+  const mayRewrite = (code) => code.includes('ata-validator') || code.includes('@rjsf/validator-ata') || code.includes('@hookform/resolvers/zod') || (userOptions.zodSafeParse !== false && code.includes('.safeParse('))
   const fileOf = (s, f) => { const to = resolveFrom(s, f); return to ? path.resolve(to) : null }
 
   // Turbopack's build for a page, where a module that needs zod for a part of
@@ -303,7 +306,15 @@ export const unpluginFactory = (userOptions = {}) => {
       entry.out = splitText(x.source, f)
       return entry.out
     }
-    const splitText = (text, f) => splitModule(text, f, {
+    // Whether what a module exports under a name can never change.
+    const fixed = (s, name, f, seen = new Set()) => {
+      const to = fileOf(s, f); const x = to && facts(to); const key = to + '\0' + name
+      if (!x || x.server || seen.has(key)) return false
+      seen.add(key)
+      return fixedExport(x.source, name, (s, n) => fixed(s, n, to, seen))
+    }
+    const splitText = (text, f) => mayRewrite(text) ? null : splitModule(text, f, {
+      fixed: (s, name) => fixed(s, name, f),
         needs: (s, name) => { if (ZOD_IMPORT.test(s)) return true; const to = fileOf(s, f); return to !== null && needs(to, name) },
         run: (s) => {
           if (ZOD_IMPORT.test(s)) return 'drop'
@@ -433,11 +444,14 @@ export const unpluginFactory = (userOptions = {}) => {
     const from = part ? (first ? part.clean : part.whole) : null
     const text = from ? from.code : code
     const out = pages.redirect(text, at)
-    if (!out && !from) return null
+    // An answer that rests on other modules is asked again when one changes,
+    // a call left as written for one of them included.
+    if (!out && !from && !(rewritten && zodThrough(at, filesOf(runtimeImports(code, at) || { s: [] }, at), facts))) return null
     const seen = new Set([at]); const queue = [at]
     for (let i = 0; i < queue.length; i++) for (const f of (facts(queue[i]) || { files: [] }).files) if (!seen.has(f)) { seen.add(f); queue.push(f) }
-    for (const f of queue) if (f !== at) depend(f)
-    return { code: out ? out.code : text, map: from ? from.map : null, split: from !== null }
+    const told = new Set()
+    for (const f of queue) { if (f !== at) depend(f); for (const p of packageFiles(f)) if (!told.has(p)) { told.add(p); depend(p) } }
+    return { code: out ? out.code : text, map: from ? from.map : null, split: from !== null, same: !out && !from }
   }
   const hooks = {
     name: 'unplugin-ata',
@@ -578,7 +592,7 @@ export const unpluginFactory = (userOptions = {}) => {
         }
       }
       const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
-      if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes('@hookform/resolvers/zod') && !mayParse) return pureOf(code, hook)
+      if (!mayRewrite(code)) return pureOf(code, hook)
       if (session.ready) await session.ready
       // A module a schema's parts were read from is a dependency of this
       // file the bundler no longer sees once the import has left it: it is

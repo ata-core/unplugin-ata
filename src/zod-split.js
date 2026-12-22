@@ -13,12 +13,9 @@ import path from 'node:path'
 import MagicString from 'magic-string'
 import { parse } from '@babel/parser'
 import { pureSchemas } from './zod-pure.js'
-import { reads, still, quietClass, nameOf } from './zod-reach.js'
+import { reads, still, quietClass, nameOf, ZOD_SPEC } from './zod-reach.js'
 
 export const CLEAN = '?ata-clean'
-// Files the build rewrites itself: its rewrite and this one do not compose.
-export const REWRITTEN = /ata-validator|@rjsf\/validator-ata|@hookform\/resolvers\/zod|@t3-oss\/env-|\.safeParse\s*\(/
-
 const readModule = (code) => { try { return parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return null } }
 const isType = (st) => (st.type.startsWith('TS') && st.type !== 'TSEnumDeclaration') || st.declare === true || st.exportKind === 'type'
 
@@ -40,6 +37,57 @@ function writes (node, out) {
 
 const quote = (s) => JSON.stringify(s)
 const spec = (i) => i.name === '*' ? `* as ${i.local}` : i.name === i.local ? i.local : `${/^[\w$]+$/.test(i.name) ? i.name : quote(i.name)} as ${i.local}`
+// Values of the platform a schema is made from.
+const KNOWN = /^(?:undefined|NaN|Infinity|process|File|FileList|Blob|FormData|Date|Map|Set|URL|RegExp)$/
+// Whether a constant's value cannot change: a primitive, a function, a list
+// or an object written `as const`, a schema. `name` answers for a name in it.
+function fixedValue (x, kind, schema, name) {
+  if (!x.init) return false
+  if (schema) return [...reads(x.init, new Set(), true)].every(name)
+  const go = (n, frozen) => {
+    if (n.type === 'TSAsExpression' && n.typeAnnotation.type === 'TSTypeReference' && n.typeAnnotation.typeName.name === 'const') return go(n.expression, true)
+    if (/^(?:TS(?:As|Satisfies|NonNull)Expression|ParenthesizedExpression)$/.test(n.type)) return go(n.expression, frozen)
+    if (/^(?:String|Numeric|Boolean|Null|BigInt)Literal$/.test(n.type) || /^(?:ArrowFunction|Function)Expression$/.test(n.type)) return true
+    if (n.type === 'Identifier') return kind === 'const' && name(n.name)
+    if (n.type === 'TemplateLiteral') return n.expressions.every((e) => go(e, frozen))
+    if (n.type === 'UnaryExpression') return n.operator !== 'delete' && go(n.argument, frozen)
+    if (n.type === 'BinaryExpression') return go(n.left, frozen) && go(n.right, frozen)
+    if (!frozen) return false
+    if (n.type === 'ArrayExpression') return n.elements.every((e) => e && (e.type === 'SpreadElement' ? go(e.argument, true) : go(e, true)))
+    if (n.type === 'ObjectExpression') return n.properties.every((p) => p.type === 'ObjectProperty' && !p.computed && go(p.value, true))
+    return false
+  }
+  return go(x.init, false)
+}
+// The same for what a module exports under a name; `next(spec, name)` for one
+// it takes from another.
+export function fixedExport (code, name, next) {
+  const ast = readModule(code)
+  if (!ast) return false
+  const pure = new Set(pureSchemas(ast).map(([, x]) => x))
+  const all = new Set(); const decls = new Map(); const from = new Map(); let local = null
+  for (const st of ast.program.body) {
+    writes(st, all)
+    if (st.type === 'ImportDeclaration') { for (const sp of st.specifiers) from.set(sp.local.name, [st.source.value, sp.type === 'ImportSpecifier' ? nameOf(sp.imported) : sp.type === 'ImportDefaultSpecifier' ? 'default' : '*']); continue }
+    if (st.type === 'ExportNamedDeclaration' && !st.declaration) { for (const sp of st.specifiers) if (nameOf(sp.exported) === name) { if (st.source) return sp.type === 'ExportSpecifier' && next(st.source.value, nameOf(sp.local)); local = nameOf(sp.local) } continue }
+    const d = st.type === 'ExportNamedDeclaration' ? st.declaration : st
+    if (d.type === 'FunctionDeclaration' || d.type === 'TSEnumDeclaration') { decls.set(d.id.name, true) } else if (d.type === 'VariableDeclaration') for (const x of d.declarations) if (x.id.type === 'Identifier') decls.set(x.id.name, [x, d.kind])
+    if (d !== st && d.id && d.id.name === name) local = name
+    if (d !== st && d.type === 'VariableDeclaration' && d.declarations.some((x) => x.id.name === name)) local = name
+  }
+  if (local === null) return false
+  const seen = new Set()
+  const of = (n) => {
+    if (seen.has(n)) return true
+    seen.add(n)
+    if (from.has(n)) { const [s, i] = from.get(n); return ZOD_SPEC.test(s) || (i !== '*' && next(s, i)) }
+    if (!decls.has(n)) return KNOWN.test(n)
+    if (all.has(n)) return false
+    const d = decls.get(n)
+    return d === true || fixedValue(d[0], d[1], pure.has(d[0]), of)
+  }
+  return of(local)
+}
 // Import statements for these bindings of one module.
 const importText = (from, list) => {
   const out = []
@@ -56,27 +104,26 @@ const importText = (from, list) => {
 // where it has to be and does; `names(spec)`, the names of it that come
 // without zod.
 export function splitModule (code, file, ask) {
-  if (REWRITTEN.test(code)) return null
   const ast = readModule(code)
   if (!ast) return null
   const directives = (ast.program.directives || []).map((d) => d.value.value)
   if (directives.includes('use server')) return null
   const ts = /\.[cm]?tsx?$/.test(file)
   const pure = new Set(pureSchemas(ast).map(([, x]) => x))
-  const imports = []; const units = []; const froms = []; const locals = new Map(); const exported = []
+  const imports = []; const units = []; const order = []; const locals = new Map(); const exported = []
   for (const st of ast.program.body) {
     if (st.type === 'ImportDeclaration') {
       if (st.importKind === 'type') continue
       if ((st.attributes || []).length || (st.assertions || []).length || st.phase) return null
       const list = st.specifiers.filter((sp) => sp.importKind !== 'type').map((sp) => ({ local: sp.local.name, name: sp.type === 'ImportSpecifier' ? nameOf(sp.imported) : sp.type === 'ImportDefaultSpecifier' ? 'default' : '*' }))
       if (st.specifiers.length && !list.length) continue
-      imports.push({ from: st.source.value, list, bare: !st.specifiers.length })
+      imports.push({ from: st.source.value, list, bare: !st.specifiers.length }); order.push(imports.at(-1))
       continue
     }
-    if (st.type === 'ExportAllDeclaration') { if (st.exportKind !== 'type') { if ((st.attributes || []).length) return null; froms.push({ from: st.source.value, star: true }) } continue }
+    if (st.type === 'ExportAllDeclaration') { if (st.exportKind !== 'type') { if ((st.attributes || []).length) return null; order.push({ from: st.source.value, star: true, out: true }) } continue }
     if (st.type === 'ExportNamedDeclaration' && st.source) {
       if ((st.attributes || []).length) return null
-      if (st.exportKind !== 'type') froms.push({ from: st.source.value, list: st.specifiers.filter((sp) => sp.exportKind !== 'type').map((sp) => ({ name: sp.type === 'ExportSpecifier' ? nameOf(sp.local) : '*', as: nameOf(sp.exported) })) })
+      if (st.exportKind !== 'type') order.push({ out: true, from: st.source.value, list: st.specifiers.filter((sp) => sp.exportKind !== 'type').map((sp) => ({ name: sp.type === 'ExportSpecifier' ? nameOf(sp.local) : '*', as: nameOf(sp.exported) })) })
       continue
     }
     if (st.type === 'ExportNamedDeclaration' && !st.declaration) { if (st.exportKind !== 'type') for (const sp of st.specifiers) if (sp.exportKind !== 'type') exported.push({ local: nameOf(sp.local), as: nameOf(sp.exported) }); continue }
@@ -91,7 +138,7 @@ export function splitModule (code, file, ask) {
       if (st.type === 'ExportNamedDeclaration') exported.push({ local: d.id.name, as: d.id.name })
     } else if (d.type === 'VariableDeclaration') {
       for (const x of d.declarations) for (const n of reads(x.id, new Set())) { u.names.add(n); if (st.type === 'ExportNamedDeclaration') exported.push({ local: n, as: n }) }
-      u.quiet = d.declarations.every((x) => x.id.type === 'Identifier' && (!x.init || pure.has(x) || still(x.init)))
+      u.d = d; u.quiet = d.declarations.every((x) => x.id.type === 'Identifier' && (!x.init || pure.has(x) || still(x.init)))
       u.value = true
       // A call the text marks as pure may still call what it is given.
       u.made = new Set()
@@ -126,16 +173,22 @@ export function splitModule (code, file, ask) {
   }
   const later = units.filter((u) => u.zod)
   if (later.some((u) => !u.quiet)) return null
-  // The second part runs after all of the first: a value made there from a
-  // variable that is assigned, or from one the first part still touches
-  // further down, would be made from another state of it.
-  for (const u of later) {
-    if (!u.value) continue
-    for (const n of u.made || u.reads) {
-      if (assigned.has(n)) return null
-      if (locals.has(n) && !locals.get(n).zod && units.some((c) => !c.zod && !c.quiet && c.st.start > u.st.start && c.reads.has(n))) return null
-    }
+  // The second part runs after all of the first, and maybe much later: a
+  // value made there is the same only if nothing it is made from can change.
+  const seen = new Set()
+  const fixed = (n) => {
+    if (seen.has(n)) return true
+    seen.add(n)
+    const b = bound.get(n)
+    if (b) return ZOD_SPEC.test(b.from) || (b.name !== '*' && ask.fixed(b.from, b.name))
+    const u = locals.get(n)
+    if (!u) return KNOWN.test(n)
+    if (assigned.has(n)) return false
+    if (!u.made) return true
+    const x = u.d.declarations.find((v) => v.id.type === 'Identifier' && v.id.name === n)
+    return !!x && fixedValue(x, u.d.kind, pure.has(x), fixed)
   }
+  for (const u of later) if (u.made && ![...u.made].every(fixed)) return null
 
   const used = (list) => { const s = new Set(); for (const u of list) for (const n of u.reads) s.add(n); return s }
   const cleanUnits = units.filter((u) => !u.zod)
@@ -150,20 +203,23 @@ export function splitModule (code, file, ask) {
   }
   const load = (from) => { const how = ask.run(from); if (how === 'zod') return false; if (how === 'keep') cleanHead.push(`import ${quote(from)}`); return true }
   const everywhere = new Set([...inClean, ...inZod])
-  for (const i of imports) {
-    if (i.bare) { if (!load(i.from)) return null; continue }
-    const value = i.list.filter((b) => everywhere.has(b.local))
-    // TypeScript erases an import no value is read from.
-    if (!value.length && ts) continue
-    const a = value.filter((b) => inClean.has(b.local)); const b = value.filter((x) => inZod.has(x.local))
-    if (a.some((x) => bringsZod(x.local))) return null
-    if (a.length) cleanHead.push(...importText(i.from, a)); else if (!load(i.from)) return null
-    if (b.length) zodHead.push(...importText(i.from, b))
-  }
   let unknown = false
   const reexport = (list) => list.map((x) => x.name === x.as ? x.name : `${/^[\w$]+$/.test(x.name) ? x.name : quote(x.name)} as ${/^[\w$]+$/.test(x.as) ? x.as : quote(x.as)}`).join(', ')
   let moved = later.length > 0 || zodOut.length > 0
-  for (const f of froms) {
+  // In the order the module names them, which is the order they run in.
+  for (const i of order) {
+    if (!i.out) {
+      if (i.bare) { if (!load(i.from)) return null; continue }
+      const value = i.list.filter((b) => everywhere.has(b.local))
+      // TypeScript erases an import no value is read from.
+      if (!value.length && ts) continue
+      const a = value.filter((b) => inClean.has(b.local)); const b = value.filter((x) => inZod.has(x.local))
+      if (a.some((x) => bringsZod(x.local))) return null
+      if (a.length) cleanHead.push(...importText(i.from, a)); else if (!load(i.from)) return null
+      if (b.length) zodHead.push(...importText(i.from, b))
+      continue
+    }
+    const f = i
     if (f.star) {
       if (!ask.needs(f.from, '*')) { cleanHead.push(`export * from ${quote(f.from)}`); zodHead.push(`export * from ${quote(f.from)}`); for (const n of ask.names(f.from) || []) if (n !== 'default') names.add(n); unknown = true; continue }
       moved = true

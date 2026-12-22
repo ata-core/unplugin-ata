@@ -22,6 +22,15 @@ function sessionFor (options, root) {
   return s;
 }
 
+// Turbopack reads the sources a map names, in development: one without a name
+// was read as the module's folder, and the page failed.
+function mapFor (map, file, source) {
+  if (!map) return undefined;
+  const m = typeof map === 'string' ? JSON.parse(map) : { ...map };
+  if (!Array.isArray(m.sources) || m.sources.length !== 1) return undefined;
+  return { ...m, version: 3, file: undefined, sourceRoot: undefined, sources: [file], sourcesContent: [source] };
+}
+
 module.exports = function ataTurbopackLoader (source) {
   const done = this.async();
   // `ataPage` is withAta's: this rule sees only what a page runs.
@@ -34,12 +43,12 @@ module.exports = function ataTurbopackLoader (source) {
     const parts = ataPage === true && this.target === 'web' && this.mode === 'production';
     const first = parts && this.resourceQuery === '?ata-clean';
     const depend = (f) => this.addDependency(f);
-    if (parts) { const p = await hooks.pagePart(source, file, first, depend); if (p && p.split) return done(null, p.code, p.map || undefined); }
+    if (parts) { const p = await hooks.pagePart(source, file, first, depend); if (p && p.split) return done(null, p.code, mapFor(p.map, file, source)); }
     // Turbopack runs the loader once for the browser and once for the server.
     const out = await hooks.transform.call({ addWatchFile: (f) => this.addDependency(f) }, source, file, { target: this.target, page: ataPage === true });
     const code = out ? out.code : source;
     const p = parts ? await hooks.pagePart(code, file, false, depend, true) : null;
-    if (p) return done(null, p.code, p.map || (out && out.map) || undefined);
-    done(null, code, out && out.map ? out.map : undefined);
+    if (p && !p.same) return done(null, p.code, mapFor(p.map || (out && out.map), file, source));
+    done(null, code, mapFor(out && out.map, file, source));
   }, done).catch(done);
 };
