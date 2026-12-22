@@ -582,6 +582,17 @@ not keep zod for a schema the build takes out. A type import is not followed,
 nor an import of a TypeScript file that no value is read from, a dynamic
 `import()`, or a module that starts with `'use server'`.
 
+Where the imports reach zod, the names decide. A module that needs zod for a
+function or a schema the page never reads does not keep it: the bundler leaves
+that part out, and the form is compiled. What a module runs when it is loaded
+always counts, also behind a barrel, and so does a schema the build did not mark
+(`zodPure`). This holds for esbuild, Rollup, Vite, webpack and Rspack. Turbopack
+keeps the import of zod in a module whose only use of it was left out (seen in
+Next.js 16.5.3), so there the imports alone decide, and the marks of
+[Schemas nothing reads](#schemas-nothing-reads) do not take zod off a page. `unplugin-ata scan` counts as the other bundlers do,
+so for a Next.js application built with Turbopack it can name a form as compiled
+that the build leaves as written.
+
 The rule is asked where the build knows the code goes to a browser, by the
 targets `smallFormats` reads. Where the target is not known (Rollup, Rolldown,
 Bun, `unplugin-ata scan`) it is asked for a file that says `'use client'` or
@@ -592,7 +603,8 @@ layout or another component on the same page that the file does not import,
 and zod that stays in the file itself for another call. These pages are
 compiled as before. It reads imports, not the bundler's chunks, so it can also
 leave a call where the bundler would have dropped zod from the module it
-names. On six open source applications, 74 client files had every call
+names. Before names were
+read, on six open source applications, 74 client files had every call
 compiled; the rule left 51 of them as written, and an esbuild bundle of each
 file kept zod in 47 of those and dropped it from 4, all four through one
 barrel file that re-exports a module whose zod is only read inside functions

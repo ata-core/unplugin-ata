@@ -81,15 +81,63 @@ describe('zod stays on the page: the call is left as written', () => {
     assert.ok(r.log.some((l) => /zodResolver: 0 of 2 calls compiled at build time, 2 left as written with zod/.test(l)), r.log.join('\n'))
   })
 
-  it('a module of schemas and constants: named where a constant of it is read, not where only a type is', async () => {
+  it('a module of schemas and constants: a constant of it does not keep zod, a schema of it does', async () => {
     const shared = `import { z } from 'zod'\nexport const MAX_NAME = 40\nexport const profile = z.object({ name: z.string().max(40), email: z.email() })\nexport const other = z.object({ id: z.string() })\nexport type Profile = z.infer<typeof profile>\n`
     const page = (use) => `import { zodResolver } from '@hookform/resolvers/zod'\nimport { profile, MAX_NAME, Profile } from './schemas'\nexport const resolver = zodResolver(profile)\n${use}\n`
     const value = await build({ 'page.tsx': page('export const max = MAX_NAME\nexport const empty: Profile = { name: \'\', email: \'\' }'), 'schemas.ts': shared })
-    assert.ok(value.zod > 0)
-    assert.ok(left(value.log, 'page.tsx', 'schemas.ts'), value.log.join('\n'))
+    assert.equal(value.zod, 0)
+    assert.ok(value.compiled)
+    const files = { 'page.tsx': page('export const max = MAX_NAME'), 'schemas.ts': shared }
+    assert.ok((await build(files)).bytes < (await build(files, { compileAway: false })).bytes)
+    // Nothing marks the schemas: the bundler keeps them, and the rule says so.
+    const unmarked = await build(files, { zodPure: false })
+    assert.ok(unmarked.zod > 0)
+    assert.ok(left(unmarked.log, 'page.tsx', 'schemas.ts'), unmarked.log.join('\n'))
+    const read = await build({ 'page.tsx': `import { other } from './schemas'\n` + page('export const max = MAX_NAME\nexport const all = other'), 'schemas.ts': shared })
+    assert.ok(read.zod > 0)
+    assert.ok(left(read.log, 'page.tsx', 'schemas.ts'), read.log.join('\n'))
     const type = await build({ 'page.tsx': page('export const empty: Profile = { name: \'\', email: \'\' }\nexport type Max = typeof MAX_NAME'), 'schemas.ts': shared })
     assert.equal(type.zod, 0)
     assert.ok(type.compiled)
+  })
+
+  // What a page reads of a module, and what the module runs when it is loaded.
+  const LAZY = `import { z } from 'zod'\nexport const LIMIT = 7\nlet cached: unknown\nconst make = () => z.object({ A: z.string() }).parse({})\nexport const env = () => (cached ??= make())\n`
+  const NAMES = {
+    'a function of the module that nothing calls': [{ 'm.ts': LAZY }, true],
+    'the same through a barrel': [{ 'm.ts': `export { LIMIT, env } from './lazy'\nexport * from './lazy2'\n`, 'lazy.ts': LAZY, 'lazy2.ts': LAZY.replace('LIMIT', 'OTHER').replace('env', 'env2') }, true],
+    'a constant that reads the function': [{ 'm.ts': LAZY.replace('LIMIT = 7', 'LIMIT = env()') }, false],
+    'a call at the top of the module': [{ 'm.ts': LAZY + 'env()\n' }, false],
+    'a call at the top of a module only the barrel names': [{ 'm.ts': `export { env } from './runs'\nexport const LIMIT = 7\n`, 'runs.ts': LAZY + 'env()\n' }, false],
+    'an enum of a namespace': [{ 'm.ts': LAZY + 'export namespace N { export const s = z.string() }\n' }, false],
+    'a class with a static field': [{ 'm.ts': LAZY + 'export class C { static s = z.string() }\n' }, false],
+  }
+  for (const [name, [files, leaves]] of Object.entries(NAMES)) {
+    it(`${name}: zod ${leaves ? 'leaves' : 'stays'}, and the rule says so`, async () => {
+      const all = { 'page.tsx': FORM(`import { LIMIT } from './m'\nexport const limit = LIMIT\n`), ...files }
+      const [r, plain, forced] = [await build(all), await build(all, { compileAway: false }), await build(all, { zodAlways: true })]
+      assert.equal(r.compiled, leaves, r.log.join('\n'))
+      assert.equal(forced.zod === 0, leaves)
+      if (leaves) assert.ok(r.zod === 0 && r.bytes < plain.bytes)
+    })
+  }
+
+  it('Vite and webpack drop it too; Turbopack does not, and there the call is left', async () => {
+    const root = path.join(dir, 'names'); await fs.mkdir(root)
+    const page = FORM(`import { LIMIT } from './m'\nexport const limit = LIMIT\n`)
+    await fs.writeFile(path.join(root, 'page.ts'), page); await fs.writeFile(path.join(root, 'm.ts'), LAZY)
+    await fs.writeFile(path.join(root, 'ts.cjs'), "module.exports = function (c) { return require('esbuild').transformSync(c, { loader: 'ts' }).code }")
+    const { default: plugins } = await import('../src/index.js')
+    const options = { report: false, verify: false }
+    const vite = await import('vite')
+    const out = await vite.build({ root, configFile: false, logLevel: 'silent', plugins: [plugins.vite(options)], build: { write: false, lib: { entry: path.join(root, 'page.ts'), formats: ['es'] } } })
+    const webpack = (await import('webpack')).default
+    await new Promise((resolve, reject) => webpack({ target: 'web', mode: 'production', context: root, entry: './page.ts', output: { path: path.join(root, 'w'), filename: 'o.js', library: { type: 'module' } }, experiments: { outputModule: true }, resolve: { extensions: ['.ts', '.js'] }, module: { rules: [{ test: /\.ts$/, use: path.join(root, 'ts.cjs') }] }, plugins: [plugins.webpack(options)] }, (e, st) => e || st.hasErrors() ? reject(e || new Error(st.toString())) : resolve()))
+    for (const text of [[].concat(out)[0].output[0].code, await fs.readFile(path.join(root, 'w', 'o.js'), 'utf8')]) { assert.ok(text.includes('email')); assert.doesNotMatch(text, /_zod\b/) }
+    const { createRequire } = await import('node:module')
+    const loader = createRequire(import.meta.url)('../src/turbopack.cjs')
+    const turbo = await new Promise((resolve, reject) => loader.call({ async: () => (e, code) => e ? reject(e) : resolve(code), getOptions: () => ({ ...options, ataPage: true }), resourcePath: path.join(root, 'page.ts'), rootContext: root, target: 'web', addDependency () {} }, page))
+    assert.match(turbo, /from 'zod'/)
   })
 
   it('a form under a form is read as the build leaves it, so neither keeps zod for the other', async () => {

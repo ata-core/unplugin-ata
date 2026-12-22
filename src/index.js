@@ -15,6 +15,7 @@ import { createUnplugin } from 'unplugin'
 import { markPure } from './zod-pure.js'
 import { envForPage, mayHoldEnv } from './zod-env.js'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
+import { moduleParts, zodReach, withoutEffects } from './zod-reach.js'
 import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
@@ -253,13 +254,20 @@ export const unpluginFactory = (userOptions = {}) => {
       session.zodFacts.set(f, { mtime: stat.mtimeMs, out })
       try {
         if (SOURCE.test(f) && stat.size <= 1 << 20) {
-          let text = fs.readFileSync(f, 'utf8')
+          const source = fs.readFileSync(f, 'utf8'); let text = source
           if (pageOnly(hook) && !f.split(/[\\/]/).includes('node_modules')) { const e = envFor(text, f, api, zodOptions); if (e && e.code !== undefined) text = e.code }
           if (SITE_FILE(text, zodOptions.zodSafeParse) && !f.split(/[\\/]/).includes('node_modules')) {
             try { const r = compileAway(text, f, api, { ...zodOptions, sharedErrors: false }); if (r) text = r.code } catch {}
           }
           const r = runtimeImports(text, f)
-          if (r) out = { zod: r.zod, server: r.server, files: filesOf(r, f) }
+          if (r) {
+            // Its parts are read only where its imports alone say zod stays.
+            // Schemas are marked in a file the build does not rewrite
+            // otherwise (pureOf in transform).
+            const marks = text === source && userOptions.zodPure !== false && !targetsNode(hook) && hooks.transformInclude(f)
+            let parts
+            out = { zod: r.zod, server: r.server, s: r.s, files: filesOf(r, f), get parts () { return parts === undefined ? (parts = moduleParts(text, marks)) : parts } }
+          }
         }
       } catch { out = null }
       session.zodFacts.set(f, { mtime: stat.mtimeMs, out })
@@ -269,7 +277,15 @@ export const unpluginFactory = (userOptions = {}) => {
     return (written) => {
       const r = runtimeImports(written, file)
       if (!r) return null
-      const hit = zodThrough(path.resolve(file), filesOf(r, file), facts)
+      const from = path.resolve(file)
+      let hit = zodThrough(from, filesOf(r, file), facts)
+      // The imports reach zod; whether what this file reads of them does.
+      // Not asked under Turbopack (its loader hands the target over), which
+      // keeps a module's import of zod where only unread code used it.
+      if (hit && !(hook && typeof hook.target === 'string')) {
+        const parts = moduleParts(written, false)
+        if (parts) hit = zodReach(from, { parts, s: r.s }, facts, (s, f) => { const to = resolveFrom(s, f); return to ? path.resolve(to) : null }, withoutEffects)
+      }
       return hit ? path.relative(root, hit) : null
     }
   }
