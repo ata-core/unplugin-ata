@@ -15,7 +15,8 @@ import { createUnplugin } from 'unplugin'
 import { markPure } from './zod-pure.js'
 import { envForPage, mayHoldEnv } from './zod-env.js'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
-import { moduleParts, zodReach, withoutEffects } from './zod-reach.js'
+import { moduleParts, zodReach, nameNeedsZod, loadsNothing, withoutEffects } from './zod-reach.js'
+import { splitModule, redirectImports, CLEAN } from './zod-split.js'
 import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
@@ -236,26 +237,28 @@ export const unpluginFactory = (userOptions = {}) => {
       },
     })
   }
-  const zodStaysFor = (file, code, hook, api, zodOptions) => {
-    if (userOptions.zodAlways === true || session.onePass) return undefined
-    const forPage = targetKnown(hook) ? targetsBrowser(hook) : (USE_CLIENT.test(code.slice(0, 2000)) || code.includes('@hookform/resolvers/zod'))
-    if (!forPage) return undefined
+  const zodOptionsFor = (api) => ({ zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) })
+  const ZOD_IMPORT = /^(?:zod(?:\/.*)?|@hookform\/resolvers\/zod)$/
+  // What the modules below a file are, each read once per version of it: as
+  // the build leaves it, with its own calls compiled where they can be, so a
+  // form under a form does not keep zod for a schema the build takes out of
+  // it. A build for a page and one for the edge are read apart.
+  const factsFor = (hook, api, zodOptions) => {
     if (!session.zodFacts) session.zodFacts = new Map()
-    // A module below the file, as the build leaves it: with its own calls
-    // compiled where they can be, so a form under a form does not keep zod
-    // for a schema the build takes out of it. Read once per version of the
-    // module.
-    const facts = (f) => {
+    const page = pageOnly(hook)
+    if (!session.zodFacts.has(page)) session.zodFacts.set(page, new Map())
+    const known = session.zodFacts.get(page)
+    return (f) => {
       let stat
       try { stat = fs.statSync(f) } catch { return null }
-      const had = session.zodFacts.get(f)
+      const had = known.get(f)
       if (had && had.mtime === stat.mtimeMs) return had.out
       let out = null
-      session.zodFacts.set(f, { mtime: stat.mtimeMs, out })
+      known.set(f, { mtime: stat.mtimeMs, out })
       try {
         if (SOURCE.test(f) && stat.size <= 1 << 20) {
           const source = fs.readFileSync(f, 'utf8'); let text = source
-          if (pageOnly(hook) && !f.split(/[\\/]/).includes('node_modules')) { const e = envFor(text, f, api, zodOptions); if (e && e.code !== undefined) text = e.code }
+          if (page && !f.split(/[\\/]/).includes('node_modules')) { const e = envFor(text, f, api, zodOptions); if (e && e.code !== undefined) text = e.code }
           if (SITE_FILE(text, zodOptions.zodSafeParse) && !f.split(/[\\/]/).includes('node_modules')) {
             try { const r = compileAway(text, f, api, { ...zodOptions, sharedErrors: false }); if (r) text = r.code } catch {}
           }
@@ -266,13 +269,83 @@ export const unpluginFactory = (userOptions = {}) => {
             // otherwise (pureOf in transform).
             const marks = text === source && userOptions.zodPure !== false && !targetsNode(hook) && hooks.transformInclude(f)
             let parts
-            out = { zod: r.zod, server: r.server, s: r.s, files: filesOf(r, f), get parts () { return parts === undefined ? (parts = moduleParts(text, marks)) : parts } }
+            out = { source, text, zod: r.zod, server: r.server, s: r.s, files: filesOf(r, f), get parts () { return parts === undefined ? (parts = moduleParts(text, marks)) : parts } }
           }
         }
       } catch { out = null }
-      session.zodFacts.set(f, { mtime: stat.mtimeMs, out })
+      known.set(f, { mtime: stat.mtimeMs, out })
       return out
     }
+  }
+  const fileOf = (s, f) => { const to = resolveFrom(s, f); return to ? path.resolve(to) : null }
+
+  // Turbopack's build for a page, where a module that needs zod for a part of
+  // itself is written in two (src/zod-split.js).
+  const splitsPages = (hook) => !!hook && hook.target === 'web' && hook.page === true && userOptions.zodPure !== false && userOptions.compileAway !== false
+  const pageParts = (facts) => {
+    if (!session.pageSplits) session.pageSplits = new Map()
+    const known = session.pageSplits
+    const needed = new Map()
+    const needs = (to, name) => {
+      const key = to + '\0' + name
+      if (!needed.has(key)) needed.set(key, nameNeedsZod(to, name, facts, fileOf, withoutEffects))
+      return needed.get(key)
+    }
+    const split = (f) => {
+      const x = facts(f)
+      if (!x || x.server || x.text !== x.source || !hooks.transformInclude(f)) return null
+      const had = known.get(f)
+      if (had && had.source === x.source) return had.out
+      // A module that asks for itself through a cycle stays whole.
+      const entry = { source: x.source, out: null }
+      known.set(f, entry)
+      if (!zodThrough(null, [f], facts)) return null
+      entry.out = splitText(x.source, f)
+      return entry.out
+    }
+    const splitText = (text, f) => splitModule(text, f, {
+        needs: (s, name) => { if (ZOD_IMPORT.test(s)) return true; const to = fileOf(s, f); return to !== null && needs(to, name) },
+        run: (s) => {
+          if (ZOD_IMPORT.test(s)) return 'drop'
+          const to = fileOf(s, f)
+          if (to === null) return 'keep'
+          if (loadsNothing(to, facts, fileOf, withoutEffects)) return 'drop'
+          return zodThrough(null, [to], facts) ? 'zod' : 'keep'
+        },
+        names: (s) => { const to = fileOf(s, f); if (to === null) return null; const x = split(to); if (x) return x.names; const y = facts(to); return y && y.parts && !needs(to, '*') ? new Set(y.parts.exports.keys()) : null },
+      })
+    const redirect = (code, file) => redirectImports(code, file, (s) => {
+      const to = ZOD_IMPORT.test(s) ? null : fileOf(s, file)
+      const part = to && to !== file ? split(to) : null
+      if (!part) return null
+      const rel = path.relative(path.dirname(file), to).split(path.sep).join('/')
+      return { names: part.names, spec: (rel[0] === '.' ? rel : './' + rel) + CLEAN }
+    })
+    // A module as Turbopack is given it, `<file>?ata-clean` for its first
+    // part: what zodThrough walks.
+    const given = (node) => {
+      const clean = node.endsWith(CLEAN); const file = clean ? node.slice(0, -CLEAN.length) : node
+      const x = facts(file)
+      if (!x || x.server) return x
+      const part = split(file)
+      const text = part ? (clean ? part.clean : part.whole).code : x.text
+      return loads(redirect(text, file)?.code ?? text, file)
+    }
+    const loads = (text, file) => {
+      const r = runtimeImports(text, file)
+      if (!r) return null
+      const files = []
+      for (const s of r.s) { const to = fileOf(s, file); if (to && (to !== file || s.endsWith(CLEAN))) files.push(s.endsWith(CLEAN) ? to + CLEAN : to) }
+      return { zod: r.zod, server: r.server, files }
+    }
+    return { split, splitText, redirect, given, loads }
+  }
+
+  const zodStaysFor = (file, code, hook, api, zodOptions) => {
+    if (userOptions.zodAlways === true || session.onePass) return undefined
+    const forPage = targetKnown(hook) ? targetsBrowser(hook) : (USE_CLIENT.test(code.slice(0, 2000)) || code.includes('@hookform/resolvers/zod'))
+    if (!forPage) return undefined
+    const facts = factsFor(hook, api, zodOptions)
     const root = session.root || process.cwd()
     return (written) => {
       const r = runtimeImports(written, file)
@@ -280,11 +353,16 @@ export const unpluginFactory = (userOptions = {}) => {
       const from = path.resolve(file)
       let hit = zodThrough(from, filesOf(r, file), facts)
       // The imports reach zod; whether what this file reads of them does.
-      // Not asked under Turbopack (its loader hands the target over), which
-      // keeps a module's import of zod where only unread code used it.
-      if (hit && !(hook && typeof hook.target === 'string')) {
+      // Turbopack (its loader hands the target over) keeps a module's import
+      // of zod where only unread code used it, so there it is asked of the
+      // modules as they are written for it.
+      if (hit && splitsPages(hook)) {
+        const pages = pageParts(facts)
+        const own = pages.loads(pages.redirect(written, from)?.code ?? written, from)
+        if (own) { hit = zodThrough(from, own.files, pages.given); if (hit) hit = hit.replace(CLEAN, '') }
+      } else if (hit && !(hook && typeof hook.target === 'string')) {
         const parts = moduleParts(written, false)
-        if (parts) hit = zodReach(from, { parts, s: r.s }, facts, (s, f) => { const to = resolveFrom(s, f); return to ? path.resolve(to) : null }, withoutEffects)
+        if (parts) hit = zodReach(from, { parts, s: r.s }, facts, fileOf, withoutEffects)
       }
       return hit ? path.relative(root, hit) : null
     }
@@ -331,6 +409,36 @@ export const unpluginFactory = (userOptions = {}) => {
     session.outDirs.add(abs)
   }
 
+  // For src/turbopack.cjs alone, in a build for a page: a module, or the first
+  // part of one, with its imports pointed at the parts they read. null where
+  // nothing of it changes. `depend` is called with each file the answer was
+  // read from.
+  const pagePart = async (code, file, first, depend, rewritten = false) => {
+    const hook = { target: 'web', page: true }
+    if (!splitsPages(hook)) return null
+    if (session.ready) await session.ready
+    const facts = factsFor(hook, cachedApi(session, await session.api()), zodOptionsFor(await session.api()))
+    const pages = pageParts(facts)
+    const at = path.resolve(file)
+    // Importers were pointed at the part by the file as it is on disk. Text
+    // that comes otherwise, through another loader, has to give the same
+    // names, or a declaration would be missing or be there twice.
+    let part = rewritten ? null : pages.split(at)
+    if (part && (facts(at) || {}).source !== code) {
+      const names = part.names
+      part = pages.splitText(code, at)
+      if (!part || part.names.size !== names.size || ![...names].every((n) => part.names.has(n))) part = undefined
+    }
+    if (part === undefined || (first && !part)) throw new Error(`[unplugin-ata] ${file}: this module is written in two for a page, one part without zod, and the text another loader gives for it does not divide the same way; zodPure: false in the options of withAta turns this off`)
+    const from = part ? (first ? part.clean : part.whole) : null
+    const text = from ? from.code : code
+    const out = pages.redirect(text, at)
+    if (!out && !from) return null
+    const seen = new Set([at]); const queue = [at]
+    for (let i = 0; i < queue.length; i++) for (const f of (facts(queue[i]) || { files: [] }).files) if (!seen.has(f)) { seen.add(f); queue.push(f) }
+    for (const f of queue) if (f !== at) depend(f)
+    return { code: out ? out.code : text, map: from ? from.map : null, split: from !== null }
+  }
   const hooks = {
     name: 'unplugin-ata',
     enforce: 'pre',
@@ -369,6 +477,7 @@ export const unpluginFactory = (userOptions = {}) => {
       session.scannedSources = null
       session.loads = null
       session.zodFacts = null
+      session.pageSplits = null
       const resolved = (ids) => ids.map((id) => path.resolve(id))
       if (userOptions.compileAway !== false && (userOptions.sharedErrors === undefined || userOptions.sharedErrors === 'auto')) {
         const api = await session.api()
@@ -515,7 +624,7 @@ export const unpluginFactory = (userOptions = {}) => {
       const tableOn = !nodesOn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
       // What a module below this file is read with (zodStaysFor): the zod
       // rewrites as the build applies them to any file.
-      const zodOptions = { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }
+      const zodOptions = zodOptionsFor(api)
       const zodStays = SITE_FILE(code, parseOn) && (zodOptions.zodResolver || parseOn) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
       const standalone = !!session.standalone && session.standalone === realFile(file)
       const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
@@ -771,6 +880,7 @@ export const unpluginFactory = (userOptions = {}) => {
   // transform() waits on it.
   const start = hooks.buildStart
   hooks.buildStart = function () { session.ready = start.call(this); return session.ready }
+  Object.defineProperty(hooks, 'pagePart', { value: pagePart })
   return hooks
 }
 

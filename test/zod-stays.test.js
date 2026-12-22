@@ -122,7 +122,7 @@ describe('zod stays on the page: the call is left as written', () => {
     })
   }
 
-  it('Vite and webpack drop it too; Turbopack does not, and there the call is left', async () => {
+  it('Vite and webpack drop it too; under Turbopack the call is compiled only where the build is known to be for a page', async () => {
     const root = path.join(dir, 'names'); await fs.mkdir(root)
     const page = FORM(`import { LIMIT } from './m'\nexport const limit = LIMIT\n`)
     await fs.writeFile(path.join(root, 'page.ts'), page); await fs.writeFile(path.join(root, 'm.ts'), LAZY)
@@ -136,8 +136,9 @@ describe('zod stays on the page: the call is left as written', () => {
     for (const text of [[].concat(out)[0].output[0].code, await fs.readFile(path.join(root, 'w', 'o.js'), 'utf8')]) { assert.ok(text.includes('email')); assert.doesNotMatch(text, /_zod\b/) }
     const { createRequire } = await import('node:module')
     const loader = createRequire(import.meta.url)('../src/turbopack.cjs')
-    const turbo = await new Promise((resolve, reject) => loader.call({ async: () => (e, code) => e ? reject(e) : resolve(code), getOptions: () => ({ ...options, ataPage: true }), resourcePath: path.join(root, 'page.ts'), rootContext: root, target: 'web', addDependency () {} }, page))
-    assert.match(turbo, /from 'zod'/)
+    const turbo = (ataPage) => new Promise((resolve, reject) => loader.call({ async: () => (e, code) => e ? reject(e) : resolve(code), getOptions: () => ({ ...options, ataPage }), resourcePath: path.join(root, 'page.ts'), rootContext: root, target: 'web', addDependency () {} }, page))
+    assert.match(await turbo(false), /from 'zod'/)
+    assert.doesNotMatch(await turbo(true), /from 'zod'/)
   })
 
   it('a form under a form is read as the build leaves it, so neither keeps zod for the other', async () => {

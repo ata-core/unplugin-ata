@@ -17,11 +17,11 @@ const SKIP = new Set(['loc', 'start', 'end', 'range', 'extra', 'leadingComments'
 const RUN = /^TS(?:AsExpression|SatisfiesExpression|NonNullExpression|TypeAssertion|InstantiationExpression|ParameterProperty|Enum)/
 const CAST = /^(?:TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|TSTypeAssertion|ParenthesizedExpression)$/
 const uncast = (n) => { while (n && CAST.test(n.type)) n = n.expression; return n }
-const nameOf = (n) => n.name !== undefined ? n.name : n.value
+export const nameOf = (n) => n.name !== undefined ? n.name : n.value
 
 // The names a node reads as values, its own parameters included: a name too
 // many only keeps more.
-function reads (node, out) {
+export function reads (node, out, atLoad = false) {
   const go = (n, up, key) => {
     if (n.type.startsWith('TS') && !RUN.test(n.type)) return
     if (n.type === 'Identifier' || n.type === 'JSXIdentifier') {
@@ -30,6 +30,9 @@ function reads (node, out) {
       if (!member && !named && !(up && up.type === 'JSXAttribute')) out.add(n.name)
       return
     }
+    // `atLoad`: only what making the value reads, not what a function in it
+    // reads once it is called.
+    if (atLoad && /^(?:ArrowFunction|Function)Expression$|^ObjectMethod$/.test(n.type)) return
     for (const k of Object.keys(n)) {
       if (SKIP.has(k) || k[0] === '_') continue
       const v = n[k]
@@ -45,7 +48,7 @@ const marked = (n) => (n.leadingComments || []).some((c) => /[@#]__PURE__/.test(
 // Whether a value can be left out where nothing reads it. An operator that
 // may call a valueOf, a member that may be a getter and a call that is not
 // marked are taken to do something.
-function still (n) {
+export function still (n) {
   n = uncast(n)
   if (!n || LITERAL.test(n.type)) return true
   switch (n.type) {
@@ -63,7 +66,7 @@ function still (n) {
     default: return false
   }
 }
-const quietClass = (c) => !c.superClass && !(c.decorators || []).length && c.body.body.every((m) => !m.static && !m.computed && !(m.decorators || []).length && m.type !== 'StaticBlock')
+export const quietClass = (c) => !c.superClass && !(c.decorators || []).length && c.body.body.every((m) => !m.static && !m.computed && !(m.decorators || []).length && m.type !== 'StaticBlock')
 
 // What a module declares, imports, exports and runs. `schemasLeave`: the
 // build marks this module's schemas as free of effects (src/zod-pure.js).
@@ -74,6 +77,8 @@ export function moduleParts (code, schemasLeave) {
   const imports = new Map(); const decls = new Map(); const exports = new Map(); const stars = []; const roots = new Set()
   // A module written in a way that is not read here stays whole.
   let whole = false
+  // Whether loading it runs a statement, one that reads no name included.
+  let runs = false
   const pure = new Set(schemasLeave ? pureSchemas(ast).map(([, x]) => x) : [])
   const add = (name, node) => { if (!decls.has(name)) decls.set(name, new Set()); if (node) reads(node, decls.get(name)) }
   const declare = (st, out) => {
@@ -81,20 +86,20 @@ export function moduleParts (code, schemasLeave) {
       case 'FunctionDeclaration': case 'ClassDeclaration': {
         const name = st.id ? st.id.name : '*default*'
         add(name, st); out(name)
-        if (st.type === 'ClassDeclaration' && !quietClass(st)) reads(st, roots)
+        if (st.type === 'ClassDeclaration' && !quietClass(st)) { reads(st, roots); runs = true }
         return
       }
       case 'VariableDeclaration':
         if (st.declare) return
         for (const x of st.declarations) {
           for (const name of reads(x.id, new Set())) { add(name, x.init); add(name, x.id.type === 'Identifier' ? null : x.id); out(name) }
-          if (x.init && !(x.id.type === 'Identifier' && (pure.has(x) || still(x.init)))) { reads(x.init, roots); if (x.id.type !== 'Identifier') reads(x.id, roots) }
+          if (x.init && !(x.id.type === 'Identifier' && (pure.has(x) || still(x.init)))) { runs = true; reads(x.init, roots); if (x.id.type !== 'Identifier') reads(x.id, roots) }
         }
         return
       case 'TSEnumDeclaration': if (!st.declare) { add(st.id.name, st); reads(st, roots); out(st.id.name) } return
       case 'TSModuleDeclaration': case 'TSImportEqualsDeclaration': case 'TSExportAssignment': if (!st.declare && st.importKind !== 'type') whole = true; return
       case 'EmptyStatement': return
-      default: if (!/^(?:TS|Declare)/.test(st.type)) reads(st, roots)
+      default: if (!/^(?:TS|Declare)/.test(st.type)) { reads(st, roots); runs = true }
     }
   }
   for (const st of ast.program.body) {
@@ -113,10 +118,10 @@ export function moduleParts (code, schemasLeave) {
     } else if (st.type === 'ExportDefaultDeclaration') {
       const d = st.declaration
       if (d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration') declare(d, (n) => exports.set('default', { local: n }))
-      else if (!/^TS(?!As|Satisfies|NonNull|Type|Instantiation)/.test(d.type)) { add('*default*', d); exports.set('default', { local: '*default*' }); if (!still(d)) reads(d, roots) }
+      else if (!/^TS(?!As|Satisfies|NonNull|Type|Instantiation)/.test(d.type)) { add('*default*', d); exports.set('default', { local: '*default*' }); if (!still(d)) { reads(d, roots); runs = true } }
     } else declare(st, () => {})
   }
-  return { imports, decls, exports, stars, roots, whole, asked: new Map() }
+  return { imports, decls, exports, stars, roots, whole, runs, asked: new Map() }
 }
 
 // What of its imports a module uses when `name` is read of it: [specifier,
@@ -152,6 +157,33 @@ export function usedOf (m, name) {
 // A module that is loaded runs, whether or not a name of it is read, unless
 // `quiet(file)` says its package has no side effects.
 export function zodReach (from, own, facts, resolve, quiet) {
+  return reach(from, own, [], facts, resolve, quiet)
+}
+// The same for one name of a module, `null` for running it.
+export function nameNeedsZod (file, name, facts, resolve, quiet) {
+  return reach(null, null, [[file, name]], facts, resolve, quiet) !== null
+}
+// Whether loading a module does nothing a page could see: no module of the
+// project under it runs anything, and no package is loaded that may.
+const INERT = /^(?:react|react-dom|react\/jsx-runtime|next(?:\/.*)?|react-hook-form|@t3-oss\/env-(?:core|nextjs|nuxt))$/
+export function loadsNothing (file, facts, resolve, quiet) {
+  const seen = new Set([file]); const queue = [file]
+  for (let i = 0; i < queue.length; i++) {
+    // Its package says so: a bundler skips it with what it imports.
+    if (quiet(queue[i])) continue
+    const f = facts(queue[i])
+    if (!f) return false
+    if (f.server) continue
+    if (!f.parts || f.parts.whole || f.parts.runs) return false
+    for (const spec of f.s) {
+      if (ZOD_SPEC.test(spec)) continue
+      const to = resolve(spec, queue[i])
+      if (to) { if (!seen.has(to)) { seen.add(to); queue.push(to) } } else if (!INERT.test(spec)) return false
+    }
+  }
+  return true
+}
+function reach (from, own, start, facts, resolve, quiet) {
   const seen = new Set(); const queue = []
   const ask = (spec, name, file) => {
     if (ZOD_SPEC.test(spec)) return name !== null
@@ -170,7 +202,8 @@ export function zodReach (from, own, facts, resolve, quiet) {
     for (const spec of loaded) ask(spec, null, file)
     return zod
   }
-  follow(own, '*', from)
+  if (own) follow(own, '*', from)
+  for (const s of start) { seen.add(s[0] + '\0' + s[1]); queue.push(s) }
   for (let i = 0; i < queue.length; i++) {
     const [file, name] = queue[i]
     if (name === null && quiet(file)) continue

@@ -586,12 +586,21 @@ Where the imports reach zod, the names decide. A module that needs zod for a
 function or a schema the page never reads does not keep it: the bundler leaves
 that part out, and the form is compiled. What a module runs when it is loaded
 always counts, also behind a barrel, and so does a schema the build did not mark
-(`zodPure`). This holds for esbuild, Rollup, Vite, webpack and Rspack. Turbopack
-keeps the import of zod in a module whose only use of it was left out (seen in
-Next.js 16.5.3), so there the imports alone decide, and the marks of
-[Schemas nothing reads](#schemas-nothing-reads) do not take zod off a page. `unplugin-ata scan` counts as the other bundlers do,
-so for a Next.js application built with Turbopack it can name a form as compiled
-that the build leaves as written.
+(`zodPure`).
+
+Turbopack keeps an import of zod in a module a page loads, also where only code
+nothing reads used it (seen in Next.js 16.5.3). So with `withAta` and Next.js 16
+or later a production build writes such a module in two for the page: the part
+that does not need zod, and the module itself, which takes that part from there.
+An importer that reads only names of the first part gets the first part. Each
+declaration stays in one place, so state and identity are kept, and what the
+module runs when it is loaded runs as before. A module is left whole where that
+cannot be told from its text, where what it runs needs zod, where a schema is
+made from a variable that is assigned, and where the build rewrites the file
+itself (it holds a `zodResolver`, a `safeParse`, a `createEnv` or a validator).
+A client component that a server component renders loads its whole module, zod
+included. `zodPure: false` turns this off. With an earlier Next.js the imports
+alone decide under Turbopack.
 
 The rule is asked where the build knows the code goes to a browser, by the
 targets `smallFormats` reads. Where the target is not known (Rollup, Rolldown,

@@ -29,8 +29,17 @@ module.exports = function ataTurbopackLoader (source) {
   const file = this.resourcePath;
   sessionFor(options, this.rootContext || process.cwd()).then(async (hooks) => {
     if (!hooks.transformInclude(file)) return done(null, source);
+    // A module that needs zod for a part of itself is written in two for a
+    // page (src/zod-split.js); in development it is left whole.
+    const parts = ataPage === true && this.target === 'web' && this.mode === 'production';
+    const first = parts && this.resourceQuery === '?ata-clean';
+    const depend = (f) => this.addDependency(f);
+    if (parts) { const p = await hooks.pagePart(source, file, first, depend); if (p && p.split) return done(null, p.code, p.map || undefined); }
     // Turbopack runs the loader once for the browser and once for the server.
     const out = await hooks.transform.call({ addWatchFile: (f) => this.addDependency(f) }, source, file, { target: this.target, page: ataPage === true });
-    done(null, out ? out.code : source, out && out.map ? out.map : undefined);
+    const code = out ? out.code : source;
+    const p = parts ? await hooks.pagePart(code, file, false, depend, true) : null;
+    if (p) return done(null, p.code, p.map || (out && out.map) || undefined);
+    done(null, code, out && out.map ? out.map : undefined);
   }, done).catch(done);
 };
