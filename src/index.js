@@ -25,7 +25,7 @@ const SOURCE = /\.[cm]?[jt]sx?$/
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.git', '.next', '.nuxt', '.output', '.svelte-kit', '.turbo', '.cache'])
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/
 const COMPONENT = /\.(?:vue|svelte|astro)$/
-const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(/
+const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(|\bimport\s*(?:[\w$]+\s*,\s*)?\{[^}]*\bconfig\b[^}]*\}\s*from\s*['"]zod(?:\/v4)?(?:\/(?:core|mini))?['"]/
 function scanSources(root) {
   const out = []
   const imports = new Map()

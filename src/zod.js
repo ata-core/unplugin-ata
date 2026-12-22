@@ -92,7 +92,60 @@ async function loadFrom(fromFile, pkg, need) {
 }
 
 // Globals a refine may read; everything else it names is a closure.
-const GLOBALS = new Set(['Number', 'Date', 'Math', 'RegExp', 'JSON', 'Object', 'Array', 'String', 'Boolean', 'isNaN', 'isFinite', 'parseInt', 'parseFloat', 'Intl', 'Set', 'Map', 'URL', 'encodeURIComponent', 'decodeURIComponent', 'undefined', 'NaN', 'Infinity', 'Symbol', 'Error', 'BigInt', 'structuredClone', 'atob', 'btoa', 'Reflect'])
+export const GLOBALS = new Set(['Number', 'Date', 'Math', 'RegExp', 'JSON', 'Object', 'Array', 'String', 'Boolean', 'isNaN', 'isFinite', 'parseInt', 'parseFloat', 'Intl', 'Set', 'Map', 'URL', 'encodeURIComponent', 'decodeURIComponent', 'undefined', 'NaN', 'Infinity', 'Symbol', 'Error', 'BigInt', 'structuredClone', 'atob', 'btoa', 'Reflect'])
+
+// Whether this zod counts characters where the check sets a length, or code
+// units, as it did up to 4.4: asked of the check itself, with emoji. A bound
+// both count alike answers true.
+export const countsCharacters = (c) => {
+  const d = c._zod.def
+  if (d.check === 'min_length' ? d.minimum < 2 : (d.check === 'max_length' ? d.maximum : d.length) < 1) return true
+  const asked = { value: '\u{1f600}'.repeat(d.check === 'min_length' ? d.minimum - 1 : d.check === 'max_length' ? d.maximum : d.length), issues: [] }
+  c._zod.check(asked)
+  return (asked.issues.length === 0) === (d.check !== 'min_length')
+}
+// The JSON Schema keywords count characters. Where a zod counts code units the
+// bound is a pattern: `\\_` is not allowed under the u flag, so the check runs
+// it without, and there a character is a code unit.
+export const unitsPattern = (min, max) => max === undefined ? `^[\\s\\S\\_]{${min}}` : `^[\\s\\S\\_]{0,${max}}$`
+// z.toJSONSchema's `override`: the bounds of a text this zod counts so.
+const inUnits = ({ zodSchema, jsonSchema }) => {
+  const d = zodSchema._zod.def
+  if (d.type === 'string' && (d.checks || []).some((c) => /_length$|^length_/.test(c._zod.def.check) && !countsCharacters(c))) boundsInUnits(jsonSchema)
+}
+// The bounds of one node, counted in code units. A text without a surrogate is
+// as long either way, so it keeps minLength and maxLength and their errors; one
+// with a surrogate is held to the pattern. A bound both ways meet alike (at
+// least one, at most none) stays as it is.
+const SURROGATE = '(?:(?!)\\_)|[\\uD800-\\uDFFF]'
+function boundsInUnits(node) {
+  const plain = {}; const units = []
+  if (node.minLength > 1) { plain.minLength = node.minLength; units.push({ pattern: unitsPattern(node.minLength) }); delete node.minLength }
+  if (node.maxLength > 0) { plain.maxLength = node.maxLength; units.push({ pattern: unitsPattern(0, node.maxLength) }); delete node.maxLength }
+  if (!units.length) return node
+  const had = (node.allOf || []).find((b) => b.if && b.if.pattern === SURROGATE)
+  if (had) { had.then.allOf.push(...units); Object.assign(had.else, plain) }
+  else node.allOf = [...(node.allOf || []), { if: { pattern: SURROGATE }, then: { allOf: units }, else: plain }]
+  return node
+}
+// valibot's length(), minLength() and maxLength() read `.length` of a text.
+function valibotUnits(action, json) {
+  if (json.type !== 'string' || !/^(?:min_length|max_length|length)$/.test(action.type) || typeof action.requirement !== 'number') return undefined
+  const n = action.requirement; const bounds = {}
+  if (action.type !== 'max_length') bounds.minLength = n
+  if (action.type !== 'min_length') bounds.maxLength = n
+  return boundsInUnits({ ...json, ...bounds })
+}
+// TypeBox's Value.Check counts code units too. The schema is JSON Schema
+// already, so it is written again node by node: only a Type.String() is one.
+const TB_KIND = Symbol.for('TypeBox.Kind')
+function typeBoxUnits(node) {
+  if (node === null || typeof node !== 'object') return node
+  if (Array.isArray(node)) return node.map(typeBoxUnits)
+  const out = {}
+  for (const k of Object.keys(node)) out[k] = typeBoxUnits(node[k])
+  return node[TB_KIND] === 'String' ? boundsInUnits(out) : out
+}
 
 const TYPE_GUARD = { string: 's', number: 'n', int: 'n', bigint: 'n', object: 'o', array: 'a', boolean: 'b' }
 
@@ -368,7 +421,7 @@ const ADAPTERS = [
     load: loadZod,
     accepts: async () => (schema, doc) => schema.safeParse(doc).success,
     walk: (schema, out, refines) => unrepresentable(schema, '$', out, new Set(), refines),
-    convert: (z, schema) => patternOnly(dropSchema(z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'throw' }))),
+    convert: (z, schema) => patternOnly(dropSchema(z.toJSONSchema(schema, { target: 'draft-2020-12', io: 'input', unrepresentable: 'throw', override: inUnits }))),
   },
   {
     vendor: 'valibot', detect: isValibotSchema, types: "import type { InferInput } from 'valibot'",
@@ -380,7 +433,7 @@ const ADAPTERS = [
       const toJsonSchema = m.toJsonSchema ?? (m.default && m.default.toJsonSchema)
       // A carried check or transform converts to nothing; anything else the
       // converter cannot carry throws, as the walk has already said.
-      return patternOnly(dropSchema(toJsonSchema(schema, { typeMode: 'input', errorMode: 'throw', overrideAction: ({ valibotAction }) => (valibotAction.type === 'check' || valibotAction.type === 'transform') ? {} : undefined })))
+      return patternOnly(dropSchema(toJsonSchema(schema, { typeMode: 'input', errorMode: 'throw', overrideAction: ({ valibotAction, jsonSchema }) => (valibotAction.type === 'check' || valibotAction.type === 'transform') ? {} : valibotUnits(valibotAction, jsonSchema) })))
     },
   },
   {
@@ -389,7 +442,7 @@ const ADAPTERS = [
     load: async () => null,
     accepts: async (file) => { const m = await loadFrom(file, '@sinclair/typebox/value', 'for the check against the compiled validators'); const Value = m.Value ?? m.default.Value; return (schema, doc) => Value.Check(schema, doc) },
     walk: (schema, out) => walkTypeBox(schema, '$', out, new Set(), typeof schema.$id === 'string' ? schema.$id : null),
-    convert: (_, schema) => literalUnions(dropSchema(JSON.parse(JSON.stringify(schema)))),
+    convert: (_, schema) => literalUnions(dropSchema(JSON.parse(JSON.stringify(typeBoxUnits(schema))))),
   },
 ]
 
@@ -558,6 +611,20 @@ function patternOnly(node) {
   return node
 }
 
+// A document, and it again with each of its texts written in emoji: as many
+// characters, and as many code units. The documents are made from the JSON
+// Schema, which counts characters, and a library may count units.
+function withEmoji(doc) {
+  const out = [doc]
+  const visit = (v, put) => {
+    if (typeof v === 'string') { if (v.length > 0 && v.length <= 256) for (const n of new Set([v.length, Math.ceil(v.length / 2)])) out.push(put('\u{1f600}'.repeat(n))) }
+    else if (Array.isArray(v)) v.slice(0, 2).forEach((x, i) => visit(x, (y) => put(v.map((z, k) => k === i ? y : z))))
+    else if (v !== null && typeof v === 'object') for (const k of Object.keys(v)) if (k !== '__proto__') visit(v[k], (y) => put({ ...v, [k]: y }))
+  }
+  visit(doc, (y) => y)
+  return out
+}
+
 // The written validators held against the library they were made from: for
 // each export, documents made from its JSON Schema (valid ones, ones with a
 // rule broken, the two sides of every bound) are given to the library's own
@@ -586,7 +653,7 @@ export async function agreement(file, base, text, mod, schemas, vendors, dropped
       try { docs = generate(schemas[name], count, 1, compiled).filter((d) => d !== undefined) } catch (e) { report.skipped.push(`${name}: ${e.message}`); continue }
       report.exports++
       let shown = 0
-      for (const d of docs) {
+      for (const d of docs.flatMap(withEmoji)) {
         let want
         try { want = source(mod[name], copy(d)) === true } catch (e) { report.skipped.push(`${name}: ${adapter.vendor} threw on a document (${e && e.message ? String(e.message).slice(0, 80) : e})`); break }
         const got = compiled(d)

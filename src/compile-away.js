@@ -65,7 +65,7 @@ import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
 import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid } from './error-use.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
-import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
+import { ZOD_RESOLVERS, platformRead, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1327,7 +1327,15 @@ function rewrite(code, id, ata, options) {
     }
     // A constant or an import something else in the file uses as a value
     // cannot go, and neither can a call whose schema it is.
-    let take = found
+    // The text goes into this file, where a name of the platform's it reads
+    // (`URL`, `Error`) may stand for something else.
+    let take = found.filter((f) => {
+      const own = platformRead([...declared.keys()], [...(f.plan.fns || []).map(String), f.ir.src])
+      if (own === undefined) return true
+      const why = `this file has a \`${own}\` of its own, and the compiled check reads the platform's`
+      if (f.parse) parseKeep(f.call, f.name, why); else zodKeep(f.call, why)
+      return false
+    })
     const state = () => {
       const names = new Set(take.flatMap((f) => f.names))
       const removed = new Set([...names].map((n) => zodFile.consts.get(n).stmt))
