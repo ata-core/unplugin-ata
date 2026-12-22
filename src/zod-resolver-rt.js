@@ -235,7 +235,9 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
     issues.push([key, -1, ip, 'invalid_type', entry.t.m !== undefined ? entry.t.m : 'Invalid input: expected ' + entry.t.x + ', received ' + __ataZReceived(v), 1, ip])
     // The wrong type stops the checks, except those on a length, worded by
     // what was given: the other kind that has one (c[4]), or anything else.
-    if (entry.l && v != null && v.length !== undefined) for (const c of entry.l) if (c[0] ? v.length > c[1] : v.length < c[1]) issues.push([key, c[2], ip, c[3], (entry.s ? typeof v === 'string' : Array.isArray(v)) ? c[4] : c[5], 2, ip])
+    // `s` is 2 where this zod counts the characters of a text.
+    const long = entry.l && v != null ? entry.s === 2 && typeof v === 'string' ? [...v].length : v.length : undefined
+    if (long !== undefined) for (const c of entry.l) if (c[0] ? long > c[1] : long < c[1]) issues.push([key, c[2], ip, c[3], (entry.s ? typeof v === 'string' : Array.isArray(v)) ? c[4] : c[5], 2, ip])
   }
 //<strict>
   if (P[''].z) __ataZStrict(issues, P, '', '', __ataZGiven)

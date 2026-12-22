@@ -11,7 +11,7 @@
 // whole is then held to zod on documents made for it: the data, the order of
 // its keys, and the error with all that can be read of it.
 import { closesOver } from './zod.js'
-import { fnText, ZOD_THROWS, zodObjectFor, ZodRefused, POOL } from './zod-resolver.js'
+import { fnText, ZOD_THROWS, zodObjectFor, ZodRefused, POOL, longAs, countsCharacters } from './zod-resolver.js'
 
 const no = (why) => { throw new ZodRefused(why) }
 // A piece is a function of the value that gives the value back or a __ataZNo.
@@ -25,6 +25,8 @@ export const PIECES = {
   is: '(f, i) => (v) => f(v) ? v : new __ataZNo(i && i(v))',
   num: '(f) => (v) => { try { v = Number(v) } catch {} return f(v) }',
 }
+// A bound that characters and code units meet alike.
+const sameEither = (c) => c.check === 'min_length' ? c.minimum < 2 : (c.check === 'max_length' ? c.maximum : c.length) < 1
 const NAME = (k) => `__ataZ_${k}`
 const flat = (v) => v === undefined || v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v) && !Object.is(v, -0))
 const lit = (v) => v === undefined ? 'undefined' : JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
@@ -51,16 +53,20 @@ export function planObject (schema) {
   // What is true of a value the field takes. `v` is its type's by then.
   // The condition zod itself puts on a length holds for any text.
   const own = (node) => String(node.min(1)._zod.def.checks.at(-1)._zod.def.when)
-  const checks = (node, d) => (d.checks || []).map((c) => c._zod.def).map((c) => {
+  // Characters or code units, whichever this zod counts.
+  const countsLong = (check, c) => /_length$|^length_/.test(c.check) && countsCharacters(check) && !sameEither(c)
+  const checks = (node, d) => (d.checks || []).map((check) => {
+    const c = check._zod.def
+    const long = countsLong(check, c) ? '[...v].length' : 'v.length'
     if (c.when && !(d.type === 'string' && String(c.when) === own(node))) no('a check with a condition is not carried')
     const n = c.check === 'min_length' ? c.minimum : c.check === 'max_length' ? c.maximum : c.check === 'length_equals' ? c.length : c.value
     if (c.check === 'number_format') { if (c.format !== 'safeint') no('a number format is not carried'); return 'Number.isSafeInteger(v)' }
     if (typeof n !== 'number' || !Number.isFinite(n)) no('a check the build does not write is on a field')
     extra.add(n)
     switch (c.check) {
-      case 'min_length': return `v.length >= ${n}`
-      case 'max_length': return `v.length <= ${n}`
-      case 'length_equals': return `v.length === ${n}`
+      case 'min_length': return `${long} >= ${n}`
+      case 'max_length': return `${long} <= ${n}`
+      case 'length_equals': return `${long} === ${n}`
       case 'greater_than': return `v ${c.inclusive ? '>=' : '>'} ${n}`
       case 'less_than': return `v ${c.inclusive ? '<=' : '<'} ${n}`
     }
@@ -115,7 +121,7 @@ export function planObject (schema) {
 
   const made = Object.entries(def.shape).map(([key, node]) => { if (key === '__proto__') no('a field named __proto__'); return { key, node, js: field(node, key) } })
   // A document zod takes, to ask what each field does when its key is missing.
-  const pool = [...POOL, ...['0', '1', '-1', '1.5', 'true', '1e999', 'constructor', 1n, () => 1, Symbol('s'), Object(1)], ...[...extra].flatMap((v) => typeof v === 'number' ? [v, v + 1, v - 1, String(v), String(v + 1), String(v - 1), v + 0.5] : [v, String(v), ` ${v}`])]
+  const pool = [...POOL, ...['0', '1', '-1', '1.5', 'true', '1e999', 'constructor', 1n, () => 1, Symbol('s'), Object(1)], ...[...extra].flatMap((v) => typeof v === 'number' ? [...longAs(v), v, v + 1, v - 1, String(v), String(v + 1), String(v - 1), v + 0.5] : [v, String(v), ` ${v}`])]
   const base = {}
   for (const f of made) {
     const ok = pool.find((v) => v !== undefined && f.node.safeParse(v).success)

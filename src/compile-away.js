@@ -70,7 +70,7 @@ import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
-import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
+import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1888,7 +1888,7 @@ function rewrite(code, id, ata, options) {
       const given = name !== null && options.given ? options.given.get(name) : undefined
       if (given) return { from: { z: given.z, local: null, zodNames: new Set(), text: '', names: [name], copied: [], imp: null, parts: [], schema: given.schema } }
       const why = {}
-      const ctx = options.resolveImport ? { resolve: (spec, from) => options.resolveImport(spec, from) || relativeResolve(spec, from) || workspaceResolve(spec, from), read: (file) => { if (typeof options.watch === 'function') options.watch(file); return readModule(file, parse) }, file: id, depth: 0, stack: new Set(), zods: [] } : null
+      const ctx = options.resolveImport ? { resolve: (spec, from) => options.resolveImport(spec, from) || relativeResolve(spec, from) || workspaceResolve(spec, from), read: (file) => { if (typeof options.watch === 'function') options.watch(file); return readModule(file, parse) }, changed: options.importers ? (file, nm) => changedByImporter(file, nm, options.importers, (f) => readModule(f, parse)) : undefined, file: id, depth: 0, stack: new Set(), zods: [] } : null
       const known = name === null || zodFile.consts.has(name) || (ctx !== null && zodFile.imports.has(name))
       const src = known ? schemaSource(name === null ? arg : name, zodFile, code, false, why, ctx, live) : null
       // Whether zod had a part in what was read: a name that comes from a
@@ -2076,7 +2076,16 @@ function rewrite(code, id, ata, options) {
     }
     // A constant or an import something else in the file uses as a value
     // cannot go, and neither can a call whose schema it is.
-    let take = found
+    // The text goes into this file, where a name of the platform's it reads
+    // (`URL`, `Error`) may stand for something else.
+    const bindings = [...new Set([...declared.keys(), ...zodFile.bound])]
+    let take = found.filter((f) => {
+      const own = platformRead(bindings, [...(f.plan.fns || []).map(String), f.plan.js || '', f.ir ? f.ir.src : ''])
+      if (own === undefined) return true
+      const why = `this file has a \`${own}\` of its own, and the compiled check reads the platform's`
+      if (f.parse || f.throws) parseKeep(f.call, f.name, why, f.throws ? 'parse' : 'safeParse'); else zodKeep(f.call, why)
+      return false
+    })
     const state = () => {
       const names = new Set(take.flatMap((f) => f.names))
       const removed = new Set([...names].map((n) => zodFile.consts.get(n).stmt))

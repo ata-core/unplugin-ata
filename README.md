@@ -758,6 +758,22 @@ with a mapper, `z.treeifyError(error)`, `z.prettifyError(error)`,
 schema that is exported or used as a value. The report names each schema left
 as written and why, and `unplugin-ata scan` lists them without building.
 
+Three things differ from zod and are not looked for by the build. A field a
+value only inherits is read as missing where the schema has no trim, default
+or other rewrite: `schema.safeParse(error)` on an `Error` does not find its
+`name`. A `refine` that changes the value it is given changes a copy. And a
+file that hands what `parse()` throws to a function that reads it by a name
+only zod's error has is found by that name (`ZodError`, `flatten()`,
+`addIssue()`, `_errors`, `format()` in a file with a `catch`), so a helper
+in a package that asks for something else is not.
+
+A schema that reads a list or an object is compiled where nothing in the
+project changes that list or object after it is written, and one in a file
+that gives a platform name the check reads another meaning (`const URL =
+'/api'`) keeps zod. How long a text is, in characters or in code units, is
+asked of the application's zod: 4.6.7 counts characters, 4.3.6 code units, so
+an emoji is two there.
+
 The schemas carried are the ones `zodResolver` carries, above, read from the
 file or from a module of the project the same way, and as the whole schema also
 a string, a number, a boolean, an enum, a literal or an array of these or of

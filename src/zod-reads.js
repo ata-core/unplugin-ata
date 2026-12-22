@@ -12,7 +12,7 @@
 
 import MagicString from 'magic-string'
 import { parse } from '@babel/parser'
-import { readModule, readZodFile, schemaSource, zodFor } from './zod-resolver.js'
+import { changedByImporter, readModule, readZodFile, schemaSource, zodFor } from './zod-resolver.js'
 import { reads, nameOf } from './zod-reach.js'
 
 const parseModule = (code) => { try { return parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return null } }
@@ -118,6 +118,13 @@ function literalOf (ast, name) {
     if (st.type === 'ExportNamedDeclaration' && st.declaration && st.declaration.type === 'VariableDeclaration') for (const x of st.declaration.declarations) if (x.id.name === name) local = name
   }
   if (local === null) return null
+  // Exported under another name too, it can be changed through that one.
+  let ways = 0
+  for (const st of ast.program.body) {
+    if (st.type === 'ExportNamedDeclaration' && !st.source) { for (const sp of st.specifiers) if (nameOf(sp.local) === local) ways++; if (st.declaration && st.declaration.type === 'VariableDeclaration') for (const x of st.declaration.declarations) if (x.id.name === local) ways++ }
+    if (st.type === 'ExportDefaultDeclaration' && uncast(st.declaration).name === local) ways++
+  }
+  if (ways > 1) return null
   for (const st of ast.program.body) {
     const d = st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st
     if (d.type === 'VariableDeclaration' && d.kind === 'const') for (const x of d.declarations) if (x.id.type === 'Identifier' && x.id.name === local) init = uncast(x.init)
@@ -173,7 +180,7 @@ function plainReads (ast, name, object) {
       at = v
     }
     if (!last) return null
-    if (hit) { if (changed(last.node, last.up)) return null; out.push([last.node, hit.value]); continue }
+    if (hit) { if (changed(last.node, last.up)) return null; out.push([last.node, hit.value, last.up]); continue }
     const [p, k] = last.up || []
     if (!p || p.type !== 'CallExpression' || k !== 'arguments') return null
     const keys = readsOfParameter(ast, p, p.arguments.indexOf(last.node))
@@ -267,7 +274,7 @@ export function readsForPage (code, file, { resolve, text, kind, inert, importer
       steps.push([path[i], path.slice(0, i).map((p) => p.key)])
     }
     if (!steps.length) return null
-    const ctx = { resolve, read: (f) => { files.add(f); return readModule(f, parse) }, file, depth: 0, stack: new Set(), zods: [] }
+    const ctx = { resolve, read: (f) => { files.add(f); return readModule(f, parse) }, changed: (f, name) => changedByImporter(f, name, importers, (g) => readModule(g, parse)), file, depth: 0, stack: new Set(), zods: [] }
     const src = schemaSource(name, { ...info, zod: info.zod }, code, true, {}, ctx)
     if (!src || !ctx.zods.length) return null
     const first = ctx.zods[0]
@@ -299,9 +306,9 @@ export function readsForPage (code, file, { resolve, text, kind, inert, importer
     const own = plainReads(ast, name, object)
     if (!own) return null
     if (!others(to, from, (ast, local) => !declared(ast.program, local) && plainReads(ast, local, object) !== null)) return null
-    return own.map(([node, v]) => {
+    return own.map(([node, v, up = null]) => {
       const js = write(v)
-      return [node, v !== null && typeof v === 'object' ? hoist(to + '\0' + from + '\0' + js, js) : js, null]
+      return [node, v !== null && typeof v === 'object' ? hoist(to + '\0' + from + '\0' + js, js) : js, up]
     })
   }
   // Whether every other module that names this one passes `fits` for what it

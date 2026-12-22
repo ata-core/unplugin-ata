@@ -76,6 +76,13 @@ const part = (name) => bare(new RegExp(`//<${name}>\\n([\\s\\S]*?)//</${name}>\\
 // The part that answers parse() of an object: with the page's other run-time
 // text beside it, which has __ataZReceived, or alone.
 export const zodObjectFor = (received, earlierNumber) => (received ? earlier(part('received'), earlierNumber) : '') + part('objects')
+// The platform's names the text for the page reads, or a function of a schema
+// may: a file that gives one of them another meaning cannot hold that text.
+const PLATFORM_NAMES = new Set([...GLOBALS, ...Object.getOwnPropertyNames(globalThis)])
+export const platformRead = (names, texts) => {
+  const mine = names.filter((n) => PLATFORM_NAMES.has(n))
+  return mine.find((n) => [ZOD_RUNTIME, ...texts].some((t) => new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(t)))
+}
 const thrower = new Function(ZOD_THROWS + '\nreturn __ataZThrower')()
 export const ZOD_RUNTIME_PLAIN = zodRuntimeFor(false, false, false)
 export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validateFieldsNatively as __ataZNative } from '@hookform/resolvers';\nimport { appendErrors as __ataZAppend } from 'react-hook-form';\n"
@@ -273,6 +280,11 @@ export function planZod (schema, opts = {}) {
     } else if (def.type === 'string') {
       const len = []
       if (def.coerce) no('coerce on a string is not carried')
+      // The JSON Schema keywords count characters. Where this zod counts code
+      // units the bound is a pattern: `\\_` is not allowed under the u flag, so
+      // the check runs it without, and there a character is a code unit.
+      const atLeast = (c, n, entry) => countsCharacters(c) ? put('minLength', n, entry) : put('pattern', `^[\\s\\S\\_]{${n}}`, entry)
+      const atMost = (c, n, entry) => countsCharacters(c) ? put('maxLength', n, entry) : put('pattern', `^[\\s\\S\\_]{0,${n}}$`, entry)
       out.type = 'string'; table[`${sp}/type`] = { t: typeEntry(node, 'string', [null, 1, true, {}]), l: before ? undefined : len }
       // zod runs a length check on anything that has a length, a string or
       // not, and words the default message by what it was given.
@@ -311,12 +323,12 @@ export function planZod (schema, opts = {}) {
         if (!before && d.check === 'length_equals') { if (d.length >= 1) len.push([0, d.length, rank, 'too_small', ...origins(d.length - 1, (i) => i.code === 'too_small' && i.exact === true, 'length')]); len.push([1, d.length, rank, 'too_big', ...origins(d.length + 1, (i) => i.code === 'too_big' && i.exact === true, 'length')]) }
         if (d.check === 'custom') { refine(d, rank, ip, def); return }
         if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, checks.slice(rank + 1).every((x) => x._zod.def.check === 'custom')); return }
-        if (d.check === 'min_length') { if (d.minimum < 1) return; put('minLength', d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
-        else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); put('maxLength', d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
+        if (d.check === 'min_length') { if (d.minimum < 1) return; atLeast(c, d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
+        else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); atMost(c, d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
         else if (d.check === 'length_equals') {
           if (d.length > 100000) no('a very long length')
-          if (d.length >= 1) put('minLength', d.length, [rank, ...one(node, 'a'.repeat(d.length - 1), (i) => i.code === 'too_small' && i.exact === true, 'length')])
-          put('maxLength', d.length, [rank, ...one(node, 'a'.repeat(d.length + 1), (i) => i.code === 'too_big' && i.exact === true, 'length')])
+          if (d.length >= 1) atLeast(c, d.length, [rank, ...one(node, 'a'.repeat(d.length - 1), (i) => i.code === 'too_small' && i.exact === true, 'length')])
+          atMost(c, d.length, [rank, ...one(node, 'a'.repeat(d.length + 1), (i) => i.code === 'too_big' && i.exact === true, 'length')])
         } else if (d.check === 'string_format' && patternRefusal(c, d) === null) {
           const bad = ['', ' ', '\u0000', 'x', '@', '0', 'A', '~', 'a b'].find((s) => !d.pattern.test(s))
           if (bad === undefined) no('a pattern no probe breaks')
@@ -360,7 +372,7 @@ export function planZod (schema, opts = {}) {
       if (checks.length) no(`a check on ${def.type}() is not carried`)
     } else if (def.type === 'enum' || def.type === 'literal') {
       if (checks.length) no('a check on an enum')
-      const values = def.type === 'enum' ? Object.values(def.entries) : def.values
+      const values = [...node._zod.values]
       if (!values.every((v) => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean')) no('an enum value that is not a string, number or boolean')
       out.enum = values
       const probes = [null, '\u0000 not a member', -0.123456789, {}].map((p) => issuesOf(node, p))
@@ -370,7 +382,7 @@ export function planZod (schema, opts = {}) {
       const el = def.element
       out.type = 'array'; here.a = 1
       const len = []
-      table[`${sp}/type`] = { t: typeEntry(node, 'array', [null, 1, true, {}]), l: len, s: 1 }
+      table[`${sp}/type`] = { t: typeEntry(node, 'array', [null, 1, true, {}]), l: len, s: checks.every((c) => c._zod.def.check === 'custom' || countsCharacters(c)) ? 2 : 1 }
       // A length check also runs on a string or anything else with a length.
       const origins = (n, pick, what) => [one(node, 'a'.repeat(n), pick, what), one(node, { length: n }, pick, what)].map((x) => x[1])
       const filled = (n) => new Array(n).fill(null)
@@ -524,7 +536,20 @@ export function zodFor (file, source, kind) {
 }
 
 // A value of each kind a form can hand a field, and values that pass a leaf.
-export const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x', 'abc123', 'user_name', 'Abcdef1!', 'Passw0rd!', '123456', '1234567890', '42', ' 7 ', '1e3', '2024-01-01', 'https://example.com', '+15555550100', '  ab ', ' A@B.CO ', 'ABC', 'Stra\u00dfe', 'abcdefghijklmnopqrstuvwxyz0123456789', 'a@b.co', 'A1b2c3d4', '12345', '123e4567-e89b-42d3-a456-426614174000', 0, 1, -1, 0.5, 17, 18, 100, 1e9, 2 ** 60, NaN, Infinity, true, false, [], ['a'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], {}, { length: 1 }, { length: 99 }, new Date(0)]
+export const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x', 'abc123', 'user_name', 'Abcdef1!', 'Passw0rd!', '123456', '1234567890', '42', ' 7 ', '1e3', '2024-01-01', 'https://example.com', '+15555550100', '  ab ', ' A@B.CO ', 'ABC', 'Stra\u00dfe', 'abcdefghijklmnopqrstuvwxyz0123456789', 'a@b.co', 'A1b2c3d4', '12345', '123e4567-e89b-42d3-a456-426614174000', 0, 1, -1, 0.5, 17, 18, 100, 1e9, 2 ** 60, NaN, Infinity, true, false, [], ['a'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], {}, { length: 1 }, { length: 99 }, new Date(0), '\u{1f600}', '\u{1f600}\u{1f600}', '\u{1f600}\u{1f600}\u{1f600}', 'a\u{1f600}', '\ud83d', 'a\ude00b']
+// Texts about as long as a bound, in characters and in code units: an emoji is
+// one character and two units, and zod counted units before it counted characters.
+// Whether this zod counts characters where the check sets a length, or code
+// units, as it did up to 4.4: asked of the check itself, with emoji. A bound
+// both count alike answers true.
+export const countsCharacters = (c) => {
+  const d = c._zod.def
+  if (d.check === 'min_length' ? d.minimum < 2 : (d.check === 'max_length' ? d.maximum : d.length) < 1) return true
+  const asked = { value: '\u{1f600}'.repeat(d.check === 'min_length' ? d.minimum - 1 : d.check === 'max_length' ? d.maximum : d.length), issues: [] }
+  c._zod.check(asked)
+  return (asked.issues.length === 0) === (d.check !== 'min_length')
+}
+export const longAs = (n) => !Number.isInteger(n) || n < 0 || n > 10000 ? [] : [...new Set([n - 1, n, n + 1].filter((k) => k >= 0).flatMap((k) => ['a'.repeat(k), '\u{1f600}'.repeat(k), '\u{1f600}'.repeat(k >> 1) + 'a'.repeat(k & 1)]))]
 // Strings a regex() of a field may match, for a field no value of the pool
 // passes: the pattern read as literal characters, single-character atoms
 // (a class, `.`, an escape such as \d), groups with alternatives (the first
@@ -617,7 +642,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
   let unions = 1; const docs = []
   for (let turn = 0; turn < unions; turn++) docs.push(...samples(turn))
   function samples (turn) {
-  const leaves = []; const arrays = []; const objects = []
+  const leaves = []; const arrays = []; const objects = []; const bounds = []
   const good = (node, ip) => {
     let def = node._zod.def; let optional = false
     // The sample is one the field itself takes, under optional(), nullable()
@@ -642,6 +667,8 @@ export function selfCheck (schema, plan, validate, parse = false) {
     const ok = candidates.find((c) => c !== undefined && node.safeParse(c).success)
     if (ok === undefined && !optional) throw new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`)
     leaves.push(ip)
+    const near = def.type === 'pipe' ? def.out._zod.def : def
+    if (near.type === 'string') { const l = (near.checks || []).map((c) => c._zod.def).flatMap((d) => longAs(d.check === 'min_length' ? d.minimum : d.check === 'max_length' ? d.maximum : d.check === 'length_equals' ? d.length : -1)); if (l.length) bounds.push([ip, l]) }
     return ok
   }
   const base = good(schema, [])
@@ -663,6 +690,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
   }
   if (parse) docs.push(undefined, null, 'a', '', 0, 1, NaN, true, false, [], [base], new Date(0))
   for (const ip of leaves) { docs.push(set(base, ip, undefined, true)); for (const v of POOL) docs.push(set(base, ip, v, false)) }
+  for (const [ip, l] of bounds) for (const v of l) docs.push(set(base, ip, v, false))
   // A value of the pool in the first item of an array that is also one short
   // of its minimum: what zod says about the item decides whether it still
   // says the array is short.
@@ -775,6 +803,8 @@ export function readZodFile (ast, needResolver = true) {
   // What the file imports by name as a value, and what it hands on from
   // other modules without naming it (`export { x } from`, `export * from`).
   const imports = new Map(); const reexports = { named: new Map(), star: [] }
+  // `import * as x`: the name, and the module it stands for.
+  const spaces = new Map()
   const one = (stmt, decl, exported) => {
     if (decl.type === 'FunctionDeclaration' && decl.id) {
       consts.set(decl.id.name, { stmt, init: decl, exported })
@@ -792,6 +822,7 @@ export function readZodFile (ast, needResolver = true) {
   }
   for (const stmt of ast.program.body) {
     if (stmt.type === 'ImportDeclaration' && stmt.importKind !== 'type') {
+      for (const sp of stmt.specifiers) if (sp.type === 'ImportNamespaceSpecifier') spaces.set(sp.local.name, stmt.source.value)
       for (const sp of stmt.specifiers) if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type') imports.set(sp.local.name, { stmt, sp, imported: sp.imported.name || sp.imported.value, source: stmt.source.value })
       if (stmt.source.value === ZOD_RESOLVERS) {
         for (const sp of stmt.specifiers) if (sp.type === 'ImportSpecifier' && sp.importKind !== 'type' && (sp.imported.name || sp.imported.value) === 'zodResolver') resolver = { stmt, local: sp.local.name }
@@ -842,6 +873,8 @@ export function readZodFile (ast, needResolver = true) {
   // Names that stand somewhere the file could hand their value on: anything
   // but reading a member, spreading, looping over or giving it to zod.
   const handed = new Set()
+  // `z.number().max(LIMITS.max)`: the name the calls start from.
+  const madeBy = (n) => { let member = false; while (n && /^(?:Call|Member)Expression$/.test(n.type)) { if (n.type === 'MemberExpression') member = true; n = n.type === 'CallExpression' ? n.callee : n.object } return member && n && n.type === 'Identifier' ? n.name : null }
   walk(ast.program, (n, up) => {
     if (n.type !== 'Identifier' || !up || !isName(n, up)) return
     // The value of a member is handed on like the whole (`const l = o.list`).
@@ -849,12 +882,12 @@ export function readZodFile (ast, needResolver = true) {
     const [p, k] = up
     if (k === 'id' || p.type.startsWith('TS') || p.type === 'ExportSpecifier' || p.type === 'ImportSpecifier') return
     if (p.type === 'SpreadElement' || (p.type === 'ForOfStatement' && k === 'right') || p.type === 'BinaryExpression' || p.type === 'UnaryExpression' || p.type === 'TemplateLiteral') return
-    if ((p.type === 'CallExpression' || p.type === 'OptionalCallExpression') && (k === 'callee' || (zod && rootOf(p.callee.type === 'MemberExpression' ? p.callee.object : null) === zod.local))) return
+    if ((p.type === 'CallExpression' || p.type === 'OptionalCallExpression') && (k === 'callee' || (zod && madeBy(p.callee) === zod.local))) return
     handed.add(n.name)
   })
   // `export { x }` written before the constant it names.
   for (const local of exports.values()) { const c = consts.get(local); if (c) c.exported = true }
-  return resolver || !needResolver ? { zod, resolver, consts, exports, imports, reexports, written, handed, bound } : null
+  return resolver || !needResolver ? { zod, resolver, consts, exports, imports, spaces, reexports, written, handed, bound } : null
 }
 
 // A module a schema takes a part from, read as text and never run: its zod
@@ -1148,6 +1181,9 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     if (up[1] === 'value' && up[0].type === 'ObjectProperty' && !up[0].computed && /^(?:message|error)$/.test(up[0].key.name || up[0].key.value)) return !!up[2] && up[2][0].type === 'ObjectExpression' && !!up[2][2] && up[2][2][0].type === 'CallExpression' && up[2][2][1] === 'arguments'
     return up[0].type === 'CallExpression' && up[1] === 'arguments' && !(c && (isFn(c.init) || !c.local)) && !info.imports.has(root.name)
   }
+  // `ctx.changed` says whether another module of the project changes what
+  // this one exports; without it that is not known.
+  const changedElsewhere = (nm) => { if (!ctx || !ctx.changed) return true; for (const [as, local] of info.exports) if (local === nm && ctx.changed(ctx.file, as)) return true; return false }
   const visit = (nm) => {
     if (seen.has(nm)) return true
     seen.add(nm)
@@ -1160,6 +1196,10 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
       order.push({ name: nm, imp, text: `const ${nm} = ((${part.local}) => {\n${part.text}\n})(__ataZ);\n` })
       return true
     }
+    // A list filled or an object changed after it is declared holds something
+    // else than its text says, and one other code can reach may.
+    if (info.written.has(nm)) return fail(`the schema uses \`${nm}\`, which its module changes after declaring it`)
+    if (/^(?:Array|Object)Expression$/.test(uncast(c.init).type) && !frozen(c.init) && (info.handed.has(nm) || (c.exported && changedElsewhere(nm)))) return fail(`the schema uses \`${nm}\`, a list or an object other code could change; written \`as const\` it can be read`)
     // In the file of the call an exported constant has readers the build
     // does not see, so it cannot be taken out and is not read.
     if (c.exported && !exportedToo) return fail(`\`${nm}\` is exported, so other files may read it and it cannot leave this one`)
@@ -1211,6 +1251,28 @@ function moduleSource (source, exported, ctx, out, fail) {
   ctx.stack.delete(key)
   if (!sub) return null
   return { text: sub.text, local: mod.zod ? mod.zod.local : '__ataNoZod' }
+}
+
+// Whether a module of the project changes what `file` exports under `name`:
+// `importers(file)` gives those that name it, with the specifiers they do it
+// by, null where the project was not read; `read` gives a module as
+// readModule does.
+export function changedByImporter (file, name, importers, read, seen = new Set()) {
+  if (seen.has(file + '\0' + name)) return false
+  seen.add(file + '\0' + name)
+  const list = importers(file)
+  if (list === null) return true
+  for (const [f, specs] of list) {
+    const mod = read(f)
+    if (!mod) return true
+    const at = (s) => specs.has(s)
+    for (const [local, imp] of mod.imports) if (at(imp.source) && imp.imported === name && mod.written.has(local)) return true
+    for (const [local, source] of mod.spaces) if (at(source) && mod.written.has(local)) return true
+    for (const [as, re] of mod.reexports.named) if (at(re.source) && re.imported === name && changedByImporter(f, as, importers, read, seen)) return true
+    if (mod.reexports.star.some(at) && changedByImporter(f, name, importers, read, seen)) return true
+    for (const [as, local] of mod.exports) { const imp = mod.imports.get(local); if (imp && at(imp.source) && imp.imported === name && changedByImporter(f, as, importers, read, seen)) return true }
+  }
+  return false
 }
 
 // Where the file still uses `names` once `removed` statements and `replaced`

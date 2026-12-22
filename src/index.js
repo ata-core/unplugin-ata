@@ -41,11 +41,14 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '
 const OUTPUT_DIR = /^(?:dist|build|out)[-_.]|[-_.](?:dist|build|out)$/i
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/
 const COMPONENT = /\.(?:vue|svelte|astro)$/
-const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(/g
+const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?locales|\blocales\s*\.\s*[a-zA-Z]+\s*\(|\bimport\s*(?:[\w$]+\s*,\s*)?\{[^}]*\bconfig\b[^}]*\}\s*from\s*['"]zod(?:\/v4)?(?:\/(?:core|mini))?['"]/g
 // Where a file configures zod's messages for the application: the text that
 // says so, or null. zod's own modules inside a bundle (under the path
 // comment a bundler writes, `// node_modules/zod/v4/locales/en.js`) are not
 // the application's configuration, and a file that holds them is a bundle.
+// A module that may be handed what parse() throws and asks it for what only
+// zod's error has: its class, its methods, or what format() gives.
+const ZOD_ERROR = /\bZodError\b|\.flatten\s*\(|\.addIssues?\s*\(|\._errors\b|\bcatch\b[^]*\.format\s*\(\s*\)/
 function zodConfiguredIn(code) {
   if (!code.includes('zod') || /node_modules[\\/]zod[\\/]/.test(code)) return null
   ZOD_CONFIGURED.lastIndex = 0
@@ -565,7 +568,7 @@ export const unpluginFactory = (userOptions = {}) => {
       const out = byNode(node)
       const x = out && facts(node.split('\0')[0].replace(CLEAN, ''))
       if (!x) return out
-      return { ...out, light: x.text.includes('__ataZThrower') && !x.text.includes('__ataCompiled'), names: /\bZodError\b/.test(x.source) ? node.split('\0')[0].replace(CLEAN, '') : null }
+      return { ...out, light: x.text.includes('__ataZThrower') && !x.text.includes('__ataCompiled'), names: ZOD_ERROR.test(x.source) ? node.split('\0')[0].replace(CLEAN, '') : null }
     }
     looked = new Map()
     let answer
@@ -724,7 +727,7 @@ export const unpluginFactory = (userOptions = {}) => {
     const zodOptions = zodOptionsFor(api)
     const zodStays = SITE_FILE(code, parseOn, throws) && (zodOptions.zodResolver || parseOn || throws) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
     const standalone = !!session.standalone && session.standalone === realFile(file)
-    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, importers: importersOf, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
     if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
     // A file the build rewrote runs what the plugin's ata-validator wrote on
     // the ata-validator the file resolves: the build stops where their
