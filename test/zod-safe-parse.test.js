@@ -185,6 +185,38 @@ describe('safeParse compiled away: a build', () => {
     for (const d of DOCS) assert.equal(mod.ok(clone(d)), real(SIGNUP).safeParse(clone(d)).success)
     assert.ok(log.some((l) => /safeParse: 1 of 1 zod schema compiled at build time/.test(l)), log.join('\n'))
   })
+  it('checks scalar and array roots and returns the same data and issues as zod', async () => {
+    for (const src of [
+      'z.string().trim().min(2).max(5)', 'z.email()', 'z.boolean()', 'z.enum(["x", "y"])',
+      'z.literal(42)', 'z.number().int().positive()', 'z.array(z.int()).min(1).max(2)',
+      'z.array(z.strictObject({ name: z.string().trim().min(2) }))',
+    ]) {
+      const { text, log, mod } = await build(`import { z } from 'zod'\nconst schema = ${src}\nexport const check = ${READ}\n`)
+      assert.doesNotMatch(text, HAS_ZOD, src + '\n' + log.join('\n'))
+      sameAs(mod.check, real(src), [...ROOTS, 'a@b.co', 'x', '  abc  ', '\u{1F600}', -1, 1, 42, Infinity, 1.5, [1], [null], [1, 2, 3], [{ name: ' ab ' }], [{ name: '', extra: true }]])
+    }
+  })
+  it('omits issue tables for success alone only when the check decides the verdict', async () => {
+    const buildCheck = (src) => build(`import { z } from 'zod'\nconst schema = ${src}\nexport const check = (d: unknown) => { const { success } = schema.safeParse(d); return success }\n`)
+    for (const src of ['z.email()', 'z.object({ name: z.string().min(2) })']) {
+      const { text, mod } = await buildCheck(src)
+      assert.doesNotMatch(text, HAS_ZOD)
+      assert.doesNotMatch(text, /__ataZIssues|invalid_type|too_small/)
+      for (const d of [...ROOTS, 'a@b.co', { name: 'ab' }, { name: '' }]) assert.equal(mod.check(d), real(src).safeParse(d).success)
+    }
+    for (const src of ['z.strictObject({ name: z.string() })', 'z.object({ name: z.string().trim().min(2) })', 'z.object({ name: z.unknown() })', 'z.object({ name: z.string().refine((v) => v !== "x") })']) {
+      const { text, mod } = await buildCheck(src)
+      assert.doesNotMatch(text, HAS_ZOD)
+      for (const d of [{}, { name: 'x' }, { name: '  ' }, { name: 'abc', other: 1 }]) assert.equal(mod.check(d), real(src).safeParse(d).success, src)
+    }
+  })
+  it('refuses what Number() throws on, as zod does', async () => {
+    for (const src of ['z.coerce.number()', 'z.object({ a: z.coerce.number() })']) {
+      const { text, mod } = await build(`import { z } from 'zod'\nconst schema = ${src}\nexport const check = (d: unknown) => schema.safeParse(d).success\n`)
+      assert.doesNotMatch(text, HAS_ZOD)
+      for (const v of [Symbol.iterator, Object.create(null), 10n, '7', 'x', [], [3], undefined]) for (const d of [v, { a: v }]) assert.equal(mod.check(d), real(src).safeParse(d).success)
+    }
+  })
   it('follows a result through names, patterns and loops', async () => {
     const SRC = `z.object({ name: z.string().min(2, 'Too short'), n: z.number().int().optional() })`
     const { text, mod } = await build(`import { z } from 'zod'
@@ -286,7 +318,7 @@ export const e = (d: unknown) => schema.safeParse(d).error?.issues.map((i) => i.
     const READ1 = `export const f = (d: unknown) => schema.safeParse(d).success`
     for (const [src, others, why] of [
       [`import { z } from 'zod'\nconst schema = z.object({ a: z.union([z.string(), z.number()]) })\n${READ1}\n`, {}, /a union is not carried yet/],
-      [`import { z } from 'zod'\nconst schema = z.string().min(2)\n${READ1}\n`, {}, /the schema is not an object/],
+      [`import { z } from 'zod'\nconst schema = z.string().optional()\n${READ1}\n`, {}, /the schema is not an object/],
       [`import { z } from 'zod'\nexport const schema = z.object({ a: z.string() })\n${READ1}\n`, {}, /is exported/],
       [`import { z } from 'zod'\nconst schema = z.object({ l: z.array(z.string()) }).refine(() => true, { path: ['l', 0] })\n${READ1}\n`, {}, /a refine whose path names an index/],
       [`import { z } from 'zod'\nconst schema = z.object({ a: z.string() })\n${READ1}\n`, { 'setup.ts': `import { z } from 'zod'\nz.config(z.locales.fr())\n` }, null],

@@ -606,7 +606,10 @@ schema that is exported or used as a value. The report names each schema left
 as written and why, and `unplugin-ata scan` lists them without building.
 
 The schemas carried are the ones `zodResolver` carries, above, read from the
-file or from a module of the project the same way. Two more are refused here,
+file or from a module of the project the same way, and as the whole schema also
+a string, a number, a boolean, an enum, a literal or an array of these or of
+objects (`z.email()`, `z.array(z.int())`). Where a file reads nothing but
+`success`, the tables that word the issues are left out. Two more are refused here,
 because a path is an array and not a joined name: a `refine` whose `path`
 names an index, and one whose `path` leads into an array. An application that
 sets zod's messages as a whole gets nothing replaced.
@@ -618,6 +621,12 @@ field named like something every object inherits (`toString`, `constructor`)
 fails that check, since zod reads such a field from the prototype, and is kept.
 `test/zod-safe-parse.test.js` does the same on generated schemas and through
 real builds.
+
+One difference is known. A field must be the object's own: zod also takes a
+field the object inherits, such as a getter of a class, and the compiled check
+reports it as missing. Form values, `JSON.parse` output and object literals have
+only fields of their own. Where you pass class instances with getters, turn the
+rewrite off with `zodSafeParse: false`.
 
 Measured on a six-field signup form read as above (esbuild, minified,
 gzipped, zod 4.6.7): 93,079 B as written, 3,329 B through the plugin. The

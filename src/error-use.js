@@ -63,6 +63,7 @@ export const plainFieldsRead = (calls, scan) => {
 export const readsOnlyNodeFields = (calls, scan) => follows(calls, scan, { fields: new Set(['instancePath', 'message']), result: RESULT_FIELDS, list: 'errors', holder: null })
 // Whether each validate() result is read through `valid` and nothing else:
 // no error, no data. Such a validator needs no error function at all.
+export const readsOnlySuccess = (calls, scan) => follows(calls, scan, { fields: new Set(), result: new Set(['success']), list: null, holder: null })
 export const readsOnlyValid = (calls, scan) => follows(calls, scan, { fields: new Set(), result: new Set(['valid']), list: null, holder: null })
 
 function follows(calls, scan, shape) {

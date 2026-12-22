@@ -16,8 +16,25 @@ const __ataZAt = (root, ip) => { let v = root; if (ip) for (const seg of ip.slic
 // A place in the tables is a path with `*` for an item of an array: the
 // pattern of an instance path, and its place in zod's order (the order of
 // each field on the way down, an item by its index).
-const __ataZPat = (P, ip) => { let pat = ''; if (ip) for (const seg of ip.slice(1).split('/')) pat += P[pat].a ? '/*' : '/' + seg; return pat }
-const __ataZKey = (P, ip) => { const key = []; let pat = ''; if (ip) for (const seg of ip.slice(1).split('/')) { if (P[pat].a) { key.push(+seg); pat += '/*' } else { pat += '/' + seg; key.push(P[pat].o) } } return key }
+const __ataZPat = (P, ip) => {
+//<arrays>
+  if (ip) { let pat = ''; for (const seg of ip.slice(1).split('/')) pat += P[pat].a ? '/*' : '/' + seg; return pat }
+//</arrays>
+  return ip
+}
+const __ataZKey = (P, ip) => {
+//<tree>
+  if (ip) {
+    const key = []; let pat = ''
+    for (const seg of ip.slice(1).split('/')) {
+      if (P[pat].a) { key.push(+seg); pat += '/*' } else { pat += '/' + seg; key.push(P[pat].o) }
+    }
+    return key
+  }
+  if (!ip) return []
+//</tree>
+  return [P[ip].o]
+}
 // What zod hands back: the declared keys, a key present with undefined kept,
 // an array item by item.
 const __ataZStrip = (P, pat, v) => {
@@ -25,7 +42,9 @@ const __ataZStrip = (P, pat, v) => {
 //<nulls>
   if (v === null) return v
 //</nulls>
+//<arrays>
   if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZStrip(P, pat + '/*', x)) : v
+//</arrays>
   if (!n.k) return n.x && typeof v === 'string' ? __ataZOps(n.x, v) : v
   const out = {}
   for (const key of n.k) if (key in v) { const c = v[key]; out[key] = c === undefined ? c : __ataZStrip(P, pat + '/' + __ataZEsc(key), c) }
@@ -39,7 +58,10 @@ const __ataZStrip = (P, pat, v) => {
 //<rewrites>
 // 0 trim, 1 toLowerCase, 2 toUpperCase, 3 a coercion to a number, 4 what
 // url() hands back: the value trimmed, without ASCII tabs and line breaks.
-const __ataZOps = (ops, v) => { for (const op of ops) v = op === 0 ? v.trim() : op === 1 ? v.toLowerCase() : op === 2 ? v.toUpperCase() : op === 3 ? Number(v) : v.trim().replace(/[\t\n\r]/g, ''); return v }
+// What Number() throws on (a symbol, an object with no primitive value) is
+// left as it came, and the check refuses it.
+const __ataZNum = (v) => { try { return Number(v) } catch { return v } }
+const __ataZOps = (ops, v) => { for (const op of ops) v = op === 0 ? v.trim() : op === 1 ? v.toLowerCase() : op === 2 ? v.toUpperCase() : op === 3 ? __ataZNum(v) : v.trim().replace(/[\t\n\r]/g, ''); return v }
 // A value zod rewrites before it checks it (trim, toLowerCase, toUpperCase,
 // a coercion to a number) is rewritten in a copy of the document, which is
 // what the check then reads.
@@ -53,7 +75,9 @@ const __ataZPrep = (P, pat, v) => {
   // copy one level deep, and none of the field's rewrites.
   if (v === undefined && 'd' in n) return Array.isArray(n.d) ? n.d.slice() : n.d && typeof n.d === 'object' ? Object.assign({}, n.d) : n.d
 //</defaults>
+//<arrays>
   if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZPrep(P, pat + '/*', x)) : v
+//</arrays>
   // A coercion (3) takes whatever came, except nothing where nothing is allowed.
   if (!n.k) return n.w && (n.w[0] === 3 ? !(n.q && v === undefined) : typeof v === 'string') ? __ataZOps(n.w, v) : v
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return v
@@ -119,7 +143,9 @@ const __ataZRefine = (issues, P, R, F, doc) => {
 let __ataZGiven
 const __ataZStrict = (issues, P, pat, ip, v) => {
   const n = P[pat]
+//<arrays>
   if (n.a) { if (Array.isArray(v)) for (let i = 0; i < v.length; i++) __ataZStrict(issues, P, pat + '/*', ip + '/' + i, v[i]); return }
+//</arrays>
   if (!n.k || v === null || typeof v !== 'object' || Array.isArray(v)) return
   if (n.s) {
     const keys = []
@@ -135,21 +161,28 @@ const __ataZStrict = (issues, P, pat, ip, v) => {
 // which the check cannot tell apart. Read as the strict keys are.
 const __ataZMissing = (issues, P, pat, ip, v) => {
   const n = P[pat]
+//<arrays>
   if (n.a) { if (Array.isArray(v)) for (let i = 0; i < v.length; i++) __ataZMissing(issues, P, pat + '/*', ip + '/' + i, v[i]); return }
+//</arrays>
   if (!n.k || v === null || typeof v !== 'object' || Array.isArray(v)) return
   for (const key of n.k) { const at = ip + '/' + __ataZEsc(key); const c = P[__ataZPat(P, at)]; if (key in v) __ataZMissing(issues, P, __ataZPat(P, at), at, v[key]); else if (c.m) issues.push([__ataZKey(P, at), -1, at, c.m[0], c.m[1], 1, at]) }
 }
 //</missing>
 // zod's issues for a rejected document, in zod's order: [instancePath, code, message].
 const __ataZIssues = (errors, T, P, values, R, F) => {
-  let issues = []; const capped = []
+  let issues = []
+//<arrays>
+  const capped = []
+//</arrays>
   for (const e of errors) {
     if (e.keyword === 'required') { const ip = e.instancePath + '/' + __ataZEsc(e.params.missingProperty); const u = P[__ataZPat(P, ip)].u; issues.push([__ataZKey(P, ip), -1, ip, u[0], u[1], 1, ip]); continue }
     const entry = T[e.schemaPath]; const ip = e.instancePath; const key = __ataZKey(P, ip)
     if (Array.isArray(entry)) {
       // A check of an array itself comes after its items; one that caps its
       // length is the only thing zod says about an array longer than that.
+//<arrays>
       if (entry[3]) { key.push(Infinity); if (entry[3] === 2) capped.push(ip + '/') }
+//</arrays>
       issues.push([key, entry[0], ip, entry[1], entry[2], 0, ip, entry[3] === 2 ? 2 : entry[4], entry[3]]); continue
     }
     const v = __ataZAt(values, ip)
@@ -170,13 +203,24 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
 //</missing>
   // zod does not read the items of an oversized array: what the check
   // found under one is not something zod would have said.
+//<arrays>
   if (capped.length) issues = issues.filter((i) => !capped.some((c) => i[6].startsWith(c)))
+//</arrays>
+//<refines>
   if (R) __ataZRefine(issues, P, R, F, values)
+//</refines>
   issues.sort((a, b) => { for (let i = 0; ; i++) { const x = a[0][i]; const y = b[0][i]; if (x === undefined || y === undefined) return (x === undefined ? 0 : 1) - (y === undefined ? 0 : 1) || a[1] - b[1]; if (x !== y) return x - y } })
   const out = []; let stopped = null
   // An array's own length check is not run once something under it was
   // stopped outright: an oversized array, or a refine written to stop.
-  for (const i of issues) { if (i[8] && issues.some((x) => x[7] === 2 && x[6].startsWith(i[6] + '/'))) continue; if (stopped === i[6] && i[5] !== 2) continue; if (i[5] === 1) stopped = i[6]; out.push([i[2], i[3], i[4]]) }
+  for (const i of issues) {
+//<arrays>
+    if (i[8] && issues.some((x) => x[7] === 2 && x[6].startsWith(i[6] + '/'))) continue
+//</arrays>
+    if (stopped === i[6] && i[5] !== 2) continue
+    if (i[5] === 1) stopped = i[6]
+    out.push([i[2], i[3], i[4]])
+  }
   return out
 }
 // One document: { data } as zod returns it, or { issues } as zod reports them.
@@ -219,7 +263,19 @@ const __ataZodResolver = (compiled, T, P, ro, R, F) => async (values, _, options
 // success, data, and the code, path and message of each issue, and through
 // nothing else (src/error-use.js decides that). A path is zod's: a key as a
 // string, an item of an array by its index as a number.
-const __ataZPath = (P, ip) => { const out = []; let pat = ''; if (ip) for (const seg of ip.slice(1).split('/')) { const n = P[pat]; if (n && n.a) { out.push(+seg); pat += '/*' } else { out.push(__ataZSeg(seg)); pat += '/' + seg } } return out }
+const __ataZPath = (P, ip) => {
+//<arrays>
+  if (ip) {
+    const out = []; let pat = ''
+    for (const seg of ip.slice(1).split('/')) {
+      const n = P[pat]
+      if (n && n.a) { out.push(+seg); pat += '/*' } else { out.push(__ataZSeg(seg)); pat += '/' + seg }
+    }
+    return out
+  }
+//</arrays>
+  return ip.split('/').slice(1).map(__ataZSeg)
+}
 const __ataZSchema = (compiled, T, P, R, F) => ({ safeParse: (values) => { const r = __ataZRun(compiled.validate, T, P, values, R, F); return r.issues === undefined ? { success: true, data: r.data } : { success: false, error: { issues: r.issues.map((i) => ({ code: i[1], path: __ataZPath(P, i[0]), message: i[2] })) } } } })
 //</parse>
 //<flat>

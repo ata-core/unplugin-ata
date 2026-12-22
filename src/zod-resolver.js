@@ -56,7 +56,17 @@ const without = (text, part) => text.replace(new RegExp(`//<${part}>\\n[\\s\\S]*
 // application's own zod like every other message.
 const NAMED = "Number.isFinite(v) ? 'number' : String(v)"
 const earlier = (text, on) => on ? text.replace(NAMED, () => "'number'") : text
-export const zodRuntimeFor = (rewrites, refines, strict, resolver = true, parse = false, flat = false, kinds = {}) => earlier(bare([['rewrites', rewrites], ['refines', refines], ['strict', strict], ['resolver', resolver], ['parse', parse], ['flat', flat], ['nulls', !!kinds.nulls], ['defaults', !!kinds.defaults], ['missing', !!kinds.missing], ['loose', !!kinds.loose]].reduce((text, [part, kept]) => kept ? text : without(text, part), RT_TEXT)), !!kinds.number)
+export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse = false, flat = false, kinds = {}) {
+  // Without arrays each instance path is its own pattern. For ordinary
+  // field issues the order in which the plan visited the fields suffices.
+  // Strict objects and refinements can also issue after their children.
+  const arrays = kinds.arrays !== false
+  const parts = { rewrites, refines, strict, resolver, parse, flat, arrays, tree: arrays || strict || refines }
+  for (const k of ['nulls', 'defaults', 'missing', 'loose']) parts[k] = kinds[k]
+  let text = RT_TEXT
+  for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
+  return earlier(bare(text), !!kinds.number)
+}
 export const ZOD_RUNTIME_PLAIN = zodRuntimeFor(false, false, false)
 export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validateFieldsNatively as __ataZNative } from '@hookform/resolvers';\nimport { appendErrors as __ataZAppend } from 'react-hook-form';\n"
 // The same text as functions of this process: selfCheck uses the issue list
@@ -363,7 +373,11 @@ export function planZod (schema, opts = {}) {
     }
     return out
   }
-  if (schema._zod.def.type !== 'object') no(schema._zod.def.type === 'pipe' ? 'the schema is a transform or a pipe, which is not carried' : 'the schema is not an object')
+  // A resolver always receives a form. safeParse also takes a scalar or an
+  // array as the whole document. Root wrappers have no parent to handle a
+  // missing key, so they stay with zod.
+  const root = schema._zod.def.type
+  if (root !== 'object' && !(opts.parse && ['string', 'number', 'boolean', 'enum', 'literal', 'array'].includes(root))) no(schema._zod.def.type === 'pipe' ? 'the schema is a transform or a pipe, which is not carried' : 'the schema is not an object')
   // How this zod words a number that is not finite, asked of the schema.
   if (issuesOf(schema, Infinity).some((i) => i.code === 'invalid_type' && /^Invalid input: expected \w+, received number$/.test(i.message))) kinds.number = true
   const json = walk(schema, '#', '')
@@ -515,15 +529,18 @@ export function selfCheck (schema, plan, validate, parse = false) {
   const base = good(schema, [])
   const copy = copyOf
   const at0 = (d, ip) => { let v = d; for (const k of ip) v = v[k]; return v }
-  const set = (d, ip, v, drop) => { const o = copy(d); let at = o; for (let i = 0; i < ip.length - 1; i++) at = at[ip[i]]; if (drop) delete at[ip[ip.length - 1]]; else at[ip[ip.length - 1]] = v; return o }
-  const docs = [base, {}, { ...copy(base), ['\u0000extra']: 1 }]
-  // A key named __proto__, as JSON.parse writes one: it is a key like any
-  // other and the fields it holds are not the document's.
-  const own = (d, held) => Object.defineProperty(copy(d), '__proto__', { value: held, enumerable: true, writable: true, configurable: true })
-  docs.push(own({}, copy(base)), own(base, { '\u0000extra': 1 }))
-  for (const ip of leaves) if (ip.length === 1) docs.push(own(set(base, ip, undefined, true), { [ip[0]]: 1 }), own(set(base, ip, undefined, true), { [ip[0]]: at0(base, ip) }))
-  // safeParse is handed anything, not only what a form holds.
-  if (parse) docs.push(undefined, null, 'a', '', 0, 1, NaN, true, false, [], [base], new Date(0), Object.assign(Object.create({ inherited: 1 }), copy(base)))
+  const set = (d, ip, v, drop) => { if (!ip.length) return drop ? undefined : v; const o = copy(d); let at = o; for (let i = 0; i < ip.length - 1; i++) at = at[ip[i]]; if (drop) delete at[ip[ip.length - 1]]; else at[ip[ip.length - 1]] = v; return o }
+  const docs = [base, {}]
+  if (schema._zod.def.type === 'object') {
+    docs.push({ ...copy(base), ['\u0000extra']: 1 })
+    // A key named __proto__, as JSON.parse writes one: it is a key like any
+    // other and the fields it holds are not the document's.
+    const own = (d, held) => Object.defineProperty(copy(d), '__proto__', { value: held, enumerable: true, writable: true, configurable: true })
+    docs.push(own({}, copy(base)), own(base, { '\u0000extra': 1 }))
+    for (const ip of leaves) if (ip.length === 1) docs.push(own(set(base, ip, undefined, true), { [ip[0]]: 1 }), own(set(base, ip, undefined, true), { [ip[0]]: at0(base, ip) }))
+    if (parse) docs.push(Object.assign(Object.create({ inherited: 1 }), copy(base)))
+  }
+  if (parse) docs.push(undefined, null, 'a', '', 0, 1, NaN, true, false, [], [base], new Date(0))
   for (const ip of leaves) { docs.push(set(base, ip, undefined, true)); for (const v of POOL) docs.push(set(base, ip, v, false)) }
   // A value of the pool in the first item of an array that is also one short
   // of its minimum: what zod says about the item decides whether it still

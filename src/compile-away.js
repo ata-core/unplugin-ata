@@ -65,7 +65,7 @@ import zlib from 'node:zlib'
 import { createRequire } from 'node:module'
 import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
-import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid, readsOnlyNodeFields } from './error-use.js'
+import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlySuccess, readsOnlyValid, readsOnlyNodeFields } from './error-use.js'
 import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
@@ -1247,6 +1247,39 @@ export function runtimeImports(code, file) {
   return { s, zod, server: false }
 }
 
+// A top-level Validator.use(formats) registers the checks for the entire
+// bundle. It can leave a standalone browser entry only if no other module
+// can see that registry and all the entry's validators were replaced.
+function privateFormats(ast, ctx, decl, name, done) {
+  if (!decl || decl.specifiers.length !== 1 || ctx.declared.get(name) !== 1) return null
+  let feature
+  for (const stmt of ast.program.body) {
+    if (stmt === decl || stmt.importKind === 'type') continue
+    if (stmt.type.startsWith('Export') && stmt.source) return null
+    if (stmt.type !== 'ImportDeclaration') continue
+    if (feature || stmt.source.value !== 'ata-validator/features/formats' || stmt.specifiers.length !== 1) return null
+    feature = stmt
+  }
+  const spec = feature?.specifiers[0]
+  if (spec?.type !== 'ImportSpecifier' || spec.importKind === 'type' || spec.imported.name !== 'formats' || ctx.declared.get(spec.local.name) !== 1) return null
+  const uses = ctx.refs.filter((r) => r.node.name === name && !done.has(r.parent))
+  if (uses.length !== 1) return null
+  const member = uses[0].parent
+  if (member.type !== 'MemberExpression' || member.computed || member.property.name !== 'use') return null
+  const call = member.__parent
+  if (call.type !== 'CallExpression' || call.callee !== member || call.arguments.length !== 1) return null
+  const arg = call.arguments[0]
+  if (arg.type !== 'Identifier' || arg.name !== spec.local.name || ctx.refs.some((r) => r.node.name === arg.name && r.node !== arg)) return null
+  const stmt = call.__parent
+  if (stmt.type !== 'ExpressionStatement' || stmt.__parent !== ast.program) return null
+  // Dynamic module edges, direct eval and generated JSX imports are outside
+  // what the list of static imports proves.
+  const open = (n) => n.type === 'Import' || n.type === 'ImportExpression' || n.type.startsWith('JSX') ||
+    n.type === 'TSImportEqualsDeclaration' || (n.type === 'Identifier' && (n.name === 'require' || n.name === 'eval')) ||
+    children(n).some(([c]) => open(c))
+  return open(ast.program) ? null : { feature, stmt }
+}
+
 // The build with one rule over the rewrite below: a zodResolver or safeParse
 // call is left as written where zod stays on the page anyway. The compiled
 // form takes zod out of a file; where a module the file still imports brings
@@ -1791,10 +1824,11 @@ function rewrite(code, id, ata, options) {
   let zodStrict = false
   // The kinds of field only some plans have (a nullable one, a default):
   // the run-time text carries their lines only for a file that has one.
-  const zodKinds = {}
+  const zodKinds = { arrays: false }
   // Schemas whose safeParse the build answers, and the constants that stand
   // for them in the file, written after the compiled modules.
   let parseDone = 0
+  let parseRuntime = false
   let zodFlat = false
   // A compiled refine calls zod: the file imports it once more for that.
   let zodBound = false
@@ -1913,11 +1947,11 @@ function rewrite(code, id, ata, options) {
         if (!from) { if (zodFile.consts.has(name) ? (!!zodFile.zod || zodModule) && !/^(?:Object|Array|(?:Arrow)?Function|Class|New)Expression$|Literal$/.test(zodFile.consts.get(name).init.type) : zodModule) parseKeep(first, name, why); continue }
         const flat = readsOnlyIssueFields(uses.map((u) => u.call), scan, zodFile.zod && declared.get(zodFile.zod.local) === 1 ? zodFile.zod.local : null)
         if (flat === null) { parseKeep(first, name, 'what it returns is used in a way the build does not follow: read through more than `success`, `data`, the `code`, `path` and `message` of each of `error.issues` and `error.flatten()`, or returned, stored or handed to a call'); continue }
-        let plan = null; let ir = null
+        let plan = null; let ir = null; let successOnly = false
         try {
           const schema = build(from)
           if (!schema || !schema._zod) { parseKeep(first, name, 'the schema is not a zod 4 schema'); continue }
-          plan = planZod(schema, { zodNames: from.zodNames })
+          plan = planZod(schema, { zodNames: from.zodNames, parse: true })
           const refused = parseRefusal(plan) || zodRefusal(plan, from)
           if (refused) { parseKeep(first, name, refused); continue }
           const check = new ata.Validator(plan.json, { richErrors: false })
@@ -1926,10 +1960,14 @@ function rewrite(code, id, ata, options) {
           // everything the other comparison does.
           const differs = selfCheck(schema, plan, (d) => check.validate(d), true)
           if (differs !== null) { parseKeep(first, name, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
-          ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, ZOD_USE)
+          // Strict keys, missing unknowns and refines can reject a value
+          // that passed the JSON Schema. Rewrites can change the input.
+          successOnly = !plan.strict && !plan.kinds.missing && !plan.refines && !plan.rewrites &&
+            readsOnlySuccess(uses.map((u) => u.call), scan)
+          ir = irFor(plan.json, { richErrors: false }, successOnly, undefined, null, undefined, successOnly ? { only: 'isValid' } : ZOD_USE)
         } catch (e) { parseKeep(first, name, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
         if (!ir) { parseKeep(first, name, 'ata-validator wrote no module for the schema'); continue }
-        found.push({ parse: true, name, uses, flat, call: first, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
+        found.push({ parse: true, name, uses, flat, successOnly, call: first, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
       }
     }
     // A constant or an import something else in the file uses as a value
@@ -1963,13 +2001,22 @@ function rewrite(code, id, ata, options) {
       }).join(', ')}]`
       for (const f of take) {
         const index = modules.length
-        f.ir.place(index, f.ir.src, false)
+        f.ir.place(index, f.ir.src, !!f.successOnly)
         if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: !!f.parse, label: f.parse ? `${f.name}.safeParse()` : `zodResolver(${f.call.arguments[0] && f.call.arguments[0].type === 'Identifier' ? f.call.arguments[0].name : '...'})` })
+        if (f.successOnly) {
+          const local = `__ataZS${index}`
+          zodSchemas.push(`const ${local} = { safeParse: (v) => ({ success: __ataCompiled${index}.isValidObject(v) }) };\n`)
+          for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
+          parseDone++
+          continue
+        }
         if (f.plan.rewrites) zodRewrites = true
         if (f.plan.refines) zodRefines = true
         if (f.plan.strict) zodStrict = true
         Object.assign(zodKinds, f.plan.kinds)
+        if (Object.values(f.plan.paths).some((n) => n.a)) zodKinds.arrays = true
         if (f.parse) {
+          parseRuntime = true
           // The schema becomes a constant that answers safeParse, and each
           // use names it; a schema nothing calls any more leaves the bundle.
           const local = `__ataZS${index}`
@@ -2312,6 +2359,14 @@ function rewrite(code, id, ata, options) {
   // leave the import once nothing else uses them, and the import goes when it
   // is left empty, so no bundler has to prove the runtime unused.
   const inReplaced = (node) => { if (coreDone.has(node)) return true; for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
+  if (options?.standalone && web && !webUse && !idna && validatorName && web.files.has('formats')) {
+    const local = privateFormats(ast, ctx, importDecl, validatorName, done)
+    if (local) {
+      s.overwrite(local.stmt.start, local.stmt.end, ';')
+      s.remove(local.feature.start, local.feature.end)
+      coreDone.add(local.stmt.expression.callee.object)
+    }
+  }
   const prune = (decl, names) => {
     const unused = new Set()
     for (const spec of decl.specifiers) {
@@ -2357,7 +2412,7 @@ function rewrite(code, id, ata, options) {
     const zs = JSON.stringify(zodFile.zod.source)
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
-  if (zodDone || parseDone) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseDone > 0, zodFlat, zodKinds))
+  if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
   if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from 'ata-validator/compiled-verdict';\n`)
   if (wrappers.full) addImport(`import { fromCompiled as __ataFromCompiled } from 'ata-validator/compiled';\n`)
   if (wrappers.object) addImport(`import { fromCompiledObject as __ataFromCompiledObject } from 'ata-validator/compiled-object';\n`)

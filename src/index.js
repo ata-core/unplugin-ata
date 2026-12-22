@@ -145,6 +145,8 @@ function cachedApi(session, api) {
   return session.cachedApi
 }
 
+// A bundler names a file by its real path; an entry may be given through a link.
+const realFile = (f) => { try { return fs.realpathSync(f) } catch { return path.resolve(f) } }
 export const unpluginFactory = (userOptions = {}) => {
   const session = createSession(userOptions)
 
@@ -445,7 +447,8 @@ export const unpluginFactory = (userOptions = {}) => {
       // rewrites as the build applies them to any file.
       const zodOptions = { zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }
       const zodStays = SITE_FILE(code, parseOn) && (zodOptions.zodResolver || parseOn) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
-      const out = compileAway(code, file, cachedApi(session, api), { zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+      const standalone = !!session.standalone && session.standalone === realFile(file)
+      const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their
       // versions differ (src/feature-core.js ataMismatch).
@@ -577,6 +580,16 @@ export const unpluginFactory = (userOptions = {}) => {
         session.esbuildPlatform = (build.initialOptions && build.initialOptions.platform) || 'browser'
         outDir(build.initialOptions && (build.initialOptions.outdir || (build.initialOptions.outfile && path.dirname(build.initialOptions.outfile))), cwd)
         session.entryBase = cwd || process.cwd()
+        // Only this entry can own a private copy of the browser registry.
+        // compile-away also checks the module's imports and uses. A library,
+        // an injected module or an external could share the same registry.
+        const o = build.initialOptions
+        session.standalone = o && o.bundle && session.esbuildPlatform === 'browser' &&
+          (!o.format || o.format === 'iife') && !o.stdin && !o.inject && !o.alias &&
+          !o.external && !o.packages && !o.conditions && !o.banner && !o.footer &&
+          !o.tsconfig && !o.tsconfigRaw && !o.splitting && o.plugins?.length === 1 &&
+          session.entries?.length === 1 && typeof session.entries[0] === 'string'
+          ? realFile(path.resolve(session.entryBase, session.entries[0])) : null
         // esbuild gives a plugin no logger either. The report goes to the
         // console as esbuild's own lines do, by the build's logLevel
         // ('warning' where none is set): warnings from 'warning' up, the

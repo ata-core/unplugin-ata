@@ -239,7 +239,8 @@ describe('zod kinds compiled away: a build', () => {
     })
   }
   it('a page without these kinds carries none of their lines, and one with a kind carries only that one', async () => {
-    const page = (field) => `import { z } from 'zod'\nconst s = z.object({ a: ${field} })\nexport const ok = (d) => s.safeParse(d).success\n`
+    // Issues and data are read: a page that reads `success` alone has no tables.
+    const page = (field) => `import { z } from 'zod'\nconst s = z.object({ a: ${field} })\nexport const ok = (d) => { const r = s.safeParse(d); return r.success ? r.data : r.error.issues.map((i) => i.message) }\n`
     const KIND = /__ataZMissing|"d" in |v === null\) return v|\.n\) (?:continue|return)/
     const plain = (await build(page('z.string().min(2)'))).text
     assert.doesNotMatch(plain, HAS_ZOD)
