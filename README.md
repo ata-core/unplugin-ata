@@ -269,6 +269,7 @@ prints the same as data. A build prints the same lines in its report.
 | `zodResolver` | `true` | Compile `zodResolver(schema)` from `@hookform/resolvers/zod` away where the schema is written in the file from parts the build carries, so zod leaves that page. See [react-hook-form with zod](#react-hook-form-with-zod-zodresolverschema). |
 | `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
 | `zodAlways` | `false` | A `zodResolver` or `safeParse` call in a file built for a browser is left as written where zod stays on the page through a module the file still imports, since the compiled check would then be added to zod instead of replacing it. `true` compiles every call the build can read. See [where zod stays on the page](#where-zod-stays-on-the-page). |
+| `zodPure` | `true` | Mark a constant that only builds a zod schema as free of side effects, so a page that reads another export of the same module does not load zod for a schema nothing reads. Off for a server build. See [schemas nothing reads](#schemas-nothing-reads). |
 | `sharedErrors` | `'auto'` | Where a compiled validator's error detail comes from. A compact module carries its verdict and its schema and takes its errors from `ata-validator/error-runtime`, which the bundle holds once. `'auto'` scans the project's sources at build start (skipping `node_modules`, build output and test files), adds up what the replaceable calls a page loads together would save, and uses the runtime when the total pays for it; a file the scan did not see decides alone, which takes a schema of several hundred properties. Measured on projects of 1 to 40 SchemaStore schemas, no bundle came out bigger than with `false`, and 40 schemas went from 724 KB to 405 KB gzipped, on ata-validator 1.51.0. `true` writes every schema that allows it compact, and `false` never. The scan adds little to the build, measured in separate processes with esbuild: 84 to 85 ms for three validators, 681 to 715 ms for forty. Errors and verdicts are the same either way; a rejected document costs more, since its errors come from an interpreted walk. Needs ata-validator 1.50.0; with an older one every module stays self-contained, as before. |
 
 ## compileAway: keep `new Validator`, drop the compiler
@@ -459,8 +460,8 @@ resolver to the package's `zodResolver` on generated forms.
 Carried: an object of strings (`min`, `max`, `length`, `email`, `regex`,
 `uuid` and the other formats zod checks with a pattern, written as a check or
 as the schema itself, `z.email()`; several `regex` checks on one field; `url()`, checked
-with the browser's own URL parser as zod checks it, as the last check of its
-field; `trim`, `toLowerCase` and `toUpperCase`
+with the browser's own URL parser as zod checks it, with nothing but `refine`
+after it; `trim`, `toLowerCase` and `toUpperCase`
 written before the checks or after them), numbers (`int`, written as a check or
 as the schema itself, `z.int()`;
 `min`, `max`, `gt`, `lt`, `positive`, and `z.coerce.number()`), booleans, enums, literals, optional
@@ -472,20 +473,26 @@ unchanged (the page fills it in for a missing key and for one that holds
 undefined, as zod does), `z.any()` and `z.unknown()` (zod reports their key
 where it is absent and takes it where it holds undefined, and so does the
 page), loose objects (`z.looseObject`, `.loose()`, `.passthrough()`), whose
-unknown keys are handed back after the fields as zod hands them back, and `refine` on any of them where its function reads nothing
-but its own argument (`(v) => v.password === v.confirm`, with its message,
-`path` and `abort`), and strict objects (`z.strictObject`, `.strict()`), whose
+unknown keys are handed back after the fields as zod hands them back, and `refine` on any of them where its function reads its own argument
+(`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
+constants and functions of the project the build can copy, and strict objects (`z.strictObject`, `.strict()`), whose
 unknown keys are named in one issue as zod names them, with zod 4. A refine's
 function goes into the page as it is written, with TypeScript casts, `!` and
 annotations taken out (`(m as Record<string, unknown>).parts` reads nothing
 from outside). A refine that calls zod itself (`z.email().safeParse(v).success`)
 is carried too, and gets the copy of zod the file imports; zod then stays in
-that file, and the report says so. Not carried, so the call stays as
+that file, and the report says so. What a refine reads of its module, or of a
+module that one imports by name, is copied beside it: functions, and constants
+made of literals, patterns, lists, objects and sets. A list or an object other
+code could change is refused unless it is written `as const`, and so are a
+`let`, a call such as `Date.now()` and a pattern with the `g` or `y` flag. A
+schema may be made by a function of the project that returns it
+(`const file = (kind) => z.object({ kind: z.literal(kind) })`). Not carried, so the call stays as
 written and zod stays on that page: unions, a check written after
 `nullable()` or `default()`, a default the field would refuse or rewrite, a
 default inside an array's items, `catch`, `prefault`, `url()` with
-`hostname`, `protocol` or `normalize` or with a check after it,
-a `refine` that reads a value from outside, an async one, `superRefine`,
+`hostname`, `protocol` or `normalize` or with a check other than `refine` after
+it, a `refine` that reads anything else from outside, an async one, `superRefine`,
 `transform`, `coerce` on anything but a number, a
 rewrite such as `trim` between two checks, an object with a catchall of
 its own (`.catchall(z.string())`), a strict object whose
@@ -509,6 +516,21 @@ call. From the same version a number that is not finite is reported in the
 words of the application's own zod (4.3.6 says `received number` where 4.6.7
 names the value), so a build on a zod that words it the earlier way no longer
 keeps a form for that message alone.
+
+#### Schemas nothing reads
+
+A module often exports plain values beside its schemas (`export const ROLES =
+[...]` next to `export const userSchema = z.object(...)`). A bundler cannot know
+that `z.object()` has no effect, so a page that imports `ROLES` alone loads every
+schema of the module, and zod with them. The build marks a top-level `const` made
+of nothing but zod's builders as free of side effects, and the bundler then leaves
+it out where nothing reads it. In six open source applications 271 modules export
+both; bundled for their plain values alone with esbuild, zod leaves 127 of them.
+In the others something that is read uses a schema.
+
+A schema with `.meta()` or `.register()`, one built by another function or from a
+value that is computed, and a call that configures zod (`z.config()`),
+are left as written. `zodPure: false` turns the marks off.
 
 #### Where zod stays on the page
 

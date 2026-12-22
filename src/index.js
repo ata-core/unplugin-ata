@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createUnplugin } from 'unplugin'
+import { markPure } from './zod-pure.js'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
@@ -265,6 +266,14 @@ export const unpluginFactory = (userOptions = {}) => {
     return out ? { code: out.code, map: out.map } : null
   }
 
+  // A module of zod schemas, its unused ones left for the bundler to drop
+  // (src/zod-pure.js); a server build has no page to keep small.
+  const pureOf = (code, hook) => {
+    if (userOptions.zodPure === false || targetsNode(hook)) return null
+    const r = markPure(code)
+    return r ? { code: r.code, map: r.map } : null
+  }
+
   // A folder the bundler writes into, which the scan leaves out.
   const outDir = (dir, base) => {
     if (typeof dir !== 'string' || dir === '') return
@@ -399,7 +408,7 @@ export const unpluginFactory = (userOptions = {}) => {
     async transform(code, id, hook) {
       if (userOptions.compileAway === false) return registerOnly(code, id, hook)
       const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
-      if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes('@hookform/resolvers/zod') && !mayParse) return null
+      if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes('@hookform/resolvers/zod') && !mayParse) return pureOf(code, hook)
       if (session.ready) await session.ready
       // A module a schema's parts were read from is a dependency of this
       // file the bundler no longer sees once the import has left it: it is
@@ -456,7 +465,7 @@ export const unpluginFactory = (userOptions = {}) => {
       const unread = webEntry && coreOut.unread ? coreOut.unread : []
       const refused = webEntry && coreOut.refused ? coreOut.refused : []
       if (out || kept.length || unread.length || refused.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null, web: !!coreOut.web, unread, refused })
-      return out ? { code: out.code, map: out.map } : null
+      return out ? { code: out.code, map: out.map } : pureOf(code, hook)
     },
 
     // The compiled modules of an ahead-of-time build, by their virtual ids.

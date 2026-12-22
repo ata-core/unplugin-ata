@@ -19,11 +19,12 @@
 // formats zod checks with a pattern, as a check or as the schema itself; trim,
 // toLowerCase and toUpperCase before the checks or after them), numbers (int, min, max, gt, lt,
 // positive and the like), booleans, enums, literals, optional fields and
-// nested objects, arrays of these, and refine where its function reads only
-// its argument, and strict objects; nullable(), nullish() and optional()
+// nested objects, arrays of these, and refine where its function reads its
+// argument and what of its module cannot change (helpersOf), also after
+// url(), and strict objects; nullable(), nullish() and optional()
 // around any of them in any order, default() with a constant the field
 // itself passes, any() and unknown(), loose objects. Refused: unions, a
-// refine that reads more, transform, catch, a default the field would
+// refine that reads anything else, transform, catch, a default the field would
 // refuse, coerce on anything but a number, a rewrite between two checks, an
 // object with a catchall of its own, zod 3.
 import fs from 'node:fs'

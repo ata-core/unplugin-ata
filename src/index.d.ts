@@ -124,6 +124,13 @@ export interface Options {
    */
   zodAlways?: boolean
   /**
+   * Mark a top-level constant that only builds a zod schema as free of side
+   * effects, so a page that reads another export of its module does not load
+   * zod for a schema nothing reads. Not done in a build for a server.
+   * Default true.
+   */
+  zodPure?: boolean
+  /**
    * OpenAPI documents (3.0 or 3.1; JSON, or YAML with the `yaml` package) to
    * write request body validators for: `openapi.json` gives
    * `openapi.validators.mjs` and `.d.mts` beside it, one `<operation>Body`
