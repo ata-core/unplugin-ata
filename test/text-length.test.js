@@ -16,6 +16,7 @@ import unplugin from '../src/esbuild.js'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const from = process.env.ZOD_AT || fileURLToPath(import.meta.url)
 const zodAt = path.dirname(createRequire(from).resolve('zod/package.json'))
+const resolversAt = path.dirname(createRequire(from).resolve('@hookform/resolvers/package.json'))
 let dir
 before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'text-length-')) })
 after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
@@ -48,5 +49,36 @@ for (const [name, [text, asked]] of Object.entries(CASES)) {
       assert.equal(page.validate(d).valid, want)
     }
     assert.ok(taken > 20)
+  })
+}
+
+// The same through zodResolver(schema) and schema.safeParse(value). Where the
+// ata-validator beside it writes no module for a bound in code units, the
+// call keeps zod.
+const characters = createRequire(from)('zod').z.string().max(1).safeParse('\u{1f600}').success
+const USES = {
+  'schema.safeParse(value)': "import { z } from 'zod'\nconst s = z.object({ a: z.string().min(2).max(4), b: z.string().trim().min(1).max(3).optional() })\nexport const f = async (v) => { const r = s.safeParse(v); return r.success ? r.data : r.error.issues.map((i) => [i.code, i.path, i.message]) }\n",
+  'zodResolver(schema)': "import { z } from 'zod'\nimport { zodResolver } from '@hookform/resolvers/zod'\nconst s = z.object({ a: z.string().min(2).max(4), b: z.string().trim().min(1).max(3).optional() })\nconst r = zodResolver(s)\nexport const f = (v) => r(v, undefined, { fields: {} })\n",
+  'an enum of an object with numbers': "import { z } from 'zod'\nconst s = z.object({ a: z.enum({ count: 2, 2: 'two' }) })\nexport const f = async (v) => { const r = s.safeParse(v); return r.success ? r.data : r.error.issues.map((i) => [i.code, i.path, i.message]) }\n",
+  'a list given a text': "import { z } from 'zod'\nconst s = z.object({ a: z.array(z.string()).min(2).max(4), b: z.string().optional() })\nexport const f = async (v) => { const r = s.safeParse(v); return r.success ? r.data : r.error.issues.map((i) => [i.code, i.path, i.message]) }\n",
+  'a file with a URL of its own': "import { z } from 'zod'\nclass URL { constructor () { throw new Error('mine') } }\nexport const mine = () => new URL('a')\nconst s = z.object({ a: z.url(), b: z.string().optional() })\nexport const f = async (v) => { const r = s.safeParse(v); return r.success ? r.data : r.error.issues.map((i) => [i.code, i.path, i.message]) }\n",
+}
+for (const [name, text] of Object.entries(USES)) {
+  it(`${name} answers as zod`, async () => {
+    const root = path.join(dir, 'use' + Object.keys(USES).indexOf(name))
+    await fs.mkdir(path.join(root, 'node_modules', '@hookform'), { recursive: true })
+    await fs.symlink(zodAt, path.join(root, 'node_modules', 'zod'))
+    await fs.symlink(resolversAt, path.join(root, 'node_modules', '@hookform', 'resolvers'))
+    for (const dep of ['ata-validator', 'react-hook-form']) await fs.symlink(path.join(here, '..', 'node_modules', dep), path.join(root, 'node_modules', dep))
+    await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}')
+    await fs.writeFile(path.join(root, 'use.js'), text)
+    const made = {}
+    for (const [as, plugins] of [['zod', []], ['ata', [unplugin({ report: false })]]]) {
+      const r = await build({ entryPoints: [path.join(root, 'use.js')], outfile: path.join(root, 'dist', as + '.mjs'), bundle: true, format: 'esm', platform: 'browser', absWorkingDir: root, logLevel: 'silent', metafile: true, plugins })
+      made[as] = await import(pathToFileURL(path.join(root, 'dist', as + '.mjs')).href)
+      made[as + 'Zod'] = Object.entries(Object.values(r.metafile.outputs)[0].inputs).some(([k, x]) => /[\\/]zod[\\/]/.test(k) && x.bytesInOutput > 50)
+    }
+    if (characters) assert.equal(made.ataZod, name.includes('its own'), 'compiled')
+    for (const t of [...TEXTS, 2, 'two', 'count', 'https://a.b', ['a', 'b']]) for (const d of [{ a: t }, { a: 'ab', b: t }]) assert.deepEqual(await made.ata.f(d), await made.zod.f(d), JSON.stringify(d))
   })
 }
