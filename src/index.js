@@ -209,7 +209,15 @@ export const unpluginFactory = (userOptions = {}) => {
   const SITE_FILE = (code, parseOn) => code.includes('@hookform/resolvers/zod') || (parseOn && code.includes('.safeParse('))
   // `ataDir` is withAta's: the folder Next.js runs in.
   const ofApp = typeof userOptions.ataDir === 'string' ? appPaths(aliasesFor(userOptions.ataDir)) : () => null
-  const resolveFrom = (spec, from) => (session.resolveImport ? session.resolveImport(spec, from) : null) || relativeResolve(spec, from) || workspaceResolve(spec, from) || ofApp(spec, from)
+  // While the pages are read (pageForms) each import is looked for once.
+  let looked = null
+  const resolveFrom = (spec, from) => {
+    if (looked === null) return resolveNow(spec, from)
+    const key = path.dirname(from) + '\0' + spec
+    if (!looked.has(key)) looked.set(key, resolveNow(spec, from))
+    return looked.get(key)
+  }
+  const resolveNow = (spec, from) => (session.resolveImport ? session.resolveImport(spec, from) : null) || relativeResolve(spec, from) || workspaceResolve(spec, from) || ofApp(spec, from)
   const filesOf = (r, from) => { const out = []; for (const spec of r.s) { const t = resolveFrom(spec, from); if (t && t !== from) out.push(path.resolve(t)) } return out }
   // A build that is certainly for a page: Vite's client build, and a webpack
   // or Rspack compiler for the web that is not Next's for the edge, which
@@ -448,7 +456,10 @@ export const unpluginFactory = (userOptions = {}) => {
       for (const s of loaded) for (const to of inside([s], f)) next.push(to + '\0')
       return { zod: zod || byPackage(used, f) ? f : null, next, later: inside(importsOf(x.text).d, f).map((t) => t + '\0*'), form: formOf(f, x) }
     }
-    const { forms, loads } = formsByPage(pages, { server, client: byNode, start: split ? (f) => f : (f) => f + '\0*' })
+    looked = new Map()
+    let answer
+    try { answer = formsByPage(pages, { server, client: byNode, start: split ? (f) => f : (f) => f + '\0*' }) } finally { looked = null }
+    const { forms, loads } = answer
     // What a form's answer was read from: a change there asks it again.
     const read = new Map()
     for (const l of loads) for (const f of l.forms) { if (!read.has(f)) read.set(f, new Set()); for (const n of [...l.read, ...(pages.find((p) => p.page === l.page)?.files || [])]) read.get(f).add(n.split('\0')[0].replace(CLEAN, '')) }

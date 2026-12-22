@@ -588,6 +588,16 @@ that part out, and the form is compiled. What a module runs when it is loaded
 always counts, also behind a barrel, and so does a schema the build did not mark
 (`zodPure`).
 
+In a Next.js production build the pages decide as well. A component of a layout
+can need zod while the form's own file does not, and then every page under that
+layout keeps it. So a form is compiled only where zod leaves every page it is
+on, each read with its layouts, slots, `_app` and the packages it imports, and
+the report names the module and the page. An import that is not found counts as
+one that needs zod. `next dev` does not ask this, so there a form can be compiled
+that the production build leaves as written. A page or layout added under a
+persistent build cache is read when a file the form's answer rests on changes.
+Other frameworks are decided by the form's own imports only.
+
 Turbopack keeps an import of zod in a module a page loads, also where only code
 nothing reads used it (seen in Next.js 16.5.3). So with `withAta` and Next.js 16
 or later a production build writes such a module in two for the page: the part

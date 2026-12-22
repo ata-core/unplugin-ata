@@ -70,7 +70,7 @@ function packageAt (name, from) {
 }
 // Whether an import is one there is an answer for: a package that is there, a
 // module of Node's or the framework's, or a file that is not code.
-const ASSET = /\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|json|wasm|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|txt|md|mdx|html|glsl|riv|lottie)(?:\?.*)?$/
+const ASSET = /\.(?:css|scss|sass|less|styl|svg|png|jpe?g|gif|webp|avif|ico|json|wasm|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|txt|md|mdx|html|glsl|riv|lottie|po|pot|ftl|graphql|gql|ya?ml|toml|csv|bin)(?:\?.*)?$/
 export const isKnown = (spec, from) => ASSET.test(spec) || isBuiltin(spec) || /^(?:server|client)-only$/.test(spec) || (spec[0] !== '.' && spec[0] !== '/' && packageAt(nameIn(spec), from) !== null)
 const nameIn = (spec) => spec.split('/').slice(0, spec[0] === '@' ? 2 : 1).join('/')
 const mayBring = new Map()
