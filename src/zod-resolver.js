@@ -28,7 +28,7 @@
 // object with a catchall of its own, zod 3.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import { closesOver } from './zod.js'
+import { closesOver, countsCharacters, GLOBALS, unitsPattern } from './zod.js'
 import { patternRefusal, urlCheckText } from './zod-exact.js'
 
 export const ZOD_RESOLVERS = '@hookform/resolvers/zod'
@@ -57,6 +57,13 @@ const NAMED = "Number.isFinite(v) ? 'number' : String(v)"
 const earlier = (text, on) => on ? text.replace(NAMED, () => "'number'") : text
 export const zodRuntimeFor = (rewrites, refines, strict, resolver = true, parse = false, flat = false, kinds = {}) => earlier(bare([['rewrites', rewrites], ['refines', refines], ['strict', strict], ['resolver', resolver], ['parse', parse], ['flat', flat], ['nulls', !!kinds.nulls], ['defaults', !!kinds.defaults], ['missing', !!kinds.missing], ['loose', !!kinds.loose]].reduce((text, [part, kept]) => kept ? text : without(text, part), RT_TEXT)), !!kinds.number)
 export const ZOD_RUNTIME_PLAIN = zodRuntimeFor(false, false, false)
+// The platform's names the text for the page reads, or a function of a schema
+// may: a file that gives one of them another meaning cannot hold that text.
+const PLATFORM_NAMES = new Set([...GLOBALS, ...Object.getOwnPropertyNames(globalThis)])
+export const platformRead = (names, texts) => {
+  const mine = names.filter((n) => PLATFORM_NAMES.has(n))
+  return mine.find((n) => [ZOD_RUNTIME, ...texts].some((t) => new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(t)))
+}
 export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validateFieldsNatively as __ataZNative } from '@hookform/resolvers';\nimport { appendErrors as __ataZAppend } from 'react-hook-form';\n"
 // The same text as functions of this process: selfCheck uses the issue list
 // and the returned data, and a test builds the whole resolver from it with
@@ -192,6 +199,8 @@ export function planZod (schema) {
     if (def.type === 'string') {
       const len = []
       if (def.coerce) no('coerce on a string is not carried')
+      const atLeast = (c, n, entry) => countsCharacters(c) ? put('minLength', n, entry) : put('pattern', unitsPattern(n), entry)
+      const atMost = (c, n, entry) => countsCharacters(c) ? put('maxLength', n, entry) : put('pattern', unitsPattern(0, n), entry)
       out.type = 'string'; table[`${sp}/type`] = { t: typeEntry(node, 'string', [null, 1, true, {}]), l: len }
       // zod runs a length check on anything that has a length, a string or
       // not, and words the default message by what it was given.
@@ -231,12 +240,12 @@ export function planZod (schema) {
         if (d.check === 'length_equals') { if (d.length >= 1) len.push([0, d.length, rank, 'too_small', ...origins(d.length - 1, (i) => i.code === 'too_small' && i.exact === true, 'length')]); len.push([1, d.length, rank, 'too_big', ...origins(d.length + 1, (i) => i.code === 'too_big' && i.exact === true, 'length')]) }
         if (d.check === 'custom') { refine(d, rank, ip, def); return }
         if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, rank === lastCheck0); return }
-        if (d.check === 'min_length') { if (d.minimum < 1) return; put('minLength', d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
-        else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); put('maxLength', d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
+        if (d.check === 'min_length') { if (d.minimum < 1) return; atLeast(c, d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
+        else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); atMost(c, d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
         else if (d.check === 'length_equals') {
           if (d.length > 100000) no('a very long length')
-          if (d.length >= 1) put('minLength', d.length, [rank, ...one(node, 'a'.repeat(d.length - 1), (i) => i.code === 'too_small' && i.exact === true, 'length')])
-          put('maxLength', d.length, [rank, ...one(node, 'a'.repeat(d.length + 1), (i) => i.code === 'too_big' && i.exact === true, 'length')])
+          if (d.length >= 1) atLeast(c, d.length, [rank, ...one(node, 'a'.repeat(d.length - 1), (i) => i.code === 'too_small' && i.exact === true, 'length')])
+          atMost(c, d.length, [rank, ...one(node, 'a'.repeat(d.length + 1), (i) => i.code === 'too_big' && i.exact === true, 'length')])
         } else if (d.check === 'string_format' && patternRefusal(c, d) === null) {
           const bad = ['', ' ', '\u0000', 'x', '@', '0', 'A', '~', 'a b'].find((s) => !d.pattern.test(s))
           if (bad === undefined) no('a pattern no probe breaks')
@@ -280,7 +289,7 @@ export function planZod (schema) {
       if (checks.length) no(`a check on ${def.type}() is not carried`)
     } else if (def.type === 'enum' || def.type === 'literal') {
       if (checks.length) no('a check on an enum')
-      const values = def.type === 'enum' ? Object.values(def.entries) : def.values
+      const values = [...node._zod.values]
       if (!values.every((v) => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean')) no('an enum value that is not a string, number or boolean')
       out.enum = values
       const probes = [null, '\u0000 not a member', -0.123456789, {}].map((p) => issuesOf(node, p))
@@ -291,7 +300,7 @@ export function planZod (schema) {
       if (el._zod.def.type === 'optional') no('an array of optional items is not carried')
       out.type = 'array'; here.a = 1
       const len = []
-      table[`${sp}/type`] = { t: typeEntry(node, 'array', [null, 1, true, {}]), l: len, s: 1 }
+      table[`${sp}/type`] = { t: typeEntry(node, 'array', [null, 1, true, {}]), l: len, s: (def.checks || []).every((c) => c._zod.def.check === 'custom' || countsCharacters(c)) ? 2 : 1 }
       // A length check also runs on a string or anything else with a length.
       const origins = (n, pick, what) => [one(node, 'a'.repeat(n), pick, what), one(node, { length: n }, pick, what)].map((x) => x[1])
       const filled = (n) => new Array(n).fill(null)
@@ -394,6 +403,9 @@ export function zodFor (file, source, kind) {
 
 // A value of each kind a form can hand a field, and values that pass a leaf.
 const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x', 'abc123', 'user_name', 'Abcdef1!', 'Passw0rd!', '123456', '1234567890', '42', ' 7 ', '1e3', '2024-01-01', 'https://example.com', '+15555550100', '  ab ', ' A@B.CO ', 'ABC', 'Stra\u00dfe', 'abcdefghijklmnopqrstuvwxyz0123456789', 'a@b.co', 'A1b2c3d4', '12345', '123e4567-e89b-42d3-a456-426614174000', 0, 1, -1, 0.5, 17, 18, 100, 1e9, 2 ** 60, NaN, Infinity, true, false, [], ['a'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], {}, { length: 1 }, { length: 99 }, new Date(0)]
+// Texts about as long as a bound, in characters and in code units: an emoji is
+// one character and two units, and zod counted units before it counted characters.
+const longAs = (n) => !Number.isInteger(n) || n < 0 || n > 10000 ? [] : [...new Set([n - 1, n, n + 1].filter((k) => k >= 0).flatMap((k) => ['a'.repeat(k), '\u{1f600}'.repeat(k), '\u{1f600}'.repeat(k >> 1) + 'a'.repeat(k & 1)]))]
 // An object that is not a plain one is written with what it inherits, so a
 // prototype an answer should not have is a difference like any other.
 const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefined' : typeof v === 'number' && !Number.isFinite(v) ? '\u0000' + String(v) : v !== null && typeof v === 'object' && !Array.isArray(v) && k !== '\u0000proto' && Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null ? { '\u0000proto': Object.getPrototypeOf(v), ...v } : v)
@@ -405,7 +417,7 @@ const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefin
 // check compiled from plan.json with plain errors.
 export function selfCheck (schema, plan, validate, parse = false) {
   const rt = plan.kinds && plan.kinds.number ? RT_EARLIER : RT
-  const leaves = []; const arrays = []; const objects = []
+  const leaves = []; const arrays = []; const objects = []; const bounds = []
   const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) { if (k === '__proto__') Object.defineProperty(o, k, { value: copyOf(d[k]), enumerable: true, writable: true, configurable: true }); else o[k] = copyOf(d[k]) } return o }
   const good = (node, ip) => {
     let def = node._zod.def; let optional = false
@@ -419,10 +431,10 @@ export function selfCheck (schema, plan, validate, parse = false) {
       const min = bound('min_length') || 0; const max = bound('max_length')
       const n = Math.max(min, Math.min(2, max === undefined ? 2 : max))
       if (n > 50) throw new ZodRefused('an array that needs many items')
-      const before = [leaves.length, arrays.length, objects.length]
+      const before = [leaves.length, arrays.length, objects.length, bounds.length]
       const item = good(def.element, ip.concat(0))
       // An array that has to be empty has no first item to vary.
-      if (n === 0) { leaves.length = before[0]; arrays.length = before[1]; objects.length = before[2] }
+      if (n === 0) { leaves.length = before[0]; arrays.length = before[1]; objects.length = before[2]; bounds.length = before[3] }
       arrays.push({ ip, item, n, min, max })
       return Array.from({ length: n }, () => copyOf(item))
     }
@@ -430,6 +442,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
     const ok = candidates.find((c) => c !== undefined && node.safeParse(c).success)
     if (ok === undefined && !optional) throw new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`)
     leaves.push(ip)
+    if (def.type === 'string') { const l = (def.checks || []).map((c) => c._zod.def).flatMap((d) => longAs(d.check === 'min_length' ? d.minimum : d.check === 'max_length' ? d.maximum : d.check === 'length_equals' ? d.length : -1)); if (l.length) bounds.push([ip, l]) }
     return ok
   }
   const base = good(schema, [])
@@ -445,6 +458,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
   // safeParse is handed anything, not only what a form holds.
   if (parse) docs.push(undefined, null, 'a', '', 0, 1, NaN, true, false, [], [base], new Date(0), Object.assign(Object.create({ inherited: 1 }), copy(base)))
   for (const ip of leaves) { docs.push(set(base, ip, undefined, true)); for (const v of POOL) docs.push(set(base, ip, v, false)) }
+  for (const [ip, l] of bounds) for (const v of l) docs.push(set(base, ip, v, false))
   // A value of the pool in the first item of an array that is also one short
   // of its minimum: what zod says about the item decides whether it still
   // says the array is short.
