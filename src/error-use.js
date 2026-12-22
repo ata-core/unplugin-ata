@@ -51,6 +51,13 @@ export const readsOnlyIssueFields = (calls, scan, zod) => {
   return follows(calls, scan, { fields: new Set(['code', 'path', 'message']), result: new Set(['success', 'data']), list: 'issues', holder: 'error', zod, flat }) ? flat : null
 }
 export const readsOnlyPlainFields = (calls, scan) => follows(calls, scan, ATA)
+// The fields of a plain error the file reads, in the order an error has them,
+// or null where some use of an error is not one this file knows. The walk
+// answers true only when it has followed every use, so the list is complete.
+export const plainFieldsRead = (calls, scan) => {
+  const seen = new Set()
+  return follows(calls, scan, { ...ATA, seen }) ? [...PLAIN_FIELDS].filter((k) => seen.has(k)) : null
+}
 // Whether every error is read through instancePath and message alone, which
 // is all a module of the nodes form gives (ata-validator/ir nodeModule).
 export const readsOnlyNodeFields = (calls, scan) => follows(calls, scan, { fields: new Set(['instancePath', 'message']), result: RESULT_FIELDS, list: 'errors', holder: null })
@@ -59,7 +66,8 @@ export const readsOnlyNodeFields = (calls, scan) => follows(calls, scan, { field
 export const readsOnlyValid = (calls, scan) => follows(calls, scan, { fields: new Set(), result: new Set(['valid']), list: null, holder: null })
 
 function follows(calls, scan, shape) {
-  const PLAIN_FIELDS = shape.fields; const RESULT_FIELDS = shape.result
+  const RESULT_FIELDS = shape.result
+  const isField = (k) => shape.fields.has(k) && (shape.seen === undefined || !!shape.seen.add(k))
   const scopes = new Map()
   const scopeOf = (node) => { let n = node.__parent; while (n && !isFunction(n) && n.type !== 'Program') n = n.__parent; return n || null }
   // The references to `name`, declared at `at`, or null where the name is
@@ -81,7 +89,7 @@ function follows(calls, scan, shape) {
     if (prop.type !== 'ObjectProperty' || prop.computed || prop.key.type !== 'Identifier' || !allowed(prop.key.name)) return false
     return onValue(prop.key.name, prop.value)
   })
-  const errorPattern = (p) => pattern(p, (k) => PLAIN_FIELDS.has(k), () => true)
+  const errorPattern = (p) => pattern(p, isField, () => true)
   const constOf = (decl) => decl.__parent && decl.__parent.type === 'VariableDeclaration' && decl.__parent.kind === 'const'
   const through = (n) => { let p = n.__parent; while (p && (p.type === 'TSNonNullExpression' || p.type === 'TSAsExpression' || p.type === 'TSSatisfiesExpression')) { n = p; p = p.__parent } return [n, p] }
 
@@ -89,7 +97,7 @@ function follows(calls, scan, shape) {
   const error = (node0) => {
     const [node, p] = through(node0)
     if (!p) return false
-    if (isMember(p) && p.object === node) { const k = named(p); return k !== null && PLAIN_FIELDS.has(k) && !written(p) }
+    if (isMember(p) && p.object === node) { const k = named(p); return k !== null && isField(k) && !written(p) }
     if (p.type === 'VariableDeclarator' && p.init === node && constOf(p)) {
       if (p.id.type === 'Identifier') return all(p.id.name, p, error)
       if (p.id.type === 'ObjectPattern') return errorPattern(p.id)

@@ -65,7 +65,7 @@ import zlib from 'node:zlib'
 import { createRequire } from 'node:module'
 import { parse } from '@babel/parser'
 import MagicString from 'magic-string'
-import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid, readsOnlyNodeFields } from './error-use.js'
+import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid, readsOnlyNodeFields } from './error-use.js'
 import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
@@ -1652,8 +1652,8 @@ function rewrite(code, id, ata, options) {
   //   { only: 'isValid' }  the verdict alone, for a validator only asked for
   //                        it (placeIR);
   //   { fields }           with plain errors, only the error fields the code
-  //                        the build writes reads (the resolver, the zod
-  //                        runtime), beside both exports.
+  //                        reads: the file's own, the resolver's or the zod
+  //                        runtime's, beside both exports.
   // `only: 'validate'` is not asked for: on a five-property form its
   // procedure answered a valid document more slowly than the verdict first
   // (plain errors 71.26 against 79.17 ns, rich 83.28 against 88.29, medians
@@ -2140,9 +2140,11 @@ function rewrite(code, id, ata, options) {
         // the IR's own fill declines (on SchemaStore 0.56 of the time on the
         // 22 schemas it changes, slower on none).
         // The verdict alone for a validator only asked isValidObject() or read
-        // through `valid` alone. The error fields stay: what a file reads of
-        // each error is not followed here.
-        const use = callsOnly || validOnly ? { only: 'isValid' } : null
+        // through `valid` alone. With plain errors whose every use is
+        // followed, the fields the file reads and no other (keyword where it
+        // only counts them: an error is an object with something in it).
+        const read = !callsOnly && !validOnly && opts.richErrors === false && errorFields !== 'all' && binding.validateCalls.length > 0 ? plainFieldsRead(binding.validateCalls, scan) : null
+        const use = callsOnly || validOnly ? { only: 'isValid' } : read ? { fields: read.length > 0 ? read : ['keyword'] } : null
         // The nodes form gives each error's instancePath and message and
         // nothing else: a call site that reads more, or hands its results to
         // code the build does not follow, keeps the written module.
