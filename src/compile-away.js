@@ -69,7 +69,7 @@ import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyS
 import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
-import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
+import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1858,7 +1858,10 @@ function rewrite(code, id, ata, options) {
       // module with no zod in it is not a schema to report on.
       const zodModule = !!ctx && ctx.zods.length > 0
       let from = null
-      if (src) {
+      // A name a refine reads that the file declares twice could be either.
+      const twice = src ? src.copied.find((n) => declared.get(n) !== 1) : undefined
+      if (twice !== undefined) why.why = `a refine reads \`${twice}\`, which the file declares more than once`
+      else if (src) {
         let z = zHere
         let same = !zodFile.zod || zHere !== null
         for (const m of ctx ? ctx.zods : []) {
@@ -1871,7 +1874,7 @@ function rewrite(code, id, ata, options) {
         else {
           const imp = name !== null && !zodFile.consts.has(name) ? src.imports.find((x) => x.name === name) : null
           const zodNames = new Set([...(zodFile.zod ? [zodFile.zod.local] : []), ...(ctx ? ctx.zods.map((m) => m.local) : [])])
-          from = { z, local: zodFile.zod ? zodFile.zod.local : null, zodNames, text: src.text, names: src.names, imp: imp || null, parts: src.imports.filter((x) => x !== imp) }
+          from = { z, local: zodFile.zod ? zodFile.zod.local : null, zodNames, text: src.text, names: src.names, copied: src.copied, imp: imp || null, parts: src.imports.filter((x) => x !== imp) }
         }
       }
       return from ? { from } : {
@@ -1993,11 +1996,11 @@ function rewrite(code, id, ata, options) {
       // A refine's function as it is written, and one that calls zod as a
       // function of the names it reads zod by, given the file's zod.
       const fnsOf = (fns) => `[${fns.map((fn) => {
-        const text = String(fn)
-        const reads = closesOver(text)
-        if (reads.length === 0) return `(${text})`
+        const text = fnText(fn)
+        const reads = closesOver(String(fn))
+        if (reads.length === 0) return text
         zodBound = true
-        return `((${reads.join(', ')}) => (${text}))(${reads.map(() => '__ataZod').join(', ')})`
+        return `((${reads.join(', ')}) => ${text})(${reads.map(() => '__ataZod').join(', ')})`
       }).join(', ')}]`
       for (const f of take) {
         const index = modules.length

@@ -298,16 +298,16 @@ describe('zodResolver compiled away: a build', () => {
       { tags: ['a', 'b', 'c', 'd'], lines: [{ sku: 'ABC', qty: 1 }] }, { tags: 'ab', lines: { length: 0 } }, { tags: [1, undefined, 'ok'], lines: [null] }, {},
     ]) for (const o of OPTS) assert.equal(show(await mod.resolver(clone(d), undefined, o)), show(await real(clone(d), undefined, o)), `on ${show(d)}`)
   })
-  it('carries a refine whose function reads only its argument, and keeps one that reads more', async () => {
+  it('carries a refine whose function reads its argument, and one that reads a list of the file', async () => {
     const SRC = `z.object({ password: z.string().min(8, 'Too short'), confirm: z.string() }).refine((v) => v.password === v.confirm, { message: 'Passwords differ', path: ['confirm'] })`
     const { text, mod } = await build('refine.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nconst passwords = ${SRC}\nexport const resolver = zodResolver(passwords)\n`)
     assert.match(text, /__ataZodResolver/)
     assert.doesNotMatch(text, HAS_ZOD, 'zod is still in the bundle')
     const real = zodResolver(new Function('z', `return ${SRC}`)(z))
     for (const d of [{ password: 'longenough', confirm: 'longenough' }, { password: 'longenough', confirm: 'other' }, { password: 'short', confirm: 'x' }, { password: 5, confirm: 5 }, {}]) for (const o of OPTS) assert.equal(show(await mod.resolver(clone(d), undefined, o)), show(await real(clone(d), undefined, o)), `on ${show(d)}`)
-    const kept = await build('refine-outside.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nconst banned = ['root']\nconst form = z.object({ name: z.string().refine((v) => !banned.includes(v)) })\nexport const resolver = zodResolver(form)\n`)
-    assert.doesNotMatch(kept.text, /__ataZodResolver/)
-    assert.match(kept.text, HAS_ZOD)
+    const held = await build('refine-outside.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nconst banned = ['root']\nconst form = z.object({ name: z.string().refine((v) => !banned.includes(v)) })\nexport const resolver = zodResolver(form)\n`)
+    assert.match(held.text, /__ataZodResolver/)
+    assert.doesNotMatch(held.text, HAS_ZOD, 'zod is still in the bundle')
   })
   it('reads a schema declared inside the component, where it is made of zod alone', async () => {
     const { text, mod } = await build('inside.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nexport function useResolver() {\n  const formSchema = z.object({\n  ${FIELDS}\n  })\n  return zodResolver(formSchema)\n}\nexport function useOther(t) {\n  const other = z.object({ name: z.string().min(2, t('short')) })\n  return zodResolver(other)\n}\n`)
@@ -356,8 +356,8 @@ describe('zodResolver compiled away: a build', () => {
     assert.doesNotMatch(used.text, HAS_ZOD, 'zod is still in the bundle')
     assert.equal(used.mod.max, 7)
     for (const [name, source, others, why] of [
-      ['cross-fn.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { make } from './fn'\nconst formSchema = z.object({ a: make() })\nexport const resolver = zodResolver(formSchema)\n`, { 'fn.ts': `import { z } from 'zod'\nexport const make = () => z.string()\n` }, /has a function in it/],
-      ['cross-hook.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { useSchema } from './hook'\nexport const f = () => zodResolver(z.object({ a: useSchema }))\n`, { 'hook.ts': `import { z } from 'zod'\nexport function useSchema () { return z.string() }\n` }, /`useSchema` is not a constant `\.\/hook` exports/],
+      ['cross-fn.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { make } from './fn'\nconst formSchema = z.object({ a: make() })\nexport const resolver = zodResolver(formSchema)\n`, { 'fn.ts': `import { z } from 'zod'\nexport const make = ({ min } = {}) => z.string()\n` }, /has a function in it/],
+      ['cross-hook.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { useSchema } from './hook'\nexport const f = () => zodResolver(z.object({ a: useSchema }))\n`, { 'hook.ts': `import { z } from 'zod'\nexport function useSchema () { return z.string() }\n` }, /could not be built here/],
       ['cross-loop.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { a } from './loop-a'\nexport const resolver = zodResolver(z.object({ a }))\n`, { 'loop-a.ts': `import { b } from './loop-b'\nexport const a = b\n`, 'loop-b.ts': `import { a } from './loop-a'\nexport const b = a\n` }, /is made of itself/],
       ['cross-missing.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { gone } from './nowhere'\nexport const resolver = zodResolver(z.object({ a: gone }))\n`, {}, /was not found among the project's files/],
       ['cross-package.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { appendErrors } from 'react-hook-form'\nexport const resolver = zodResolver(z.object({ a: z.string().max(appendErrors.length) }))\n`, {}, /was not found among the project's files/],
@@ -373,7 +373,7 @@ describe('zodResolver compiled away: a build', () => {
   it('leaves the call where the imported schema is also used as a value, or its module builds it with a function', async () => {
     for (const [name, source, others] of [
       ['imports-used.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { formSchema } from './schemas-c.js'\nexport const resolver = zodResolver(formSchema)\nexport const parse = (v) => formSchema.safeParse(v)\n`, { 'schemas-c.js': SCHEMAS.replace(/export type[^\n]*\n/, '') }],
-      ['imports-fn.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { formSchema } from './schemas-e.js'\nexport const resolver = zodResolver(formSchema)\n`, { 'schemas-e.js': `import { z } from 'zod'\nconst make = () => z.object({ a: z.string() })\nexport const formSchema = make()\n` }],
+      ['imports-fn.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { formSchema } from './schemas-e.js'\nexport const resolver = zodResolver(formSchema)\n`, { 'schemas-e.js': `import { z } from 'zod'\nconst make = () => { let s = z.object({ a: z.string() }); return s }\nexport const formSchema = make()\n` }],
     ]) {
       const { text } = await build(name, source, others)
       assert.doesNotMatch(text, /__ataZodResolver/, `${name}: the call was replaced`)

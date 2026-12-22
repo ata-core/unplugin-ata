@@ -171,6 +171,17 @@ describe('safeParse compiled away: a build', () => {
     await esbuild.build({ absWorkingDir: root, entryPoints: ['page.ts'], bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'silent', plugins: [esbuildPlugin({ verify: false, logger, ...options })] })
     return { text: await fs.readFile(out, 'utf8'), mod: await import(pathToFileURL(out).href), log: kept }
   }
+  // The same page with zod, bundled without the plugin.
+  const zodOf = async (source, others = {}) => {
+    const esbuild = await import('esbuild')
+    const root = path.join(dir, 'z' + n++)
+    await fs.mkdir(root, { recursive: true })
+    for (const [name, text] of Object.entries(others)) await fs.writeFile(path.join(root, name), text)
+    await fs.writeFile(path.join(root, 'page.ts'), source)
+    const out = path.join(root, 'dist', 'page.out.mjs')
+    await esbuild.build({ absWorkingDir: root, entryPoints: ['page.ts'], bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'silent' })
+    return { text: await fs.readFile(out, 'utf8'), mod: await import(pathToFileURL(out).href) }
+  }
   const HAS_ZOD = /ZodError|_zod\b/
   const real = (src) => new Function('z', `return ${src}`)(z)
   const sameAs = (check, schema, docs = DOCS) => { for (const d of docs) assert.equal(show(check(clone(d))), show(read(schema.safeParse(clone(d)))), `on ${show(d)}`) }
@@ -372,21 +383,72 @@ export const e = (d: unknown) => schema.safeParse(d).error?.issues.map((i) => i.
     assert.doesNotMatch(three.text, /__ataZSchema/)
     assert.ok(three.log.some((l) => /form\.safeParse\(\): a refine calls zod \(`zod`\), and this file has no import of zod to hand it/.test(l)), three.log.join('\n'))
   })
-  it('still refuses a refine that reads a value from outside, through a cast, a default or an annotation too', async () => {
-    for (const [decl, fn, name] of [
-      ['const LIMIT = 3', '(v) => v.length < LIMIT', 'LIMIT'],
-      ['function short (v: string) { return v.length < 3 }', '(v) => short(v)', 'short'],
-      ['const limit: unknown = 3', '(v) => v.length < (limit as number)', 'limit'],
-      ['const LIMIT = 3', '(v, lim = LIMIT) => v.length < lim', 'LIMIT'],
-      ['const Max = 3\ntype Max = number', '(v: string, n: Max = 0) => v.length + n < Max', 'Max'],
-      ['const z2 = { ok: (v: string) => v.length < 3 }', '(v) => z2.ok(v)', 'z2'],
+  // What a refine reads of its module goes with it: constants, functions and
+  // what those read, from the file or from a module it imports them from.
+  const page = (head, fn) => `import { z } from 'zod'\n${head}\nconst schema = z.object({ a: z.string().refine(${fn}) })\nexport const f = ${READ}\n`
+  const AS = ['', 'a', 'ab', 'abc', 'abcd', 'root', 'admin', 'A1', '2024-01-01', null, 5].map((a) => ({ a }))
+  it('carries a refine with the constants and functions it reads', async () => {
+    for (const [decl, fn, others] of [
+      ['const LIMIT = 3', '(v) => v.length < LIMIT'],
+      ['function short (v: string): boolean { return v.length < 3 }', '(v) => short(v)'],
+      ['const short = (v: string) => v.length < 3', 'short'],
+      ['const limit: unknown = 3', '(v) => v.length < (limit as number)'],
+      ['const LIMIT = 3', '(v, lim = LIMIT) => v.length < 3'],
+      ['const z2 = { ok: (v: string) => v.length < 3 }', '(v) => z2.ok(v)'],
+      ['const DAY = 24 * 60\nconst WEEK = 7 * DAY\nconst far = (n: number) => n < WEEK\nfunction ok (v: string) { return far(v.length) && !banned.has(v) }\nconst more = [\'admin\']\nconst banned = new Set<string>([\'root\', ...more])', 'ok'],
+      ['const even = (n: number): boolean => n === 0 || odd(n - 1)\nconst odd = (n: number): boolean => n !== 0 && even(n - 1)', '(v) => even(v.length)'],
+      ["import { banned, ok as fine } from './rules'", '(v) => fine(v) && !banned.includes(v as never)', { 'rules.ts': "export { banned } from './list'\nimport { MAX } from './list'\nconst own = /^[a-z]+$/\nexport function ok (v: string) { return own.test(v) && v.length < MAX }\n", 'list.ts': "export const banned = ['root', 'admin'] as const\nexport const MAX = 5\n" }],
     ]) {
-      const src = `import { z } from 'zod'\n${decl}\nconst schema = z.object({ a: z.string().refine(${fn}) })\nexport const f = (d: unknown) => schema.safeParse(d).success\n`
-      const { text, log } = await build(src)
-      assert.doesNotMatch(text, /__ataZSchema/, src)
-      assert.match(text, HAS_ZOD, src)
-      assert.ok(log.some((l) => new RegExp(`schema\\.safeParse\\(\\): a refine reads \`${name}\` from outside its own argument`).test(l)), `${src}\n${log.join('\n')}`)
+      const { text, mod, log } = await build(page(decl, fn), others)
+      assert.match(text, /__ataZSchema\(/, `${decl}\n${log.join('\n')}`)
+      assert.doesNotMatch(text, HAS_ZOD, decl)
+      const real = await zodOf(page(decl, fn), others)
+      assert.doesNotMatch(real.text, /__ataZSchema\(/)
+      for (const d of AS) assert.equal(show(mod.f(clone(d))), show(real.mod.f(clone(d))), `${decl} on ${show(d)}`)
     }
+  })
+  it('refuses a refine that reads something the page could see otherwise', async () => {
+    for (const [decl, fn, why, others] of [
+      ['let LIMIT = 3', '(v) => v.length < LIMIT', /reads `LIMIT` from outside/],
+      ['const LIMIT = Date.now()', '(v) => v.length < LIMIT', /reads `LIMIT` from outside/],
+      ['const LIMIT = Math.random()', '(v) => v.length < LIMIT', /reads `LIMIT` from outside/],
+      ['const c = { n: 3 }\nexport const more = () => { c.n++ }', '(v) => v.length < c.n', /changes after declaring/],
+      ['const list = [\'a\']\nexport const more = (v: string) => list.push(v)', '(v) => list.includes(v)', /changes after declaring/],
+      ['const list = [\'a\']\nexport const more = (g: any) => g(list)', '(v) => list.includes(v)', /other code could change/],
+      ['const o = { list: [\'a\'] }\nconst same = o.list\nsame.push(\'ab\')', '(v) => o.list.includes(v)', /other code could change/],
+      ['export const list = [\'a\']', '(v) => list.includes(v)', /other code could change/],
+      ['const re = /a/g', '(v) => re.test(v)', /keeps a position/],
+      ['const fmt = async (v: string) => v', '(v) => !!fmt(v)', /async function/],
+      ['const URL = { ok: (v: string) => v === \'a\' }', '(v) => URL.ok(v)', /global name/],
+      ['const say = () => t', '(v) => v === say()', /reads `t` from outside/],
+      ["import { list } from './l'", '(v) => list.includes(v)', /other code could change/, { 'l.ts': "export const list = ['a']\n" }],
+    ]) {
+      const { text, log } = await build(page(decl, fn), others)
+      assert.doesNotMatch(text, /__ataZSchema\(/, decl)
+      assert.ok(log.some((l) => why.test(l)), `${decl}\n${log.join('\n')}`)
+    }
+  })
+  it('hands a refine after url() what zod hands it', async () => {
+    const http = "(v) => { seen(v); try { const { protocol } = new URL(v); return protocol === 'http:' || protocol === 'https:' } catch { return false } }"
+    const src = (u) => `import { z } from 'zod'\nconst seen = (v: string) => v\nconst own = (v: string) => v === v.trim() && !v.includes('\\n')\nconst schema = z.object({ a: ${u}.refine(${http}, { message: 'http only' }).refine(own, 'untrimmed') }).refine((o) => o.a.length < 30, 'long')\nexport const f = ${READ}\n`
+    for (const u of ['z.string().url()', 'z.url()', "z.string().min(3, 'short').url({ message: 'no', abort: true })"]) {
+      const { text, mod, log } = await build(src(u))
+      assert.match(text, /__ataZSchema\(/, log.join('\n')); assert.doesNotMatch(text, HAS_ZOD)
+      const real = await zodOf(src(u))
+      for (const a of ['https://a.co', ' https://a.co ', 'https://a\n.co', 'file:///x', ' ftp://a.co\t', 'x', ' x ', '', 'https://a.co/' + 'b'.repeat(30), 5, null, undefined]) assert.equal(show(mod.f({ a })), show(real.mod.f({ a })), `${u} on ${show(a)}`)
+    }
+  })
+  it('reads a schema made by a function of the project', async () => {
+    const src = `import { z } from 'zod'\nconst file = <T extends string>(provider: T) => z.object({ provider: z.literal(provider), url: z.string().min(2) })\nfunction named (n: number) { const s = z.string().max(n); return s }\nconst schema = file('a').extend({ a: named(3).refine((v) => v !== 'ab') })\nexport const f = ${READ}\n`
+    const { text, mod, log } = await build(src)
+    assert.match(text, /__ataZSchema\(/, log.join('\n')); assert.doesNotMatch(text, HAS_ZOD)
+    const real = await zodOf(src)
+    for (const d of [{ provider: 'a', url: 'xx', a: 'a' }, { provider: 'b', url: 'x', a: 'abcd' }, { provider: 'a', url: 'xx', a: 'ab' }, {}, null]) assert.equal(show(mod.f(clone(d))), show(real.mod.f(clone(d))))
+    // A refine that reads the function's own parameter is a closure.
+    const own = await build(`import { z } from 'zod'\nconst under = (n: number) => z.string().refine((v) => v.length < n)\nconst schema = z.object({ a: under(3) })\nexport const f = ${READ}\n`)
+    assert.doesNotMatch(own.text, /__ataZSchema\(/); assert.ok(own.log.some((l) => /reads `n` from outside/.test(l)), own.log.join('\n'))
+  })
+  it('refuses a cast that would change what a refine says once it is cut', async () => {
     // A cast at the end of a line, then a line that opens with a
     // parenthesis: two statements in TypeScript, a call once the cast is
     // cut. Here that would turn zod's rejection into an acceptance.

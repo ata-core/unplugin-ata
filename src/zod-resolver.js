@@ -29,8 +29,8 @@
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { parseExpression } from '@babel/parser'
-import { closesOver } from './zod.js'
-import { patternRefusal, urlCheckText } from './zod-exact.js'
+import { closesOver, GLOBALS } from './zod.js'
+import { patternRefusal, urlCheckText, urlValueText } from './zod-exact.js'
 
 export const ZOD_RESOLVERS = '@hookform/resolvers/zod'
 const RT_TEXT = fs.readFileSync(new URL('./zod-resolver-rt.js', import.meta.url), 'utf8')
@@ -123,10 +123,16 @@ export function planZod (schema, opts = {}) {
   // (src/zod-exact.js carries it in the `zod` option, where the verdict is
   // what is compared), and normalize hands back the parser's own text:
   // neither is carried here.
+  // A refine after url() is handed that value where the text is a URL, and
+  // the text as it came where it is not.
+  const urls = new Set()
+  const AFTER_URL = `(f) => { const url = ${urlCheckText({})}; const value = ${urlValueText({})}; return (v) => f(url(v) ? value(v) : v) }`
+  const afterUrl = (fn) => { const held = new Function(`return (${AFTER_URL})`)()(fn); const text = `(${AFTER_URL})(${fnText(fn)})`; held.toString = () => text; return held }
   const URL_CHECK = new Function(`return (${urlCheckText({})})`)()
   const url = (d, rank, ip, here, last) => {
     if ('normalize' in d || 'hostname' in d || 'protocol' in d) no('url() with normalize, hostname or protocol is not carried')
-    if (!last) no('a check written after url() is not carried (url() rewrites the value it passes)')
+    if (!last) no('a check other than refine() written after url() is not carried (url() rewrites the value it passes)')
+    urls.add(ip)
     const [code, message] = one(node0(ip), 'not a url', (i) => i.code === 'invalid_format' && i.format === 'url', 'url')
     refines.push([ip, rank, fns.push(URL_CHECK) - 1, message, '', d.abort ? 1 : 0, code])
     here.x = (here.x || []).concat(4); rewrites = true
@@ -147,7 +153,7 @@ export function planZod (schema, opts = {}) {
     }
     if (!Array.isArray(d.path || []) || (d.path || []).some((x) => typeof x !== 'string' && typeof x !== 'number')) no('a refine with a path that is not names and indexes is not carried')
     if ((d.path || []).some((x) => typeof x === 'number')) indexed = true
-    refines.push([ip, rank, fns.push(d.fn) - 1, message, (d.path || []).map((x) => '/' + esc(String(x))).join(''), d.abort ? 1 : 0])
+    refines.push([ip, rank, fns.push(urls.has(ip) ? afterUrl(d.fn) : d.fn) - 1, message, (d.path || []).map((x) => '/' + esc(String(x))).join(''), d.abort ? 1 : 0])
   }
   // A refusal names the field it is about, as the form names it.
   const walk = (node, sp, ip) => {
@@ -228,8 +234,7 @@ export function planZod (schema, opts = {}) {
       if (post.length) { here.x = post; rewrites = true }
       // z.email() and the like: the format is the schema itself and is
       // checked before its checks.
-      const lastCheck0 = checks.length - 1
-      if (def.check === 'string_format' && def.format === 'url' && !(def.pattern instanceof RegExp)) url(def, -0.5, ip, here, checks.length === 0)
+      if (def.check === 'string_format' && def.format === 'url' && !(def.pattern instanceof RegExp)) url(def, -0.5, ip, here, checks.every((c) => c._zod.def.check === 'custom'))
       else if (def.check === 'string_format') {
         const refusal = patternRefusal(node, def)
         if (refusal) no(refusal)
@@ -244,7 +249,7 @@ export function planZod (schema, opts = {}) {
         if (d.check === 'max_length') len.push([1, d.maximum, rank, 'too_big', ...origins(d.maximum + 1, (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')])
         if (d.check === 'length_equals') { if (d.length >= 1) len.push([0, d.length, rank, 'too_small', ...origins(d.length - 1, (i) => i.code === 'too_small' && i.exact === true, 'length')]); len.push([1, d.length, rank, 'too_big', ...origins(d.length + 1, (i) => i.code === 'too_big' && i.exact === true, 'length')]) }
         if (d.check === 'custom') { refine(d, rank, ip, def); return }
-        if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, rank === lastCheck0); return }
+        if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, checks.slice(rank + 1).every((x) => x._zod.def.check === 'custom')); return }
         if (d.check === 'min_length') { if (d.minimum < 1) return; put('minLength', d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
         else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); put('maxLength', d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
         else if (d.check === 'length_equals') {
@@ -637,17 +642,32 @@ const isName = (n, up) => {
 // (`import { z }`, `import * as z` or `import z`, alone in its statement),
 // zodResolver by name, the top-level `const x = ...` statements of one
 // declarator, and the names the file exports them under.
+// Methods that change what they are called on, and the functions of Object and
+// Reflect that change their first argument.
+const WRITES = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'add', 'delete', 'set', 'clear', 'compile'])
+const WRITERS = new Set(['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf', 'set', 'deleteProperty'])
 export function readZodFile (ast, needResolver = true) {
   let zod = null; let resolver = null
   const consts = new Map(); const exports = new Map()
+  // Every name the top of the file binds, however it does.
+  const bound = new Set()
   // What the file imports by name as a value, and what it hands on from
   // other modules without naming it (`export { x } from`, `export * from`).
   const imports = new Map(); const reexports = { named: new Map(), star: [] }
   const one = (stmt, decl, exported) => {
+    if (decl.type === 'FunctionDeclaration' && decl.id) {
+      consts.set(decl.id.name, { stmt, init: decl, exported })
+      if (exported) exports.set(decl.id.name, decl.id.name)
+      return
+    }
     if (decl.type !== 'VariableDeclaration' || decl.kind !== 'const' || decl.declarations.length !== 1 || decl.declarations[0].id.type !== 'Identifier' || !decl.declarations[0].init) return
     const name = decl.declarations[0].id.name
     consts.set(name, { stmt, init: decl.declarations[0].init, exported })
     if (exported) exports.set(name, name)
+  }
+  for (const st of ast.program.body) {
+    const d = (st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration') && st.declaration ? st.declaration : st
+    if (d.type === 'ImportDeclaration' && d.importKind !== 'type') for (const sp of d.specifiers) { if (sp.importKind !== 'type') bound.add(sp.local.name) } else if (d.type === 'VariableDeclaration') { for (const x of d.declarations) walk(x.id, (n) => { if (n.type === 'Identifier') bound.add(n.name) }) } else if (d.id && d.id.name && !d.type.startsWith('TS')) bound.add(d.id.name)
   }
   for (const stmt of ast.program.body) {
     if (stmt.type === 'ImportDeclaration' && stmt.importKind !== 'type') {
@@ -659,7 +679,7 @@ export function readZodFile (ast, needResolver = true) {
         const kind = sp.type === 'ImportNamespaceSpecifier' ? 'namespace' : sp.type === 'ImportDefaultSpecifier' ? 'default' : sp.importKind !== 'type' && (sp.imported.name || sp.imported.value) === 'z' ? 'named' : null
         if (kind) zod = { stmt, local: sp.local.name, kind, source: stmt.source.value }
       }
-    } else if (stmt.type === 'VariableDeclaration') one(stmt, stmt, false)
+    } else if (stmt.type === 'VariableDeclaration' || stmt.type === 'FunctionDeclaration') one(stmt, stmt, false)
     else if (stmt.type === 'ExportNamedDeclaration' && stmt.exportKind !== 'type') {
       if (stmt.declaration) one(stmt, stmt.declaration, true)
       else if (!stmt.source) { for (const sp of stmt.specifiers) if (sp.type === 'ExportSpecifier' && sp.exportKind !== 'type' && sp.local.type === 'Identifier') { exports.set(sp.exported.name || sp.exported.value, sp.local.name); const c = consts.get(sp.local.name); if (c) c.exported = true } }
@@ -676,9 +696,44 @@ export function readZodFile (ast, needResolver = true) {
     const name = n.declarations[0].id.name
     if (!consts.has(name)) consts.set(name, { stmt: n, init: n.declarations[0].init, exported: false, local: true })
   })
+  // Names the file writes to after they are declared: a copy of one could
+  // hold another value than the original.
+  const written = new Set()
+  const rootOf = (n) => { while (n && (n.type === 'MemberExpression' || n.type === 'TSNonNullExpression' || n.type === 'TSAsExpression')) n = n.type === 'MemberExpression' ? n.object : n.expression; return n && n.type === 'Identifier' ? n.name : null }
+  const target = (n) => {
+    if (!n) return
+    if (n.type === 'ObjectPattern') n.properties.forEach((q) => target(q.type === 'RestElement' ? q.argument : q.value))
+    else if (n.type === 'ArrayPattern') n.elements.forEach(target)
+    else if (n.type === 'AssignmentPattern') target(n.left)
+    else if (n.type === 'RestElement') target(n.argument)
+    else { const r = rootOf(n); if (r) written.add(r) }
+  }
+  walk(ast.program, (n) => {
+    if (n.type === 'AssignmentExpression' || n.type === 'ForOfStatement' || n.type === 'ForInStatement') target(n.left)
+    else if (n.type === 'UpdateExpression' || (n.type === 'UnaryExpression' && n.operator === 'delete')) target(n.argument)
+    else if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression') {
+      const m = n.callee
+      if (m.computed) target(m.object)
+      else if (WRITES.has(m.property.name)) target(m.object)
+      if (m.object.type === 'Identifier' && (m.object.name === 'Object' || m.object.name === 'Reflect') && !m.computed && WRITERS.has(m.property.name)) target(n.arguments[0])
+    }
+  })
+  // Names that stand somewhere the file could hand their value on: anything
+  // but reading a member, spreading, looping over or giving it to zod.
+  const handed = new Set()
+  walk(ast.program, (n, up) => {
+    if (n.type !== 'Identifier' || !up || !isName(n, up)) return
+    // The value of a member is handed on like the whole (`const l = o.list`).
+    while ((up[0].type === 'MemberExpression' || up[0].type === 'OptionalMemberExpression') && up[1] === 'object' && up[2]) up = up[2]
+    const [p, k] = up
+    if (k === 'id' || p.type.startsWith('TS') || p.type === 'ExportSpecifier' || p.type === 'ImportSpecifier') return
+    if (p.type === 'SpreadElement' || (p.type === 'ForOfStatement' && k === 'right') || p.type === 'BinaryExpression' || p.type === 'UnaryExpression' || p.type === 'TemplateLiteral') return
+    if ((p.type === 'CallExpression' || p.type === 'OptionalCallExpression') && (k === 'callee' || (zod && rootOf(p.callee.type === 'MemberExpression' ? p.callee.object : null) === zod.local))) return
+    handed.add(n.name)
+  })
   // `export { x }` written before the constant it names.
   for (const local of exports.values()) { const c = consts.get(local); if (c) c.exported = true }
-  return resolver || !needResolver ? { zod, resolver, consts, exports, imports, reexports } : null
+  return resolver || !needResolver ? { zod, resolver, consts, exports, imports, reexports, written, handed, bound } : null
 }
 
 // A module a schema takes a part from, read as text and never run: its zod
@@ -728,7 +783,7 @@ function eraseTypes (fn, code, cuts) {
   // line, then `(v)` on the next, is two statements in TypeScript and a call
   // once the cast is gone. The cut text has to read as the same tree as the
   // written one without its types, or it is refused.
-  if (shapeOf(js) !== shapeOf(fn)) return false
+  if (shapeOf(js) !== shapeOf(fn.type === 'FunctionDeclaration' ? { ...fn, type: 'FunctionExpression' } : fn)) return false
   cuts.push(...mine)
   return true
 }
@@ -748,6 +803,117 @@ function shapeOf (n) {
   return out + '}'
 }
 
+const uncast = (n) => { while (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression') n = n.expression; return n }
+// Whether a constant's value can be changed in place; one that is another
+// name's value or a choice between two may be.
+const holds = (n) => /^(?:ArrayExpression|ObjectExpression|NewExpression|Identifier|MemberExpression|ConditionalExpression|LogicalExpression|RegExpLiteral)$/.test(uncast(n).type)
+const frozen = (n) => uncast(n).type !== 'NewExpression' && n.type === 'TSAsExpression' && n.typeAnnotation.type === 'TSTypeReference' && n.typeAnnotation.typeName.name === 'const' || (n.type === 'TSSatisfiesExpression' && frozen(n.expression))
+const isFn = (n) => /^(?:(?:Arrow)?FunctionExpression|FunctionDeclaration)$/.test(n.type)
+// The text of a node with ranges cut from it, or put in: [from, to, text].
+const edited = (node, code, cuts) => {
+  cuts.sort((a, b) => a[0] - b[0])
+  let text = ''; let at = node.start
+  for (const [from, to, put] of cuts) { if (from < at) continue; text += code.slice(at, from) + (put || ''); at = to }
+  return text + code.slice(at, node.end)
+}
+// A refine's function that reads constants and functions of its module is
+// written with copies of them, as a function whose own text holds all it
+// reads. `fnText` gives the text for the page, which makes the copies once.
+const HELD = ['(...__ataA) => (() => {\n', '\n})()(...__ataA)']
+export const fnText = (fn) => { const t = String(fn); return t.startsWith(HELD[0]) && t.endsWith(HELD[1]) ? t.slice('(...__ataA) => '.length, -'(...__ataA)'.length) : `(${t})` }
+
+// The declarations a function needs beside it: `names` as read in the module
+// `info`, each a function, or a constant made of literals, patterns, lists
+// and objects of them, sets, and other such names. Anything that could differ
+// from the original on the page is refused: a call, a name written to after
+// its declaration, a pattern that keeps a position, zod, a name from outside.
+function helpersOf (names, info, code, ctx, fail, used) {
+  const order = []; const seen = new Set()
+  const need = (nm) => {
+    if (seen.has(nm)) return true
+    seen.add(nm)
+    if (info.written.has(nm)) return fail(`a refine reads \`${nm}\`, which its module changes after declaring it`)
+    const c = info.consts.get(nm)
+    if (!c) {
+      const imp = ctx && info.imports.get(nm)
+      if (!imp) return fail(`a refine reads \`${nm}\` from outside its own argument, which the build does not carry`)
+      const text = importedHelper(imp.source, imp.imported, ctx, fail)
+      if (!text) return false
+      if (used) used.imports.push({ name: nm, stmt: imp.stmt, sp: imp.sp })
+      order.push(`const ${nm} = ${text};`)
+      return true
+    }
+    // A list, an object or a set is copied as it is written, so nothing may
+    // be able to change the original later: it is `as const`, or it stays in
+    // its module and is only read there.
+    if (!isFn(c.init) && holds(c.init) && !frozen(c.init) && (c.exported || info.handed.has(nm))) return fail(`a refine reads \`${nm}\`, a list or an object other code could change; written \`as const\` it can be carried`)
+    if (used) used.names.push(nm)
+    const cuts = []
+    if (!(isFn(c.init) ? fnValue(c.init, cuts) : value(c.init, cuts))) return false
+    order.push(`const ${nm} = ${edited(c.init, code, cuts)};`)
+    return true
+  }
+  const fnValue = (n, cuts) => {
+    if (n.async || n.generator) return fail('a refine reads an async function or a generator, which the build does not carry')
+    const outside = readsOf(n, info, code)
+    if (outside === null) return fail('a refine reads a global name its module declares otherwise')
+    if (!eraseTypes(n, code, cuts)) return fail('a refine reads a function with TypeScript syntax the build does not take out')
+    return outside.every(need)
+  }
+  const value = (n, cuts) => {
+    if (!n) return false
+    const all = (l) => l.every((x) => value(x, cuts))
+    switch (n.type) {
+      case 'StringLiteral': case 'NumericLiteral': case 'BooleanLiteral': case 'NullLiteral': case 'BigIntLiteral': return true
+      case 'RegExpLiteral': return /[gy]/.test(n.flags) ? fail('a refine reads a pattern with the g or y flag, which keeps a position between calls') : true
+      case 'TemplateLiteral': return all(n.expressions)
+      case 'UnaryExpression': return n.operator !== 'delete' && value(n.argument, cuts)
+      case 'BinaryExpression': case 'LogicalExpression': return n.left.type !== 'PrivateName' && all([n.left, n.right])
+      case 'ConditionalExpression': return all([n.test, n.consequent, n.alternate])
+      case 'ArrayExpression': return all(n.elements)
+      case 'SpreadElement': case 'ParenthesizedExpression': return value(n.argument || n.expression, cuts)
+      case 'ObjectExpression': return n.properties.every((q) => q.type === 'SpreadElement' ? value(q.argument, cuts) : q.type === 'ObjectProperty' && !q.computed && (q.key.name || q.key.value) !== '__proto__' && value(q.value, cuts))
+      case 'TSAsExpression': case 'TSSatisfiesExpression': case 'TSNonNullExpression': cuts.push([n.expression.end, n.end]); return value(n.expression, cuts)
+      case 'MemberExpression': return !n.computed && n.property.type === 'Identifier' && !/^(?:constructor|prototype|__proto__)$/.test(n.property.name) && value(n.object, cuts)
+      case 'NewExpression': return n.callee.type === 'Identifier' && (n.callee.name === 'Set' || n.callee.name === 'Map') && !declares(info, n.callee.name) && (n.typeParameters ? (cuts.push([n.typeParameters.start, n.typeParameters.end]), true) : true) && all(n.arguments)
+      case 'Identifier': return n.name === 'undefined' || n.name === 'NaN' || n.name === 'Infinity' || need(n.name)
+      case 'ArrowFunctionExpression': case 'FunctionExpression': return fnValue(n, cuts)
+      default: return false
+    }
+  }
+  for (const nm of names) if (!need(nm)) return fail(`a refine reads \`${nm}\` from outside its own argument, which the build does not carry`) || null
+  return order.join('\n')
+}
+const declares = (info, name) => info.consts.has(name) || info.imports.has(name) || info.bound.has(name)
+// The names a function reads from outside it, or null where one of them is a
+// platform name (`Map`, `URL`) that the module gives another meaning.
+function readsOf (n, info, code, allow = null) {
+  const text = code.slice(n.start, n.end)
+  for (const g of GLOBALS) if (declares(info, g) && new RegExp(`\\b${g}\\b`).test(text)) return null
+  return closesOver(text, allow)
+}
+// A helper another module exports, as an expression that holds what it reads.
+function importedHelper (source, exported, ctx, fail) {
+  if (ctx.depth >= 8) return fail('a refine reads through more modules than the build follows')
+  const file = ctx.resolve(source, ctx.file)
+  const mod = file && ctx.read(file)
+  if (!mod) return fail(`a refine reads \`${exported}\` of \`${source}\`, which was not found among the project's files`)
+  const key = file + '\u0000fn\u0000' + exported
+  if (ctx.stack.has(key)) return fail(`\`${exported}\` of \`${source}\` is made of itself`)
+  const inner = { ...ctx, file, depth: ctx.depth + 1 }
+  const local = mod.exports.get(exported)
+  if (local === undefined) {
+    const re = mod.reexports.named.get(exported)
+    if (re) return importedHelper(re.source, re.imported, inner, fail)
+    for (const star of mod.reexports.star) { const hit = importedHelper(star, exported, inner, () => false); if (hit) return hit }
+    return fail(`a refine reads \`${exported}\` of \`${source}\`, which is not a constant or a function it exports`)
+  }
+  ctx.stack.add(key)
+  const text = helpersOf([local], mod, mod.code, inner, fail, null)
+  ctx.stack.delete(key)
+  return text ? `(() => {\n${text}\nreturn ${local};\n})()` : null
+}
+
 // The source that builds the schema `name` stands for, as the body of a
 // function of zod's local name, with the constants it is made of before it;
 // null where it names anything else (a value from outside, a function, a
@@ -760,28 +926,58 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
   const order = []; const seen = new Set()
   const fail = (why) => { if (out.why === undefined) out.why = why; return false }
   const zLocal = info.zod ? info.zod.local : null
+  const helpers = { names: [], imports: [] }
   // The source of a constant without the TypeScript that only says what it
   // is: `as const`, `as T`, `satisfies T` and `!` are cut from the text.
   const textOf = (node) => {
     const cuts = []
-    const ok = readable(node, cuts)
-    if (!ok) return null
-    cuts.sort((a, b) => a[0] - b[0])
-    let text = ''; let at = node.start
-    for (const [from, to] of cuts) { if (from < at) continue; text += code.slice(at, from); at = to }
-    return text + code.slice(at, node.end)
+    // A function of the file the schema is made by (`const config = (kind) =>
+    // z.object({ kind: z.literal(kind) })`): its parameters are names of its
+    // own, and its body is read as any other part of the schema.
+    if (isFn(node)) {
+      const own = factory(node, cuts)
+      return own && readable(node.body, cuts, own) ? edited(node, code, cuts) : null
+    }
+    return readable(node, cuts) ? edited(node, code, cuts) : null
   }
-  const readable = (node, cuts) => {
+  const FUNCTION = 'the schema has a function in it (a refine, a transform or a message function), which the build does not carry'
+  const factory = (fn, cuts) => {
+    const own = new Set(fn.params.map((q) => q.type === 'Identifier' && !q.optional ? q.name : null))
+    if (fn.async || fn.generator || own.has(null)) return fail(FUNCTION)
+    if (fn.body.type === 'BlockStatement') {
+      for (const [i, st] of fn.body.body.entries()) {
+        const last = i === fn.body.body.length - 1
+        if (last ? st.type !== 'ReturnStatement' || !st.argument : st.type !== 'VariableDeclaration' || st.kind !== 'const' || st.declarations.some((d) => d.id.type !== 'Identifier' || !d.init)) return fail(FUNCTION)
+        if (!last) for (const d of st.declarations) { own.add(d.id.name); if (d.id.typeAnnotation) cuts.push([d.id.typeAnnotation.start, d.id.typeAnnotation.end]) }
+      }
+      if (!fn.body.body.length) return fail(FUNCTION)
+    }
+    for (const x of [fn.typeParameters, fn.returnType, ...fn.params.map((q) => q.typeAnnotation)]) if (x) cuts.push([x.start, x.end])
+    return own
+  }
+  // A function refine() is given, by name or written there, with what it
+  // reads of its module.
+  const held = (n, cuts, own) => {
+    const named = n.type === 'Identifier'
+    const allow = zLocal ? new Set([zLocal]) : null
+    const reads = named ? [n.name] : readsOf(n, info, code, allow)
+    if (reads === null) return fail('a refine reads a global name its module declares otherwise')
+    if (reads.some((x) => own.has(x))) return fail(`a refine reads \`${reads.find((x) => own.has(x))}\` from outside its own argument, which the build does not carry`)
+    if (!named && !reads.length) return eraseTypes(n, code, cuts) || fail('the schema has TypeScript syntax in a refine the build does not take out (only casts, `!` and annotations are)')
+    const more = helpersOf(reads, info, code, ctx, fail, helpers)
+    if (!more) return false
+    cuts.push([n.start, n.start, `${HELD[0]}${more}\nreturn (`])
+    if (!named && !eraseTypes(n, code, cuts)) return fail('the schema has TypeScript syntax in a refine the build does not take out (only casts, `!` and annotations are)')
+    cuts.push([n.end, n.end, `);${HELD[1]}`])
+    return true
+  }
+  const readable = (node, cuts, own = new Set()) => {
     let ok = true
     const visitNode = (n, up) => {
       if (!ok) return false
-      // A function is read where it is what refine() is given and reads
-      // nothing but its own argument; its body is not walked.
-      if (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && up[0].callee.property.name === 'refine') {
-        // zod's own name is read where the build hands the function zod.
-        const outside = closesOver(code.slice(n.start, n.end), zLocal ? new Set([zLocal]) : null)
-        if (outside.length) { ok = fail(`a refine reads ${outside.map((x) => '`' + x + '`').join(', ')} from outside its own argument, which the build does not carry`); return false }
-        if (!eraseTypes(n, code, cuts)) ok = fail('the schema has TypeScript syntax in a refine the build does not take out (only casts, `!` and annotations are)')
+      // The function refine() is given; its body is not walked.
+      if ((n.type === 'Identifier' || (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator)) && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && up[0].callee.property.name === 'refine') {
+        if (!held(n, cuts, own)) ok = false
         return false
       }
       // A cast says nothing at run time: the expression under it is read,
@@ -792,11 +988,11 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
         walk(n.expression, visitNode)
         return false
       }
-      if (n.type.startsWith('TS') || n.type.startsWith('JSX') || /Function|Class|Await|Yield|Assignment|Update|New|This|Import|TaggedTemplate|Sequence/.test(n.type)) { ok = fail(/Function/.test(n.type) ? 'the schema has a function in it (a refine, a transform or a message function), which the build does not carry' : n.type.startsWith('TS') ? 'the schema has TypeScript syntax in it (a type argument)' : `the schema has a ${n.type} in it, which the build does not read`); return }
+      if (n.type.startsWith('TS') || n.type.startsWith('JSX') || /Function|Class|Await|Yield|Assignment|Update|New|This|Import|TaggedTemplate|Sequence/.test(n.type)) { ok = fail(/Function/.test(n.type) ? FUNCTION : n.type.startsWith('TS') ? 'the schema has TypeScript syntax in it (a type argument)' : `the schema has a ${n.type} in it, which the build does not read`); return }
       // Nothing but zod's own methods by name: no computed member, and none
       // of the names that reach a function constructor.
       if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && (n.computed || /^(?:constructor|prototype|__proto__|call|apply|bind)$/.test(n.property.name))) { ok = fail('the schema reads a member the build does not follow'); return }
-      if (n.type === 'Identifier' && isName(n, up) && n.name !== zLocal && n.name !== 'undefined') {
+      if (n.type === 'Identifier' && isName(n, up) && n.name !== zLocal && n.name !== 'undefined' && !own.has(n.name)) {
         if (!info.consts.has(n.name) && !(ctx && info.imports && info.imports.has(n.name))) ok = fail(`the schema uses \`${n.name}\`, which is not zod, a constant of the file or a constant imported by name (a prop, a translation function and the like cannot be read)`)
         else if (!visit(n.name)) ok = false
       }
@@ -827,7 +1023,8 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
   // A name, or the expression written in the call itself.
   let last
   if (typeof name === 'string') { if (!visit(name)) return null; last = `return ${name};` } else { const text = textOf(name); if (text === null) return null; last = `return (${text});` }
-  return { names: order.filter((o) => !o.imp).map((o) => o.name), imports: order.filter((o) => o.imp).map((o) => ({ name: o.name, stmt: o.imp.stmt, sp: o.imp.sp })), text: order.map((o) => o.text).join('') + last }
+  // `copied`: what the refines read of this file, which stays where it is.
+  return { names: order.filter((o) => !o.imp).map((o) => o.name), copied: [...helpers.names, ...helpers.imports.map((x) => x.name)], imports: [...order.filter((o) => o.imp).map((o) => ({ name: o.name, stmt: o.imp.stmt, sp: o.imp.sp })), ...helpers.imports.filter((x) => !order.some((o) => o.name === x.name))], text: order.map((o) => o.text).join('') + last }
 }
 
 // The source of what a module exports under `exported`, as the body of a
