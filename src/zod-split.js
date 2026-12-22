@@ -64,7 +64,8 @@ function fixedValue (x, kind, schema, name) {
 export function fixedExport (code, name, next) {
   const ast = readModule(code)
   if (!ast) return false
-  const pure = new Set(pureSchemas(ast).map(([, x]) => x))
+  // An object with schemas in it is one other code could change.
+  const pure = new Set(pureSchemas(ast).filter((p) => !p[2]).map(([, x]) => x))
   const all = new Set(); const decls = new Map(); const from = new Map(); let local = null
   for (const st of ast.program.body) {
     writes(st, all)
@@ -109,7 +110,7 @@ export function splitModule (code, file, ask) {
   const directives = (ast.program.directives || []).map((d) => d.value.value)
   if (directives.includes('use server')) return null
   const ts = /\.[cm]?tsx?$/.test(file)
-  const pure = new Set(pureSchemas(ast).map(([, x]) => x))
+  const pure = new Set(pureSchemas(ast, ask.schema).map(([, x]) => x))
   const imports = []; const units = []; const order = []; const locals = new Map(); const exported = []
   for (const st of ast.program.body) {
     if (st.type === 'ImportDeclaration') {

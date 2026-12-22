@@ -77,7 +77,7 @@ describe('parse() in a build for a page', () => {
 
   it('leaves the call where the error is asked for what only zod gives, or the schema is used otherwise', async () => {
     await left({ 'app/pick.tsx': PICK.replace('tier.parse(v)', '{ try { return tier.parse(v) } catch (e: any) { return e.flatten() } }') })
-    await left({ 'app/pick.tsx': PICK.replace('tier.parse(v)', '[tier.parse(v), tier.options]') })
+    await left({ 'app/pick.tsx': PICK.replace('tier.parse(v)', '[tier.parse(v), tier.options, tier]') })
     await left({ 'app/pick.tsx': PICK.replace('tier.parse(v)', '[v].map(tier.parse)') })
     await left({ 'app/pick.tsx': PICK.replace(/tier/g, 'other') })
   })

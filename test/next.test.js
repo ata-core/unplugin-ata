@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 
 import withAta from '../src/next.js'
 
+const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+
 const require = createRequire(import.meta.url)
 const loader = require('../src/turbopack.cjs')
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -48,8 +50,8 @@ describe('withAta', () => {
     try {
       const [page, rest] = at('16.0.0')
       assert.equal(page.condition, 'browser'); assert.deepEqual(rest.condition, { not: 'browser' })
-      assert.deepEqual(page.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root), ataPage: true })
-      assert.deepEqual(rest.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root) })
+      assert.deepEqual(page.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root), ataPlugin: VERSION, ataPage: true })
+      assert.deepEqual(rest.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root), ataPlugin: VERSION })
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
   it('refuses to overwrite a rule of the same pattern', () => {

@@ -12,7 +12,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createUnplugin } from 'unplugin'
-import { markPure } from './zod-pure.js'
+import { markPure, schemaExports } from './zod-pure.js'
+import { readsForPage } from './zod-reads.js'
 import { envForPage, mayHoldEnv } from './zod-env.js'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { moduleParts, usedOf, zodReach, nameNeedsZod, loadsNothing, withoutEffects, packageFiles } from './zod-reach.js'
@@ -287,7 +288,7 @@ export const unpluginFactory = (userOptions = {}) => {
       known.set(f, { mtime: stat.mtimeMs, out })
       try {
         if (SOURCE.test(f) && stat.size <= 1 << 20) {
-          const source = fs.readFileSync(f, 'utf8'); let text = source
+          const written = fs.readFileSync(f, 'utf8'); const source = (page && !f.split(/[\\/]/).includes('node_modules') && plainOf(f, written, hook)?.code) || written; let text = source
           if (page && !f.split(/[\\/]/).includes('node_modules')) { const e = envFor(text, f, api, zodOptions); if (e && e.code !== undefined) text = e.code }
           if (SITE_FILE(text, zodOptions.zodSafeParse, throws) && !f.split(/[\\/]/).includes('node_modules')) {
             try { const r = compileAway(text, f, api, { ...zodOptions, zodParse: throws, sharedErrors: false }); if (r) text = r.code } catch {}
@@ -299,13 +300,90 @@ export const unpluginFactory = (userOptions = {}) => {
             // otherwise (pureOf in transform).
             const marks = text === source && userOptions.zodPure !== false && !targetsNode(hook) && hooks.transformInclude(f)
             let parts
-            out = { source, text, zod: r.zod, server: r.server, s: r.s, files: filesOf(r, f), get parts () { return parts === undefined ? (parts = moduleParts(text, marks)) : parts } }
+            out = { source, text, zod: r.zod, server: r.server, s: r.s, files: filesOf(r, f), get parts () { return parts === undefined ? (parts = moduleParts(text, marks, (s, n) => isSchema(s, n, f))) : parts } }
           }
         }
       } catch { out = null }
       known.set(f, { mtime: stat.mtimeMs, out })
       return out
     }
+  }
+  // Whether what a module exports under a name is a zod schema that only
+  // building it made (src/zod-pure.js).
+  const isSchema = (spec, name, from, seen = new Set()) => {
+    const to = fileOf(spec, from); const key = to + '\0' + name
+    if (!to || !SOURCE.test(to) || seen.has(key) || to.split(/[\\/]/).includes('node_modules')) return false
+    seen.add(key)
+    let stat; try { stat = fs.statSync(to) } catch { return false }
+    if (!session.schemaFiles) session.schemaFiles = new Map()
+    let had = session.schemaFiles.get(to)
+    if (!had || had.mtime !== stat.mtimeMs) {
+      let code = ''; try { if (stat.size <= 1 << 20) code = fs.readFileSync(to, 'utf8') } catch {}
+      had = { mtime: stat.mtimeMs, ...schemaExports(code, (s, n) => isSchema(s, n, to, seen)) }
+      // An answer cut short by a cycle is not kept.
+      if (seen.size === 1) session.schemaFiles.set(to, had)
+    }
+    const x = had.out.get(name)
+    return x === true || (x ? isSchema(x[0], x[1], to, seen) : had.stars.some((s) => isSchema(s, name, to, seen)))
+  }
+  // A module as it is written, read for whether loading it does anything:
+  // the same answer in every process of a build, whatever was read before.
+  const asWritten = (f) => {
+    let stat; try { stat = fs.statSync(f) } catch { return null }
+    if (!session.written) session.written = new Map()
+    const had = session.written.get(f)
+    if (had && had.mtime === stat.mtimeMs) return had.out
+    let out = null
+    try {
+      const code = SOURCE.test(f) && stat.size <= 1 << 20 ? fs.readFileSync(f, 'utf8') : null
+      const r = code === null ? null : runtimeImports(code, f)
+      if (r) out = { server: r.server, s: r.s, parts: moduleParts(code, true, (s, n) => isSchema(s, n, f)) }
+    } catch {}
+    session.written.set(f, { mtime: stat.mtimeMs, out })
+    return out
+  }
+  // The modules of the project by what they import, from the build's scan,
+  // and from there into the packages of the same workspace, which lie outside
+  // the folder the build runs in. null for a module nothing led to.
+  const importersOf = (to) => {
+    if (!session.scannedSources) return null
+    if (!session.importers) {
+      session.importers = new Map(); const known = new Map()
+      const all = new Map(session.scannedSources.imports)
+      for (const [f, i] of all) for (const s of new Set([...i.s, ...i.d])) {
+        if (ZOD_IMPORT.test(s)) continue
+        const key = path.dirname(f) + '\0' + s
+        if (!known.has(key)) known.set(key, fileOf(s, f))
+        const t = known.get(key)
+        if (!t || t.split(/[\\/]/).includes('node_modules')) continue
+        // A Map gives what is added to it while it is walked.
+        if (!all.has(t)) { let code = ''; try { if (SOURCE.test(t) && fs.statSync(t).size <= 1 << 20) code = fs.readFileSync(t, 'utf8') } catch {} all.set(t, importsOf(code)) }
+        if (!session.importers.has(t)) session.importers.set(t, new Map())
+        const m = session.importers.get(t); if (!m.has(f)) m.set(f, new Set()); m.get(f).add(s)
+      }
+    }
+    const had = session.importers.get(to)
+    return had ? [...had] : null
+  }
+  // The plain values a file reads of zod constants, written as they are
+  // (src/zod-reads.js), in a production build for a page.
+  const plainOf = (file, code, hook) => {
+    if (userOptions.zodPure === false || userOptions.compileAway === false || !pageOnly(hook)) return null
+    if (hook && typeof hook.target === 'string' ? hook.production !== true : session.compiler ? session.compiler.options.mode !== 'production' : session.viteServe === true) return null
+    if (!session.plainReads) session.plainReads = new Map()
+    const had = session.plainReads.get(file)
+    if (had && had.code === code) return had.out
+    let out = null
+    try {
+      out = readsForPage(code, file, {
+        resolve: fileOf,
+        text: (f) => { try { return fs.readFileSync(f, 'utf8') } catch { return null } },
+        inert: (f) => loadsNothing(f, asWritten, fileOf, withoutEffects),
+        importers: importersOf,
+      })
+    } catch { out = null }
+    session.plainReads.set(file, { code, out })
+    return out
   }
   // Whether transform may write a file again beyond marking its schemas; such
   // a file is never written in two as well.
@@ -344,6 +422,7 @@ export const unpluginFactory = (userOptions = {}) => {
       return fixedExport(x.source, name, (s, n) => fixed(s, n, to, seen))
     }
     const splitText = (text, f) => mayRewrite(text) ? null : splitModule(text, f, {
+      schema: (s, name) => isSchema(s, name, f),
       fixed: (s, name) => fixed(s, name, f),
         needs: (s, name) => { if (ZOD_IMPORT.test(s)) return true; const to = fileOf(s, f); return to !== null && needs(to, name) },
         run: (s) => {
@@ -520,9 +599,9 @@ export const unpluginFactory = (userOptions = {}) => {
 
   // A module of zod schemas, its unused ones left for the bundler to drop
   // (src/zod-pure.js); a server build has no page to keep small.
-  const pureOf = (code, hook) => {
+  const pureOf = (code, hook, file) => {
     if (userOptions.zodPure === false || targetsNode(hook)) return null
-    const r = markPure(code)
+    const r = markPure(code, (s, n) => isSchema(s, n, file))
     return r ? { code: r.code, map: r.map } : null
   }
 
@@ -547,6 +626,8 @@ export const unpluginFactory = (userOptions = {}) => {
     const facts = factsFor(hook, cachedApi(session, await session.api()), zodOptionsFor(await session.api()))
     const pages = pageParts(facts)
     const at = path.resolve(file)
+    const plain = rewritten ? null : plainOf(at, code, hook)
+    if (plain) { code = plain.code; for (const f of plain.files) depend(f) }
     // Importers were pointed at the part by the file as it is on disk. Text
     // that comes otherwise, through another loader, has to give the same
     // names, or a declaration would be missing or be there twice.
@@ -568,6 +649,86 @@ export const unpluginFactory = (userOptions = {}) => {
     const told = new Set()
     for (const f of queue) { if (f !== at) depend(f); for (const p of packageFiles(f)) if (!told.has(p)) { told.add(p); depend(p) } }
     return { code: out ? out.code : text, map: from ? from.map : null, split: from !== null, same: !out && !from }
+  }
+  // The transform, once the plain reads of a file are written.
+  async function rest (code, id, hook) {
+    // Vite's name for what it builds: `client`, `ssr`, or a Worker's own.
+    if (this && this.environment && this.environment.name) hook = { ...hook, environment: this.environment.name }
+    if (mayHoldEnv(code) && userOptions.zodEnv !== false) {
+      if (session.ready) await session.ready
+      const api = await session.api()
+      if (api.compiledModuleFor && pageOnly(hook)) {
+        const file = id.split('?')[0]
+        const watch = this && typeof this.addWatchFile === 'function' ? (f) => { try { this.addWatchFile(f) } catch {} } : undefined
+        const e = envFor(code, file, cachedApi(session, api), { resolveImport: byPaths(), ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }, watch)
+        if (e && e.code !== undefined) { session.envs.set(path.resolve(file), null); return { code: e.code, map: e.map } }
+        if (e) session.envs.set(path.resolve(file), { line: e.line, why: e.why })
+      }
+    }
+    const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
+    const mayThrow = typeof userOptions.ataDir === 'string' && mayCallParse(code)
+    if (!mayRewrite(code) && !mayThrow) return pureOf(code, hook, id.split('?')[0])
+    // Whether zod is configured as a whole is known once this is over.
+    if (session.ready) await session.ready
+    const throws = mayThrow && throwsOn(hook)
+    if (!mayRewrite(code) && !throws) return pureOf(code, hook, id.split('?')[0])
+    // A module a schema's parts were read from is a dependency of this
+    // file the bundler no longer sees once the import has left it: it is
+    // named to the bundler, so a change to it rebuilds this file in a
+    // watch or dev build.
+    const watchFile = this && typeof this.addWatchFile === 'function' ? (f) => { try { this.addWatchFile(f) } catch {} } : undefined
+    // Known only once the build's scan for a zod locale has run.
+    const parseOn = mayParse && session.zodConfigured === false
+    const api = await session.api()
+    if (!api.compiledModuleFor) {
+      // Only a caller who asked for it hears that it could not happen; on
+      // by default, an older ata-validator just keeps the runtime.
+      if (userOptions.compileAway === true && !session.warnedCompileAway) {
+        session.warnedCompileAway = true
+        session.logger?.warn?.('[unplugin-ata] compileAway needs ata-validator 1.36.0 or later; nothing was replaced')
+      }
+      return null
+    }
+    const file = id.split('?')[0]
+    const scanned = session.sharedDecision !== undefined && session.scanned && session.scanned.has(path.resolve(file))
+    // `schemaOf<T>()` needs the TypeScript checker, loaded once here; the
+    // generator is only looked for in a file that names the call.
+    if (code.includes('schemaOf')) await session.typeSchemas.ready()
+    const kept = []
+    // Under the ahead-of-time compile the compiled modules are virtual .js
+    // modules (see compile-away.js, `virtual`), served by load() below.
+    const virtual = session.onePass ? (src) => { const id = `ata-compiled:${session.virtual.size}.js`; session.virtual.set(id, src); return id } : undefined
+    const coreOut = {}
+    // The ata-validator copy this file resolves, where the build is for a
+    // browser and that copy has the 2.0 entries: asked which options its
+    // Validator refuses, for the report.
+    let pageAta = null
+    if (targetsBrowser(hook)) { try { pageAta = await featureCoreFor(file) } catch { pageAta = null } }
+    // The 2.0 browser and worker entry, where the copy the file resolves
+    // has it: the pieces the file's validators need are registered there,
+    // in every build but one known to be for Node (as IDNA2008 below; on
+    // the Node entry the imports are harmless), and under the Vite dev
+    // server too, whose dependency optimizer hands the CommonJS pieces to
+    // the page through its interop, beside the entry they register on.
+    let webEntry = null
+    if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
+    const nodesOn = session.nodesFiles instanceof Set && session.nodesFiles.has(path.resolve(file)) && nodesWanted(hook)
+    const tableOn = !nodesOn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
+    // What a module below this file is read with (zodStaysFor): the zod
+    // rewrites as the build applies them to any file.
+    const zodOptions = zodOptionsFor(api)
+    const zodStays = SITE_FILE(code, parseOn, throws) && (zodOptions.zodResolver || parseOn || throws) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
+    const standalone = !!session.standalone && session.standalone === realFile(file)
+    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+    if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
+    // A file the build rewrote runs what the plugin's ata-validator wrote on
+    // the ata-validator the file resolves: the build stops where their
+    // versions differ (src/feature-core.js ataMismatch).
+    if (out) { const differs = ataMismatch(file, api); if (differs !== null) throw new Error(differs) }
+    const unread = webEntry && coreOut.unread ? coreOut.unread : []
+    const refused = webEntry && coreOut.refused ? coreOut.refused : []
+    if (out || kept.length || unread.length || refused.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null, web: !!coreOut.web, unread, refused })
+    return out ? { code: out.code, map: out.map } : pureOf(code, hook, file)
   }
   const hooks = {
     name: 'unplugin-ata',
@@ -609,6 +770,8 @@ export const unpluginFactory = (userOptions = {}) => {
       session.zodFacts = null
       session.pageSplits = null
       session.pageForms = null
+      session.importers = null
+      session.plainReads = null
       const resolved = (ids) => ids.map((id) => path.resolve(id))
       if (userOptions.compileAway !== false && (userOptions.sharedErrors === undefined || userOptions.sharedErrors === 'auto')) {
         const api = await session.api()
@@ -695,83 +858,16 @@ export const unpluginFactory = (userOptions = {}) => {
 
     async transform(code, id, hook) {
       if (userOptions.compileAway === false) return registerOnly(code, id, hook)
-      // Vite's name for what it builds: `client`, `ssr`, or a Worker's own.
-      if (this && this.environment && this.environment.name) hook = { ...hook, environment: this.environment.name }
-      if (mayHoldEnv(code) && userOptions.zodEnv !== false) {
+      if (code.includes('import') && userOptions.zodPure !== false) {
+        const on = this && this.environment && this.environment.name ? { ...hook, environment: this.environment.name } : hook
         if (session.ready) await session.ready
-        const api = await session.api()
-        if (api.compiledModuleFor && pageOnly(hook)) {
-          const file = id.split('?')[0]
-          const watch = this && typeof this.addWatchFile === 'function' ? (f) => { try { this.addWatchFile(f) } catch {} } : undefined
-          const e = envFor(code, file, cachedApi(session, api), { resolveImport: byPaths(), ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }, watch)
-          if (e && e.code !== undefined) { session.envs.set(path.resolve(file), null); return { code: e.code, map: e.map } }
-          if (e) session.envs.set(path.resolve(file), { line: e.line, why: e.why })
+        const plain = plainOf(path.resolve(id.split('?')[0]), code, on)
+        if (plain) {
+          if (this && typeof this.addWatchFile === 'function') for (const f of plain.files) { try { this.addWatchFile(f) } catch {} }
+          return (await rest.call(this, plain.code, id, hook)) || { code: plain.code, map: plain.map }
         }
       }
-      const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
-      const mayThrow = typeof userOptions.ataDir === 'string' && mayCallParse(code)
-      if (!mayRewrite(code) && !mayThrow) return pureOf(code, hook)
-      // Whether zod is configured as a whole is known once this is over.
-      if (session.ready) await session.ready
-      const throws = mayThrow && throwsOn(hook)
-      if (!mayRewrite(code) && !throws) return pureOf(code, hook)
-      // A module a schema's parts were read from is a dependency of this
-      // file the bundler no longer sees once the import has left it: it is
-      // named to the bundler, so a change to it rebuilds this file in a
-      // watch or dev build.
-      const watchFile = this && typeof this.addWatchFile === 'function' ? (f) => { try { this.addWatchFile(f) } catch {} } : undefined
-      // Known only once the build's scan for a zod locale has run.
-      const parseOn = mayParse && session.zodConfigured === false
-      const api = await session.api()
-      if (!api.compiledModuleFor) {
-        // Only a caller who asked for it hears that it could not happen; on
-        // by default, an older ata-validator just keeps the runtime.
-        if (userOptions.compileAway === true && !session.warnedCompileAway) {
-          session.warnedCompileAway = true
-          session.logger?.warn?.('[unplugin-ata] compileAway needs ata-validator 1.36.0 or later; nothing was replaced')
-        }
-        return null
-      }
-      const file = id.split('?')[0]
-      const scanned = session.sharedDecision !== undefined && session.scanned && session.scanned.has(path.resolve(file))
-      // `schemaOf<T>()` needs the TypeScript checker, loaded once here; the
-      // generator is only looked for in a file that names the call.
-      if (code.includes('schemaOf')) await session.typeSchemas.ready()
-      const kept = []
-      // Under the ahead-of-time compile the compiled modules are virtual .js
-      // modules (see compile-away.js, `virtual`), served by load() below.
-      const virtual = session.onePass ? (src) => { const id = `ata-compiled:${session.virtual.size}.js`; session.virtual.set(id, src); return id } : undefined
-      const coreOut = {}
-      // The ata-validator copy this file resolves, where the build is for a
-      // browser and that copy has the 2.0 entries: asked which options its
-      // Validator refuses, for the report.
-      let pageAta = null
-      if (targetsBrowser(hook)) { try { pageAta = await featureCoreFor(file) } catch { pageAta = null } }
-      // The 2.0 browser and worker entry, where the copy the file resolves
-      // has it: the pieces the file's validators need are registered there,
-      // in every build but one known to be for Node (as IDNA2008 below; on
-      // the Node entry the imports are harmless), and under the Vite dev
-      // server too, whose dependency optimizer hands the CommonJS pieces to
-      // the page through its interop, beside the entry they register on.
-      let webEntry = null
-      if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
-      const nodesOn = session.nodesFiles instanceof Set && session.nodesFiles.has(path.resolve(file)) && nodesWanted(hook)
-      const tableOn = !nodesOn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
-      // What a module below this file is read with (zodStaysFor): the zod
-      // rewrites as the build applies them to any file.
-      const zodOptions = zodOptionsFor(api)
-      const zodStays = SITE_FILE(code, parseOn, throws) && (zodOptions.zodResolver || parseOn || throws) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
-      const standalone = !!session.standalone && session.standalone === realFile(file)
-      const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
-      if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
-      // A file the build rewrote runs what the plugin's ata-validator wrote on
-      // the ata-validator the file resolves: the build stops where their
-      // versions differ (src/feature-core.js ataMismatch).
-      if (out) { const differs = ataMismatch(file, api); if (differs !== null) throw new Error(differs) }
-      const unread = webEntry && coreOut.unread ? coreOut.unread : []
-      const refused = webEntry && coreOut.refused ? coreOut.refused : []
-      if (out || kept.length || unread.length || refused.length) session.report.set(path.resolve(file), { replaced: out ? out.replaced - (out.zod || 0) : 0, kinds: out ? out.kinds : null, kept, zod: out ? out.zod || 0 : 0, zodParse: out ? out.zodParse || 0 : 0, zodBound: !!(out && out.zodBound), core: out && out.core ? out.core : null, web: !!coreOut.web, unread, refused })
-      return out ? { code: out.code, map: out.map } : pureOf(code, hook)
+      return rest.call(this, code, id, hook)
     },
 
     // The compiled modules of an ahead-of-time build, by their virtual ids.

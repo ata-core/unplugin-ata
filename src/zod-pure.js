@@ -15,17 +15,20 @@ const EFFECT = /^(?:config|setErrorMap|register|registry|globalRegistry|meta|com
 const uncast = (n) => { while (/^(?:TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|ParenthesizedExpression)$/.test(n.type)) n = n.expression; return n }
 
 // The constants of a parsed module that only build a schema: [statement,
-// declarator].
-export function pureSchemas (ast) {
-  const zod = new Set()
+// declarator, holder], `holder` for a list or an object that has schemas in
+// it and is not one. `ask(spec, name)` says whether what another module
+// exports under a name is a schema.
+export function pureSchemas (ast, ask = null) {
+  const zod = new Set(); const taken = new Map()
   for (const st of ast.program.body) {
     if (st.type === 'ImportDeclaration') {
       for (const sp of st.specifiers) {
         if (st.importKind !== 'type' && sp.importKind !== 'type' && ZOD.test(st.source.value) && (sp.type !== 'ImportSpecifier' || (sp.imported.name || sp.imported.value) === 'z')) zod.add(sp.local.name)
+        else if (ask && st.importKind !== 'type' && sp.importKind !== 'type' && sp.type === 'ImportSpecifier') taken.set(sp.local.name, [st.source.value, sp.imported.name || sp.imported.value])
       }
     }
   }
-  if (!zod.size) return []
+  if (!zod.size && !taken.size) return []
   // Constants already found to be schemas: a call on one builds another.
   const schemas = new Set()
   // The value of an expression made of nothing but builders, literals, names
@@ -47,17 +50,40 @@ export function pureSchemas (ast) {
   }
   const builds = (n) => {
     n = uncast(n)
-    if (n.type === 'Identifier') return zod.has(n.name) || schemas.has(n.name)
+    if (n.type === 'Identifier') {
+      if (taken.has(n.name)) { const [s, i] = taken.get(n.name); taken.delete(n.name); if (ask(s, i)) schemas.add(n.name) }
+      return zod.has(n.name) || schemas.has(n.name)
+    }
     if (n.type === 'MemberExpression') return !n.computed && n.property.type === 'Identifier' && !EFFECT.test(n.property.name) && builds(n.object)
     if (n.type === 'CallExpression') return uncast(n.callee).type === 'MemberExpression' && builds(n.callee) && n.arguments.every((x) => x.type !== 'SpreadElement' && plain(x))
     return false
   }
+  // A list or an object written with a schema made in it. Nothing is called
+  // on one: a method of it may be anything.
+  const holds = (n) => {
+    n = uncast(n)
+    if (n.type !== 'ObjectExpression' && n.type !== 'ArrayExpression') return false
+    let made = false
+    const look = (x) => {
+      x = x && uncast(x)
+      if (!x) return true
+      if (x.type === 'ObjectExpression') return x.properties.every((p) => p.type === 'SpreadElement' ? uncast(p.argument).type === 'Identifier' && held.has(uncast(p.argument).name) : p.type === 'ObjectProperty' && !p.computed && look(p.value))
+      if (x.type === 'ArrayExpression') return x.elements.every((e) => !e || (e.type !== 'SpreadElement' && look(e)))
+      if (x.type === 'CallExpression') { if (!builds(x)) return false; made = true; return true }
+      return /Literal$/.test(x.type) ? plain(x) : /^(?:Identifier|ArrowFunctionExpression|FunctionExpression)$/.test(x.type)
+    }
+    return look(n) && (made || n.properties?.some((p) => p.type === 'SpreadElement'))
+  }
+  const held = new Set()
   const out = []
   for (const st of ast.program.body) {
+    if (st.type === 'ExportDefaultDeclaration') { if (holds(st.declaration)) out.push([st, { id: { type: 'Identifier', name: '*default*' }, init: st.declaration }, true]); continue }
     const d = st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st
     if (d.type !== 'VariableDeclaration' || d.kind !== 'const' || d.declare) continue
     for (const x of d.declarations) {
-      if (x.id.type !== 'Identifier' || !x.init || uncast(x.init).type !== 'CallExpression' || !builds(x.init)) continue
+      if (x.id.type !== 'Identifier' || !x.init) continue
+      if (holds(x.init)) { held.add(x.id.name); out.push([st, x, true]); continue }
+      if (uncast(x.init).type !== 'CallExpression' || !builds(x.init)) continue
       schemas.add(x.id.name)
       out.push([st, x])
     }
@@ -65,11 +91,32 @@ export function pureSchemas (ast) {
   return out
 }
 
-export function markPure (code) {
-  if (!/['"]zod(?:\/[\w/-]+)?['"]/.test(code)) return null
+// What a module exports under a name: true for a schema, [spec, name] for
+// what another module has, undefined for anything else.
+export function schemaExports (code, ask) {
+  const out = new Map(); const stars = []
+  let ast
+  try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return { out, stars } }
+  const made = new Set(pureSchemas(ast, ask).filter((x) => !x[2]).map(([, x]) => x.id.name))
+  for (const st of ast.program.body) {
+    if (st.type === 'ExportAllDeclaration' && st.exportKind !== 'type' && !st.exported) stars.push(st.source.value)
+    if (st.type !== 'ExportNamedDeclaration' || st.exportKind === 'type') continue
+    if (st.declaration && st.declaration.type === 'VariableDeclaration') for (const x of st.declaration.declarations) { if (x.id.type === 'Identifier' && made.has(x.id.name)) out.set(x.id.name, true) }
+    for (const sp of st.specifiers || []) {
+      if (sp.type !== 'ExportSpecifier' || sp.exportKind === 'type') continue
+      const local = sp.local.name || sp.local.value; const as = sp.exported.name || sp.exported.value
+      if (st.source) out.set(as, [st.source.value, local]); else if (made.has(local)) out.set(as, true)
+    }
+  }
+  return { out, stars }
+}
+
+export function markPure (code, ask = null) {
+  // A schema made of another module's needs no zod of its own.
+  if (!/['"]zod(?:\/[\w/-]+)?['"]/.test(code) && !(ask && /\bimport\b[^;]*[Ss]chema/.test(code))) return null
   let ast
   try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return null }
-  const found = pureSchemas(ast)
+  const found = pureSchemas(ast, ask)
   if (!found.length) return null
   const s = new MagicString(code)
   for (const [, x] of found) {

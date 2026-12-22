@@ -48,6 +48,7 @@ const marked = (n) => (n.leadingComments || []).some((c) => /[@#]__PURE__/.test(
 // Whether a value can be left out where nothing reads it. An operator that
 // may call a valueOf, a member that may be a getter and a call that is not
 // marked are taken to do something.
+const number = (n) => { n = uncast(n); return n.type === 'NumericLiteral' || (n.type === 'BinaryExpression' && /^(?:[-+*/%]|\*\*)$/.test(n.operator) && number(n.left) && number(n.right)) }
 export function still (n) {
   n = uncast(n)
   if (!n || LITERAL.test(n.type)) return true
@@ -55,7 +56,7 @@ export function still (n) {
     case 'Identifier': case 'ArrowFunctionExpression': case 'FunctionExpression': return true
     case 'TemplateLiteral': return n.expressions.every((x) => LITERAL.test(uncast(x).type))
     case 'UnaryExpression': return /^(?:!|typeof|void)$/.test(n.operator) ? still(n.argument) : LITERAL.test(uncast(n.argument).type)
-    case 'BinaryExpression': return /^[!=]==$/.test(n.operator) ? still(n.left) && still(n.right) : LITERAL.test(uncast(n.left).type) && LITERAL.test(uncast(n.right).type)
+    case 'BinaryExpression': return /^[!=]==$/.test(n.operator) ? still(n.left) && still(n.right) : number(n) || (LITERAL.test(uncast(n.left).type) && LITERAL.test(uncast(n.right).type))
     case 'LogicalExpression': return still(n.left) && still(n.right)
     case 'ConditionalExpression': return still(n.test) && still(n.consequent) && still(n.alternate)
     case 'ArrayExpression': return n.elements.every((x) => !x || (x.type !== 'SpreadElement' && still(x)))
@@ -71,7 +72,7 @@ export const quietClass = (c) => !c.superClass && !(c.decorators || []).length &
 // What a module declares, imports, exports and runs. `schemasLeave`: the
 // build marks this module's schemas as free of effects (src/zod-pure.js).
 // null where the text does not parse.
-export function moduleParts (code, schemasLeave) {
+export function moduleParts (code, schemasLeave, ask = null) {
   let ast
   try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return null }
   const imports = new Map(); const decls = new Map(); const exports = new Map(); const stars = []; const roots = new Set()
@@ -79,7 +80,7 @@ export function moduleParts (code, schemasLeave) {
   let whole = false
   // Whether loading it runs a statement, one that reads no name included.
   let runs = false
-  const pure = new Set(schemasLeave ? pureSchemas(ast).map(([, x]) => x) : [])
+  const pure = new Set(schemasLeave ? pureSchemas(ast, ask).flatMap(([, x]) => [x, x.init]) : [])
   const add = (name, node) => { if (!decls.has(name)) decls.set(name, new Set()); if (node) reads(node, decls.get(name)) }
   const declare = (st, out) => {
     switch (st.type) {
@@ -118,7 +119,7 @@ export function moduleParts (code, schemasLeave) {
     } else if (st.type === 'ExportDefaultDeclaration') {
       const d = st.declaration
       if (d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration') declare(d, (n) => exports.set('default', { local: n }))
-      else if (!/^TS(?!As|Satisfies|NonNull|Type|Instantiation)/.test(d.type)) { add('*default*', d); exports.set('default', { local: '*default*' }); if (!still(d)) { reads(d, roots); runs = true } }
+      else if (!/^TS(?!As|Satisfies|NonNull|Type|Instantiation)/.test(d.type)) { add('*default*', d); exports.set('default', { local: '*default*' }); if (!pure.has(d) && !still(d)) { reads(d, roots); runs = true } }
     } else declare(st, () => {})
   }
   return { imports, decls, exports, stars, roots, whole, runs, asked: new Map() }

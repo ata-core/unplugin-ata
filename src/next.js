@@ -22,7 +22,9 @@ function hasConditions () {
 export default function withAta (nextConfig = {}, options = {}) {
   // Where Next writes: a build left there by an earlier run is not source.
   if (typeof nextConfig.distDir === 'string') options = { ...options, outDir: nextConfig.distDir }
-  const loader = { loader: require.resolve('./turbopack.cjs'), options: { ...options, ataDir: process.cwd() } }
+  // The version is part of what Turbopack keeps a loader's answer by: without
+  // it a build after an update of the plugin took the ones of the build before.
+  const loader = { loader: require.resolve('./turbopack.cjs'), options: { ...options, ataDir: process.cwd(), ataPlugin: require('../package.json').version } }
   const turbopack = nextConfig.turbopack || {}
   const rules = { ...(turbopack.rules || {}) }
   const own = rules[SOURCES]

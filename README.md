@@ -589,6 +589,34 @@ A schema with `.meta()` or `.register()`, one built by another function or from 
 value that is computed, and a call that configures zod (`z.config()`),
 are left as written. `zodPure: false` turns the marks off.
 
+A list or an object made of schemas is marked the same way, and so is a schema
+made of one from another module of the project (`status.optional()`).
+
+#### One plain value of a schema
+
+A page often reads no more of a schema's module than a few strings: the names of
+an enum, or the path of a route whose object also holds the schemas of its
+answers. In a production build for a page these are written as the values they
+are, and the import leaves the file, with zod where nothing else on the page
+needs it:
+
+```tsx
+import { roleSchema } from './schema'      // z.enum(['admin', 'member'])
+import { contract } from '@acme/contract'  // { notes: { get: { method, path, responses: { 200: z.array(...) } } } }
+
+roleSchema.options.map(...)                // ["admin","member"]
+roleSchema.enum.admin                      // "admin"
+request(baseUrl, contract.notes.get)       // {"method":"GET","path":"/notes"}
+```
+
+An object is given to a function this way only where that function is in the same
+file and does nothing with it but read such values by name. A read stays as
+written where the text does not settle the value (a spread or a computed key in
+the object, a value that is called for), where loading the module does something
+else, and where a module of the project may change the value: one that assigns to
+it, exports it again or takes it whole. Changes made in a way the sources do not
+show, through a package for one, are not seen. `zodPure: false` turns this off too.
+
 #### Where zod stays on the page
 
 The compiled form takes zod out of a file. Where a module the file still
