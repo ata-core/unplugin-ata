@@ -149,7 +149,7 @@ Three more things zod does that its JSON Schema does not say are refused the sam
 
 valibot's `v.object` passes an unknown key as `z.object` does, and the page leaves it in place where valibot's output would drop it; `check` and `transform` are carried the same way, in the order of the pipe; a validation written after a transform, a `rawCheck`, `rawTransform` or `checkItems` is refused. A TypeBox schema is used as written; a kind outside the standard set, a `Transform`, a `$ref` out of the document, or a `format` registered in `FormatRegistry` (a page would pass it unchecked) is refused by path.
 
-Measured on three event schemas, one of them a union of objects, esbuild minified, gzip level 9, ata-validator 1.63.1, zod 4.6.7: the page carries 3.9 KB with the compiled validators and 93.0 KB with zod; one schema alone is 1.1 KB. The same four-field event schema in TypeBox 0.34.52: 1.1 KB compiled against 25.5 KB with `Value.Check` on the page (a `Type.Union` of literals is written as an `enum`, the same verdict without the branch kernels). In valibot 1.5.0, which is modular and small: 1.1 KB compiled against 1.7 KB with valibot on the page, so the saving there is 0.6 KB on this schema; what a valibot client gains is the compiled path and the server reading the same module, not bytes. The module beside the zod file is plain source, so a server can import it too and run the same schema on the runtime.
+Measured on three event schemas, one of them a union of objects, esbuild minified, gzip level 9, ata-validator 1.63.1, zod 4.6.7: the page carries 3.9 KB with the compiled validators and 93.0 KB with zod (esbuild keeps all of zod for `import { z }`; Vite, webpack and Rspack keep about 24 KB of it for a form); one schema alone is 1.1 KB. The same four-field event schema in TypeBox 0.34.52: 1.1 KB compiled against 25.5 KB with `Value.Check` on the page (a `Type.Union` of literals is written as an `enum`, the same verdict without the branch kernels). In valibot 1.5.0, which is modular and small: 1.1 KB compiled against 1.7 KB with valibot on the page, so the saving there is 0.6 KB on this schema; what a valibot client gains is the compiled path and the server reading the same module, not bytes. The module beside the zod file is plain source, so a server can import it too and run the same schema on the runtime.
 
 ## One OpenAPI document for the server and the page
 
@@ -803,10 +803,18 @@ catches it, so the call is left as written
 - where zod leaves none of its pages. Where it leaves some and stays on others,
   it is compiled, and the others carry the few hundred bytes of the check too.
 
-Measured on a six-field signup form read as above (esbuild, minified,
-gzipped, zod 4.6.7): 93,079 B as written, 3,329 B through the plugin. The
-example above comes to 3,048 B with esbuild, 3,370 B with Vite, 3,047 B with
-webpack and 3,109 B with Rspack, each without zod in the bundle.
+Measured on the example above, minified and gzipped, zod 4.6.7:
+
+| | as written | through the plugin |
+|---|---|---|
+| Vite | 24,976 B | 3,060 B |
+| webpack | 23,730 B | 2,922 B |
+| Rspack | 23,837 B | 3,071 B |
+| esbuild | 93,062 B | 3,034 B |
+
+esbuild keeps all of zod, its translations included, for `import { z } from 'zod'`.
+Written `import * as z from 'zod'`, a similar four-field schema comes to 26,268 B
+there. The other three drop what is not used for either spelling.
 
 In a Next.js 16.4.6 application with two client pages, one with that schema
 and one that imports its schema from `lib/` and reads
