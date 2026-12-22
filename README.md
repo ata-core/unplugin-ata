@@ -544,7 +544,8 @@ build asks the application's zod for each message.
 The build follows the resolver's argument back through constants, a function of
 the same file with one `return`, and React's `useMemo`, each used for nothing
 else. Not carried: a hook or a function imported from another module, one that is
-exported, a schema chosen by an `if`, a `refine` that reads a prop, a message that
+exported, a schema chosen by an `if`, a message from a function of the file or an
+imported one that is not called `t` or `translate` (it could give zod a function), a `refine` that reads a prop, a message that
 is not a call (`messages.short`), and a call that gives anything but a message
 (`min(minimum())`). `z.string()` with only rewrites, piped into a second string
 schema as above, is carried; any other `pipe` is not.

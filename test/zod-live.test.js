@@ -114,6 +114,9 @@ describe('a schema made on the page for its messages', () => {
     left(INLINE.replace(/string\(\).length\(3.*?\}\)/, "enum(['a', 'b'], t('k')).or(z.literal(t('three')))"), /./)
     left(INLINE.replace(/string\(\).length\(3.*?\}\)/, "literal(t('three'))"), /more than a message/)
     left(INLINE.replace("t('three')", 'three'), /`three`/)
+    // A function of the file may give zod a function to call for the message.
+    left(INLINE.replace("t('three')", "{ error: errorFor('three') }") + 'const errorFor = (k) => () => k\n', /./)
+    left(INLINE.replace("t('three')", "{ error: useT('three') }"), /./)
     // A refine that reads the component, and a hook of another module.
     left(INLINE.replace("v !== 'abc'", 'v !== t.name'), /reads `t` from outside/)
     left(LOGIN.replace('z.string().optional()', 'useRule()').replace('import { useT }', 'import { useRule, useT }'), /./)

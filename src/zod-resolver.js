@@ -1071,8 +1071,12 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     let root = n
     while (/^(?:Optional)?(?:Member|Call)Expression$/.test(root.type)) root = root.type.endsWith('CallExpression') ? root.callee : root.object
     if (root.type !== 'Identifier' || root.name === zLocal || !up) return false
-    if (up[1] === 'value' && up[0].type === 'ObjectProperty' && !up[0].computed && /^(?:message|error)$/.test(up[0].key.name || up[0].key.value)) return !!up[2] && up[2][0].type === 'ObjectExpression' && !!up[2][2] && up[2][2][0].type === 'CallExpression' && up[2][2][1] === 'arguments'
+    // zod also takes a function there, and calls it: one the file has or
+    // imports may give that (`error: errorFor('name')`), unless it translates.
     const c = info.consts.get(root.name)
+    const last = n.callee.type === 'Identifier' ? n.callee.name : n.callee.property && !n.callee.computed ? n.callee.property.name : ''
+    if ((info.imports.has(root.name) || (c && (isFn(c.init) || !c.local))) && !/^(?:t|translate)$/.test(last)) return false
+    if (up[1] === 'value' && up[0].type === 'ObjectProperty' && !up[0].computed && /^(?:message|error)$/.test(up[0].key.name || up[0].key.value)) return !!up[2] && up[2][0].type === 'ObjectExpression' && !!up[2][2] && up[2][2][0].type === 'CallExpression' && up[2][2][1] === 'arguments'
     return up[0].type === 'CallExpression' && up[1] === 'arguments' && !(c && (isFn(c.init) || !c.local)) && !info.imports.has(root.name)
   }
   const visit = (nm) => {
