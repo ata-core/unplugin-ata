@@ -764,7 +764,7 @@ or other rewrite: `schema.safeParse(error)` on an `Error` does not find its
 `name`. A `refine` that changes the value it is given changes a copy. And a
 file that hands what `parse()` throws to a function that reads it by a name
 only zod's error has is found by that name (`ZodError`, `flatten()`,
-`addIssue()`, `_errors`, `format()` in a file with a `catch`), so a helper
+`_errors`, and `format()` in a `catch`), so a helper
 in a package that asks for something else is not.
 
 A schema that reads a list or an object is compiled where nothing in the

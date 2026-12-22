@@ -19,7 +19,7 @@ import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { moduleParts, usedOf, zodReach, nameNeedsZod, loadsNothing, withoutEffects, packageFiles } from './zod-reach.js'
 import { nextPages, formsByPage, packageBringsZod, isKnown } from './page-loads.js'
 import { splitModule, redirectImports, fixedExport, CLEAN } from './zod-split.js'
-import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes, mayCallParse } from './compile-away.js'
+import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes, mayCallParse, asksInCatch } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
 import { webEntryFor } from './web-entry.js'
@@ -48,7 +48,10 @@ const ZOD_CONFIGURED = /\.config\s*\(\s*[^)\s]|\bsetErrorMap\b|zod\/(?:v4\/)?loc
 // the application's configuration, and a file that holds them is a bundle.
 // A module that may be handed what parse() throws and asks it for what only
 // zod's error has: its class, its methods, or what format() gives.
-const ZOD_ERROR = /\bZodError\b|\.flatten\s*\(|\.addIssues?\s*\(|\._errors\b|\bcatch\b[^]*\.format\s*\(\s*\)/
+const ZOD_ERROR = /\bZodError\b|(?<!\berror\s*\??)\.\s*flatten\s*\(|\._errors\b/
+// `result.error.flatten()` is of safeParse(). format() is also what dates are
+// written with, so only one read in a catch counts.
+const readsZodError = (code) => ZOD_ERROR.test(code) || (/\bcatch\b/.test(code) && /\.(?:format|flatten)\s*\(/.test(code) && asksInCatch(code))
 function zodConfiguredIn(code) {
   if (!code.includes('zod') || /node_modules[\\/]zod[\\/]/.test(code)) return null
   ZOD_CONFIGURED.lastIndex = 0
@@ -568,7 +571,7 @@ export const unpluginFactory = (userOptions = {}) => {
       const out = byNode(node)
       const x = out && facts(node.split('\0')[0].replace(CLEAN, ''))
       if (!x) return out
-      return { ...out, light: x.text.includes('__ataZThrower') && !x.text.includes('__ataCompiled'), names: ZOD_ERROR.test(x.source) ? node.split('\0')[0].replace(CLEAN, '') : null }
+      return { ...out, light: x.text.includes('__ataZThrower') && !x.text.includes('__ataCompiled'), names: readsZodError(x.source) ? node.split('\0')[0].replace(CLEAN, '') : null }
     }
     looked = new Map()
     let answer

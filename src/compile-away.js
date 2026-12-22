@@ -1302,6 +1302,10 @@ function catchesFor (ast, names) {
   go(ast.program, false)
   return hit
 }
+// The same in the text of another file; one that does not parse is taken to.
+export function asksInCatch (code) {
+  try { return catchesFor(parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: true }), new Set(['format', 'flatten'])) } catch { return true }
+}
 // What only zod's own error answers to.
 const ERROR_METHODS = new Set(['format', 'flatten', 'addIssue', 'addIssues', 'isEmpty', 'errors'])
 
