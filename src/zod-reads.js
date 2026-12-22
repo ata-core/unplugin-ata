@@ -187,29 +187,36 @@ function plainReads (ast, name, object) {
 
 const plainEnum = (v) => v !== null && typeof v === 'object' && Object.keys(v).length > 0 && !Object.keys(v).includes('__proto__') && Object.values(v).every((x) => typeof x === 'string' || (typeof x === 'number' && Number.isFinite(x) && !Object.is(x, -0)))
 
+// Whether a module makes schemas, or may hand on what another makes.
+export const kindOf = (code) => ({ zod: /['"]zod(?:\/[\w/-]+)?['"]/.test(code), hands: /\bexport\b[^;'"]*\bfrom\b/.test(code) })
+
 // `{ code, map, files }`, null where the file has no such read. `resolve`
-// finds a module of the project, `text(file)` its source, `inert(file)` says
-// that loading it does nothing, `importers(file)` gives every module of the
+// finds a module of the project, `text(file)` its source, `kind(file)` what
+// kindOf says of it, `inert(file)` says that loading it does nothing,
+// `importers(file)` gives every module of the
 // project that names it with the specifiers it does so by, null where that is
 // not known.
-export function readsForPage (code, file, { resolve, text, inert, importers }) {
+export function readsForPage (code, file, { resolve, text, kind, inert, importers }) {
   if (!/\bimport\b/.test(code)) return null
   // Asked of the text first: most files read nothing of the kind.
-  const maybe = []
-  for (const m of code.matchAll(/\bimport\s+(?!type\b)(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"\n]+)\2/g)) {
-    for (const part of m[1].split(',')) {
-      const local = part.trim().split(/\s+as\s+/).pop()
-      if (/^[\w$]+$/.test(local) && new RegExp(`(?<![\\w$.])${local.replace(/\$/g, '\\$')}\\s*\\??\\.\\s*[\\w$]`).test(code)) { maybe.push(m[3]); break }
-    }
-  }
   const targets = new Map()
-  for (const spec of new Set(maybe)) {
-    if (/^zod(?:\/|$)/.test(spec)) continue
-    const to = resolve(spec, file)
-    const t = to && to !== file && !to.split(/[\\/]/).includes('node_modules') ? text(to) : null
-    if (t && /['"]zod(?:\/[\w/-]+)?['"]/.test(t)) targets.set(spec, to)
-    // A module that hands on what another has.
-    else if (t && /\bexport\b[^;'"]*\bfrom\b/.test(t)) targets.set(spec, to)
+  for (const m of code.matchAll(/\bimport\s+(?!type\b)(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*(['"])([^'"\n]+)\2/g)) {
+    if (/^zod(?:\/|$)/.test(m[3]) || targets.has(m[3])) continue
+    const to = resolve(m[3], file)
+    if (!to || to === file || to.split(/[\\/]/).includes('node_modules')) continue
+    // Most modules have nothing to do with zod.
+    const { zod, hands } = kind(to)
+    if (!zod && !hands) continue
+    for (const part of m[1].split(',')) {
+      const [name, local = name] = part.trim().split(/\s+as\s+/)
+      if (!/^[\w$]+$/.test(local) || !/^[\w$]+$/.test(name)) continue
+      const at = `(?<![\\w$.])${local.replace(/\$/g, '\\$')}\\b[^\\w$;=]{0,40}?\\.\\s*`
+      const names = new RegExp(at + '(?:enum|options|shape)\\b').test(code)
+      if (!names && !new RegExp(at + '[\\w$]').test(code) && !new RegExp(at.replace(/\\\.\\s\*$/, '') + '\\[').test(code)) continue
+      // An object is read where its module makes schemas; an enum may also
+      // come through a module that hands on what another has.
+      if (names || (zod && new RegExp(`\\b(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\b`).test(text(to) || '') && new RegExp(`\\b${name.replace(/\$/g, '\\$')}\\b[^=;]*=\\s*\\(?\\{`).test(text(to) || ''))) { targets.set(m[3], to); break }
+    }
   }
   if (!targets.size) return null
   const ast = parseModule(code)

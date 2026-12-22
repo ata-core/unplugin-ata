@@ -615,7 +615,9 @@ written where the text does not settle the value (a spread or a computed key in
 the object, a value that is called for), where loading the module does something
 else, and where a module of the project may change the value: one that assigns to
 it, exports it again or takes it whole. Changes made in a way the sources do not
-show, through a package for one, are not seen. `zodPure: false` turns this off too.
+show, through a package for one, are not seen. This is done under Vite, webpack, Rspack and
+Turbopack with `withAta`. `zodPure: false` turns it off, and so do `zodEnv: false`,
+`zodSafeParse: false` and an application that configures zod's messages.
 
 #### Where zod stays on the page
 

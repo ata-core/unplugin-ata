@@ -6,6 +6,7 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { transform } from 'esbuild'
@@ -135,6 +136,33 @@ describe('plain reads of a zod constant in a build for a page', () => {
     const { code } = await run(`import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nimport { role } from '../api'\nconst schema = z.object({ role })\nexport const resolver = zodResolver(schema)\nexport const a = role.options\n`)
     assert.match(code, /__ataZodResolver\(/)
     assert.doesNotMatch((await transform(code, { loader: 'tsx', format: 'esm' })).code, /from ['"](?:zod|\.\.\/api)['"]/)
+  })
+})
+
+describe('plain reads under other bundlers', () => {
+  let root
+  before(async () => {
+    root = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-reads-b-'))
+    await fs.mkdir(path.join(root, 'src'))
+    await fs.writeFile(path.join(root, 'src/api.ts'), API)
+    await fs.writeFile(path.join(root, 'src/main.ts'), `import { role, api } from './api'\n${CALL}globalThis.OUT = [role.options, role.enum.admin, send('/x', api.notes.get)]\n`)
+    await fs.writeFile(path.join(root, 'ts.cjs'), "const { transform } = require('esbuild')\nmodule.exports = function (s) { const d = this.async(); transform(s, { loader: 'ts' }).then((r) => d(null, r.code), d) }\n")
+  })
+  after(async () => { if (root) await fs.rm(root, { recursive: true, force: true }) })
+  const holds = (code) => {
+    const g = {}; g.globalThis = g; vm.runInNewContext(code, g)
+    assert.equal(JSON.stringify(g.OUT), '[["admin","member"],"admin",["/x/notes","GET"]]')
+    assert.doesNotMatch(code, /_zod/); assert.ok(code.length < 1000)
+  }
+  it('Vite', async () => {
+    const { build } = await import('vite'); const plugin = (await import('../src/vite.js')).default
+    const r = await build({ root, logLevel: 'silent', configFile: false, plugins: [plugin({ report: false })], build: { write: false, lib: { entry: path.join(root, 'src/main.ts'), formats: ['iife'], name: 'x' } } })
+    holds([].concat(r)[0].output[0].code)
+  })
+  it('webpack', async () => {
+    const webpack = (await import('webpack')).default; const plugin = (await import('../src/webpack.js')).default
+    await new Promise((resolve, reject) => webpack({ mode: 'production', context: root, entry: path.join(root, 'src/main.ts'), output: { path: path.join(root, 'out'), filename: 'a.js' }, resolve: { extensions: ['.ts', '.js'] }, module: { rules: [{ test: /\.ts$/, use: [{ loader: path.join(root, 'ts.cjs') }] }] }, infrastructureLogging: { level: 'none' }, plugins: [plugin({ report: false })] }, (e, s) => e || s.hasErrors() ? reject(e || new Error(s.toString())) : resolve()))
+    holds(await fs.readFile(path.join(root, 'out/a.js'), 'utf8'))
   })
 })
 

@@ -13,7 +13,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createUnplugin } from 'unplugin'
 import { markPure, schemaExports } from './zod-pure.js'
-import { readsForPage } from './zod-reads.js'
+import { kindOf, readsForPage } from './zod-reads.js'
 import { envForPage, mayHoldEnv } from './zod-env.js'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { moduleParts, usedOf, zodReach, nameNeedsZod, loadsNothing, withoutEffects, packageFiles } from './zod-reach.js'
@@ -378,6 +378,11 @@ export const unpluginFactory = (userOptions = {}) => {
       out = readsForPage(code, file, {
         resolve: fileOf,
         text: (f) => { try { return fs.readFileSync(f, 'utf8') } catch { return null } },
+        kind: (f) => {
+          if (!session.kinds) session.kinds = new Map()
+          if (!session.kinds.has(f)) { let k = { zod: false, hands: false }; try { k = kindOf(fs.readFileSync(f, 'utf8')) } catch {} session.kinds.set(f, k) }
+          return session.kinds.get(f)
+        },
         inert: (f) => loadsNothing(f, asWritten, fileOf, withoutEffects),
         importers: importersOf,
       })
@@ -772,6 +777,7 @@ export const unpluginFactory = (userOptions = {}) => {
       session.pageForms = null
       session.importers = null
       session.plainReads = null
+      session.kinds = null
       const resolved = (ids) => ids.map((id) => path.resolve(id))
       if (userOptions.compileAway !== false && (userOptions.sharedErrors === undefined || userOptions.sharedErrors === 'auto')) {
         const api = await session.api()
