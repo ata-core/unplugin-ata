@@ -459,6 +459,12 @@ wrong at once) and compares zod's issues and returned data; a form that
 differs keeps its call. `test/zod-resolver.test.js` holds the written
 resolver to the package's `zodResolver` on generated forms.
 
+The messages are the ones your copy of zod gives in Node and in development. Some
+zod 4 releases (4.3.6 is one, 4.6.7 is not) are marked free of side effects, and a
+bundler then drops their English messages: a production page that carries zod says
+`Invalid input` for every rule without a message of its own. A compiled form says
+`Too small: expected string to have >=1 characters` there too.
+
 Carried: an object of strings (`min`, `max`, `length`, `email`, `regex`,
 `uuid` and the other formats zod checks with a pattern, written as a check or
 as the schema itself, `z.email()`; several `regex` checks on one field; `url()`, checked
@@ -478,8 +484,8 @@ page), loose objects (`z.looseObject`, `.loose()`, `.passthrough()`), whose
 unknown keys are handed back after the fields as zod hands them back, unions of any of
 these in a form, as a field or as the whole form (`z.email().or(z.literal(''))`,
 `z.union([a, b])`), whose errors are placed as the installed
-`@hookform/resolvers` places them (5.1 to 7.0; three behaviours, told apart by
-version), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
+`@hookform/resolvers` places them (5.1.0 to 7.0.25; with any other version such
+a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
 (`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
 constants and functions of the project the build can copy, and strict objects (`z.strictObject`, `.strict()`), whose
 unknown keys are named in one issue as zod names them, with zod 4. A refine's
