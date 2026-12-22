@@ -23,12 +23,14 @@
 // argument and what of its module cannot change (helpersOf), also after
 // url(), and strict objects; nullable(), nullish() and optional()
 // around any of them in any order, default() with a constant the field
-// itself passes, any() and unknown(), loose objects. Refused: unions, a
-// refine that reads anything else, transform, catch, a default the field would
+// itself passes, any() and unknown(), loose objects, in a form a union of
+// these outside an array, and arrays whose items may be missing. Refused: a
+// discriminated union, a refine that reads anything else, transform, catch, a default the field would
 // refuse, coerce on anything but a number, a rewrite between two checks, an
 // object with a catchall of its own, zod 3.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { parseExpression } from '@babel/parser'
 import { closesOver, GLOBALS } from './zod.js'
 import { patternRefusal, urlCheckText, urlValueText } from './zod-exact.js'
@@ -62,14 +64,18 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   // field issues the order in which the plan visited the fields suffices.
   // Strict objects and refinements can also issue after their children.
   const arrays = kinds.arrays !== false
-  const parts = { rewrites, refines, strict, resolver, parse, flat, throws: false, arrays, tree: arrays || strict || refines }
-  for (const k of ['nulls', 'defaults', 'missing', 'loose']) parts[k] = kinds[k]
+  const parts = { rewrites, refines, strict, resolver, parse, flat, throws: false, objects: false, received: true, arrays, tree: arrays || strict || refines }
+  for (const k of ['nulls', 'defaults', 'missing', 'loose', 'unions', 'holes']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
   return earlier(bare(text), !!kinds.number)
 }
 // The part that answers parse(), which needs nothing of the rest.
 export const ZOD_THROWS = bare(/\/\/<throws>\n([\s\S]*?)\/\/<\/throws>\n/.exec(RT_TEXT)[1])
+const part = (name) => bare(new RegExp(`//<${name}>\\n([\\s\\S]*?)//</${name}>\\n`).exec(RT_TEXT)[1])
+// The part that answers parse() of an object: with the page's other run-time
+// text beside it, which has __ataZReceived, or alone.
+export const zodObjectFor = (received, earlierNumber) => (received ? earlier(part('received'), earlierNumber) : '') + part('objects')
 const thrower = new Function(ZOD_THROWS + '\nreturn __ataZThrower')()
 export const ZOD_RUNTIME_PLAIN = zodRuntimeFor(false, false, false)
 export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validateFieldsNatively as __ataZNative } from '@hookform/resolvers';\nimport { appendErrors as __ataZAppend } from 'react-hook-form';\n"
@@ -88,6 +94,29 @@ const KINDS = {
   any: 'any() is not carried', unknown: 'unknown() is not carried', record: 'a record is not carried', tuple: 'a tuple is not carried', lazy: 'lazy() is not carried',
   intersection: 'an intersection is not carried', catch: 'catch() is not carried', readonly: 'readonly() is not carried', file: 'a file is not carried', bigint: 'a bigint is not carried',
   null: 'null() is not carried', undefined: 'undefined() is not carried', nonoptional: 'nonoptional() is not carried', template_literal: 'a template literal is not carried',
+}
+// How the @hookform/resolvers a file finds reads a union's issue: 1 before
+// 5.4.0 (the first option's message, the options' issues by their paths inside
+// the union), 2 from 5.4.0 (paths from the form's root), 3 from 5.4.3 (the
+// message of the option with the fewest issues). Read off every release from
+// 5.1.0 to 7.0.25. Null for one that is not known, or whose code does not look
+// like its version: its unions stay with zod.
+const resolvers = new Map()
+export function resolverUnions (file) {
+  let at
+  try { at = fs.realpathSync(createRequire(file).resolve(ZOD_RESOLVERS)) } catch { return null }
+  if (resolvers.has(at)) return resolvers.get(at)
+  let kind = null
+  try {
+    const { name, version } = JSON.parse(fs.readFileSync(new URL('../../package.json', pathToFileURL(at)), 'utf8'))
+    const [a, b, c] = version.split('.').map((x) => parseInt(x, 10))
+    const text = fs.readFileSync(at, 'utf8'); const code = text.slice(text.indexOf('invalid_union'))
+    const by = a === 5 && b < 4 ? 1 : a === 5 && b === 4 && c < 3 ? 2 : 3
+    const seen = /\.reduce\(/.test(code) ? 3 : /path:/.test(code) ? 2 : 1
+    if (name === '@hookform/resolvers' && a >= 5 && a <= 7 && (a > 5 || b >= 1) && by === seen) kind = by
+  } catch {}
+  resolvers.set(at, kind)
+  return kind
 }
 export class ZodRefused extends Error { get name () { return 'ZodRefused' } }
 const no = (why) => { throw new ZodRefused(why) }
@@ -166,6 +195,8 @@ export function planZod (schema, opts = {}) {
       throw e
     }
   }
+  // Inside a union, an option that stopped is one that says so.
+  let options = 0
   const nodes = new Map(); const node0 = (ip) => nodes.get(ip)
   const walkNode = (node, sp, ip) => {
     let def = node._zod.def
@@ -223,7 +254,23 @@ export function planZod (schema, opts = {}) {
       if (dup.has(kw)) { (out.allOf || (out.allOf = [])).push({ [kw]: value }); table[`${sp}/allOf/${out.allOf.length - 1}/${kw}`] = entry } else { dup.add(kw); out[kw] = value; table[`${sp}/${kw}`] = entry }
     }
     const checks = def.checks || []
-    if (def.type === 'string') {
+    if (options && [def, ...checks.map((c) => c._zod.def)].some((d) => d.abort && d.check !== 'custom')) no('a check that stops, inside a union, is not carried')
+    if (def.type === 'union') {
+      if (def.discriminator !== undefined || def.inclusive === false) no('a discriminated union is not carried yet')
+      if (checks.length) no('a check on a union is not carried')
+      if (defaulted) no('a default on a union is not carried')
+      if (def.options.length < 2 || def.options.length > 8) no('a union of one or of more than eight options is not carried')
+      const u = node.safeParse(undefined)
+      if (u.success || u.error.issues.length !== 1 || u.error.issues[0].code !== 'invalid_union') no('a union that says something else of a missing value is not carried')
+      // The document of the check has the value once under each option.
+      here.g = u.error.issues[0].message; paths[''].p = 1; paths[''].v = 1; rewrites = true; kinds.unions = true
+      out.type = 'object'; out.properties = {}; here.k = def.options.map((_, i) => String(i)); out.required = here.k.slice()
+      options++
+      here.k.forEach((k, i) => { out.properties[k] = walk(def.options[i], `${sp}/properties/${k}`, `${ip}/${k}`) })
+      options--
+      // What an option takes for a missing value the whole takes too.
+      if (here.k.some((k) => paths[`${ip}/${k}`].q || 'd' in paths[`${ip}/${k}`])) no('a union with an optional option is not carried')
+    } else if (def.type === 'string') {
       const len = []
       if (def.coerce) no('coerce on a string is not carried')
       out.type = 'string'; table[`${sp}/type`] = { t: typeEntry(node, 'string', [null, 1, true, {}]), l: before ? undefined : len }
@@ -321,7 +368,6 @@ export function planZod (schema, opts = {}) {
       table[`${sp}/enum`] = [0, probes[0][0].code, probes[0][0].message, 0, 1]
     } else if (def.type === 'array') {
       const el = def.element
-      if (el._zod.def.type === 'optional') no('an array of optional items is not carried')
       out.type = 'array'; here.a = 1
       const len = []
       table[`${sp}/type`] = { t: typeEntry(node, 'array', [null, 1, true, {}]), l: len, s: 1 }
@@ -344,7 +390,9 @@ export function planZod (schema, opts = {}) {
       if (out.allOf) no('two length checks of one kind on an array')
       out.items = walk(el, `${sp}/items`, `${ip}/*`)
       const item = paths[`${ip}/*`]
-      if ((item.q && !item.y) || 'd' in item) no('an array of optional items is not carried')
+      if ('d' in item) no('an array whose items have a default is not carried')
+      // An item that may be missing (z.string().optional()).
+      if (item.q && !item.y) { item.h = 1; kinds.holes = true }
       delete item.y
       checks.forEach((c, rank) => { if (c._zod.def.check === 'custom') refine(c._zod.def, rank, ip, def) })
     } else if (def.type === 'object') {
@@ -398,10 +446,17 @@ export function planZod (schema, opts = {}) {
   // array as the whole document. Root wrappers have no parent to handle a
   // missing key, so they stay with zod.
   const root = schema._zod.def.type
-  if (root !== 'object' && !(opts.parse && ['string', 'number', 'boolean', 'enum', 'literal', 'array'].includes(root))) no(schema._zod.def.type === 'pipe' ? 'the schema is a transform or a pipe, which is not carried' : 'the schema is not an object')
-  // How this zod words a number that is not finite, asked of the schema.
-  if (issuesOf(schema, Infinity).some((i) => i.code === 'invalid_type' && /^Invalid input: expected \w+, received number$/.test(i.message))) kinds.number = true
+  if (root !== 'object' && root !== 'union' && !(opts.parse && ['string', 'number', 'boolean', 'enum', 'literal', 'array'].includes(root))) no(schema._zod.def.type === 'pipe' ? 'the schema is a transform or a pipe, which is not carried' : 'the schema is not an object')
   const json = walk(schema, '#', '')
+  const folded = Object.keys(paths).filter((p) => paths[p].g)
+  if (folded.length) {
+    if (folded.some((p) => p.split('/').includes('*'))) no('a union inside an array is not carried')
+    if (folded.some((p) => refines.some((r) => p !== r[0] && (r[0] === '' || p.startsWith(r[0] + '/'))))) no('a refine on an object with a union in it is not carried')
+    if (paths[''].z || paths[''].y) no('a union beside a strict object or a field of any() is not carried')
+  }
+  // How this zod words a number that is not finite, asked of the schema.
+  const each = (l) => l.flatMap((i) => i.code === 'invalid_union' ? [i, ...i.errors.flatMap(each)] : [i])
+  if (each(issuesOf(schema, Infinity)).some((i) => i.code === 'invalid_type' && /^Invalid input: expected \w+, received number$/.test(i.message))) kinds.number = true
   return { json, table, paths, rewrites, refines: refines.length ? refines : null, fns, strict: paths[''].z === 1, indexed, kinds }
 }
 
@@ -411,6 +466,7 @@ export function planZod (schema, opts = {}) {
 // only known as text. So one that names an index, or that leads through an
 // array, is refused; null where there is none.
 export function parseRefusal (plan) {
+  if (plan.kinds.unions) return 'a union is not carried for safeParse'
   if (plan.indexed) return 'a refine whose path names an index is not carried for safeParse'
   for (const r of plan.refines || []) {
     let pat = r[0]
@@ -468,7 +524,7 @@ export function zodFor (file, source, kind) {
 }
 
 // A value of each kind a form can hand a field, and values that pass a leaf.
-const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x', 'abc123', 'user_name', 'Abcdef1!', 'Passw0rd!', '123456', '1234567890', '42', ' 7 ', '1e3', '2024-01-01', 'https://example.com', '+15555550100', '  ab ', ' A@B.CO ', 'ABC', 'Stra\u00dfe', 'abcdefghijklmnopqrstuvwxyz0123456789', 'a@b.co', 'A1b2c3d4', '12345', '123e4567-e89b-42d3-a456-426614174000', 0, 1, -1, 0.5, 17, 18, 100, 1e9, 2 ** 60, NaN, Infinity, true, false, [], ['a'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], {}, { length: 1 }, { length: 99 }, new Date(0)]
+export const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x', 'abc123', 'user_name', 'Abcdef1!', 'Passw0rd!', '123456', '1234567890', '42', ' 7 ', '1e3', '2024-01-01', 'https://example.com', '+15555550100', '  ab ', ' A@B.CO ', 'ABC', 'Stra\u00dfe', 'abcdefghijklmnopqrstuvwxyz0123456789', 'a@b.co', 'A1b2c3d4', '12345', '123e4567-e89b-42d3-a456-426614174000', 0, 1, -1, 0.5, 17, 18, 100, 1e9, 2 ** 60, NaN, Infinity, true, false, [], ['a'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], {}, { length: 1 }, { length: 99 }, new Date(0)]
 // Strings a regex() of a field may match, for a field no value of the pool
 // passes: the pattern read as literal characters, single-character atoms
 // (a class, `.`, an escape such as \d), groups with alternatives (the first
@@ -556,13 +612,18 @@ const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefin
 // check compiled from plan.json with plain errors.
 export function selfCheck (schema, plan, validate, parse = false) {
   const rt = plan.kinds && plan.kinds.number ? RT_EARLIER : RT
-  const leaves = []; const arrays = []; const objects = []
   const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) { if (k === '__proto__') Object.defineProperty(o, k, { value: copyOf(d[k]), enumerable: true, writable: true, configurable: true }); else o[k] = copyOf(d[k]) } return o }
+  // Each option of a union is the sample in turn.
+  let unions = 1; const docs = []
+  for (let turn = 0; turn < unions; turn++) docs.push(...samples(turn))
+  function samples (turn) {
+  const leaves = []; const arrays = []; const objects = []
   const good = (node, ip) => {
     let def = node._zod.def; let optional = false
     // The sample is one the field itself takes, under optional(), nullable()
     // and default(): null and a missing value are handed to it further down.
     while (def.type === 'optional' || def.type === 'nullable' || def.type === 'default') { if (def.type !== 'nullable') optional = true; node = def.innerType; def = node._zod.def }
+    if (def.type === 'union') { leaves.push(ip); unions = Math.max(unions, def.options.length); return good(def.options[turn % def.options.length], ip) }
     if (def.type === 'object') { objects.push(ip); const out = {}; for (const [k, child] of Object.entries(def.shape)) out[k] = good(child, ip.concat(k)); return out }
     if (def.type === 'array') {
       // Two items where the bounds allow, the first of them varied below.
@@ -586,8 +647,11 @@ export function selfCheck (schema, plan, validate, parse = false) {
   const base = good(schema, [])
   const copy = copyOf
   const at0 = (d, ip) => { let v = d; for (const k of ip) v = v[k]; return v }
-  const set = (d, ip, v, drop) => { if (!ip.length) return drop ? undefined : v; const o = copy(d); let at = o; for (let i = 0; i < ip.length - 1; i++) at = at[ip[i]]; if (drop) delete at[ip[ip.length - 1]]; else at[ip[ip.length - 1]] = v; return o }
+  // Where a union in the document already holds something else, a path inside
+  // one of its options leads nowhere and the document stays as it is.
+  const set = (d, ip, v, drop) => { if (!ip.length) return drop ? undefined : v; const o = copy(d); let at = o; for (let i = 0; i < ip.length; i++) { if (i) at = at[ip[i - 1]]; if (at === null || typeof at !== 'object') return o } if (drop) delete at[ip[ip.length - 1]]; else at[ip[ip.length - 1]] = v; return o }
   const docs = [base, {}]
+  if (schema._zod.def.type === 'union') docs.push(undefined, null, 'a', 0, [])
   if (schema._zod.def.type === 'object') {
     docs.push({ ...copy(base), ['\u0000extra']: 1 })
     // A key named __proto__, as JSON.parse writes one: it is a key like any
@@ -623,7 +687,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
   // holds undefined, one that is inherited, and one beside a field that is
   // wrong or missing. A strict object names them; any other drops them.
   const at = (d, ip) => { let v = d; for (const k of ip) v = v[k]; return v }
-  const extra = (d, ip, keys) => { const o = copy(d); const v = at(o, ip); for (const [k, x] of keys) v[k] = x; return o }
+  const extra = (d, ip, keys) => { const o = copy(d); let v = o; for (const k of [null, ...ip]) { if (k !== null) v = v[k]; if (v === null || typeof v !== 'object') return o } for (const [k, x] of keys) v[k] = x; return o }
   for (const ip of objects) {
     docs.push(extra(base, ip, [['\u0000extra', 1]]), extra(base, ip, [['zz', 1], ['\u0000extra', 'a']]), extra(base, ip, [['\u0000extra', undefined]]))
     const first = leaves.find((l) => l.length === ip.length + 1 && ip.every((k, i) => l[i] === k))
@@ -633,6 +697,9 @@ export function selfCheck (schema, plan, validate, parse = false) {
   // Several fields wrong at once, by a fixed sequence.
   let seed = 7; const next = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 8) % n }
   for (let i = 0; i < 60 && leaves.length > 1; i++) { let d = base; for (const ip of leaves) if (next(3) === 0) d = set(d, ip, POOL[next(POOL.length)], next(5) === 0); for (const ip of objects) if (next(4) === 0) d = extra(d, ip, [['\u0000extra', 1]]); docs.push(d) }
+  return docs
+  }
+  const copy = copyOf
   // The answer of safeParse itself: success, the data, and each issue's
   // code, path and message, the path as zod gives it (a number for an index).
   if (parse) {
@@ -651,8 +718,10 @@ export function selfCheck (schema, plan, validate, parse = false) {
     const got = rt.run(validate, plan.table, plan.paths, copy(d), plan.refines, plan.fns)
     if (want.success !== (got.issues === undefined)) return `verdict on ${show(d)}`
     if (want.success) { if (show(want.data) !== show(got.data)) return `data on ${show(d)}`; continue }
-    const mine = got.issues
-    const theirs = want.error.issues.map((i) => ['' + i.path.map((s) => '/' + String(s).replace(/~/g, '~0').replace(/\//g, '~1')).join(''), i.code, i.message])
+    const flat = (l) => l.map((i) => i[3] ? [i[0], i[1], i[2], i[3].map(flat)] : [i[0], i[1], i[2]])
+    const said = (l) => l.map((i) => ['' + i.path.map((s) => '/' + String(s).replace(/~/g, '~0').replace(/\//g, '~1')).join(''), i.code, i.message, ...(i.code === 'invalid_union' ? [i.errors.map(said)] : [])])
+    const mine = flat(got.issues)
+    const theirs = said(want.error.issues)
     if (show(mine) !== show(theirs)) return `issues on ${show(d)}: zod ${show(theirs)}, the build ${show(mine)}`
   }
   return null

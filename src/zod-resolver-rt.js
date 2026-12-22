@@ -4,12 +4,14 @@
 // reports, from tables the build learned by asking zod, and answers as
 // zodResolver does. src/zod-resolver.js runs the same text at build time to
 // hold each form to zod before its call is replaced.
+//<received>
 const __ataZReceived = (v) => {
   const t = typeof v
   if (t === 'number') return Number.isNaN(v) ? 'NaN' : Number.isFinite(v) ? 'number' : String(v)
   if (t === 'object') { if (v === null) return 'null'; if (Array.isArray(v)) return 'array'; if (Object.getPrototypeOf(v) !== Object.prototype && 'constructor' in v && v.constructor) return v.constructor.name }
   return t
 }
+//</received>
 const __ataZSeg = (s) => s.replace(/~1/g, '/').replace(/~0/g, '~')
 const __ataZEsc = (k) => k.replace(/~/g, '~0').replace(/\//g, '~1')
 const __ataZAt = (root, ip) => { let v = root; if (ip) for (const seg of ip.slice(1).split('/')) v = v == null ? undefined : v[__ataZSeg(seg)]; return v }
@@ -43,8 +45,11 @@ const __ataZStrip = (P, pat, v) => {
   if (v === null) return v
 //</nulls>
 //<arrays>
-  if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZStrip(P, pat + '/*', x)) : v
+  if (n.a) return Array.isArray(v) ? Array.from(v, (x) => x === undefined ? x : __ataZStrip(P, pat + '/*', x)) : v
 //</arrays>
+//<unions>
+  if (n.g) { const k = v.is || 0; return v[k] === undefined ? v[k] : __ataZStrip(P, pat + '/' + k, v[k]) }
+//</unions>
   if (!n.k) return n.x && typeof v === 'string' ? __ataZOps(n.x, v) : v
   const out = {}
   for (const key of n.k) if (key in v) { const c = v[key]; out[key] = c === undefined ? c : __ataZStrip(P, pat + '/' + __ataZEsc(key), c) }
@@ -72,6 +77,11 @@ const __ataZPrep = (P, pat, v) => {
 //<nulls>
   if (v === null && n.n) return v
 //</nulls>
+//<unions>
+  // A union: the value once for each of its options, side by side, which one
+  // check then reads. __ataZFold puts what it says back together.
+  if (n.g) { if (v === undefined && n.q) return v; const out = {}; for (const k of n.k) out[k] = __ataZPrep(P, pat + '/' + k, v); return out }
+//</unions>
 //<defaults>
   // A default stands in for a value that is not there, as zod writes it: a
   // copy one level deep, and none of the field's rewrites.
@@ -92,9 +102,35 @@ const __ataZPrep = (P, pat, v) => {
 //<defaults>
   for (const key of n.k) if (!(key in v) && 'd' in P[pat + '/' + __ataZEsc(key)]) out[key] = __ataZPrep(P, pat + '/' + __ataZEsc(key))
 //</defaults>
+//<unions>
+  for (const key of n.k) { const at = pat + '/' + __ataZEsc(key); if (!(key in v) && P[at].g && !P[at].q) out[key] = __ataZPrep(P, at) }
+//</unions>
   return out
 }
 //</rewrites>
+//<unions>
+// What zod says of a union: nothing where an option has no issue (the first
+// of them gives the value), the issues of the one option that was not stopped
+// where there is one, else one issue that holds those of every option. The
+// innermost union first. An issue here is [path, code, message, the options'
+// issues, stopped].
+const __ataZFold = (P, issues, doc) => {
+  for (const at of Object.keys(P).filter((p) => P[p].g).sort((a, b) => b.length - a.length)) {
+    const w = __ataZAt(doc, at)
+    if (w === undefined || w === null) continue
+    const of = P[at].k.map((k) => issues.filter((i) => i[0] === at + '/' + k || i[0].startsWith(at + '/' + k + '/')))
+    const from = issues.findIndex((i) => i[0].startsWith(at + '/'))
+    if (from === -1) continue
+    issues = issues.filter((i) => !i[0].startsWith(at + '/'))
+    const none = of.findIndex((l) => l.length === 0)
+    if (none !== -1) { w.is = none; continue }
+    const cut = (l, k, to) => l.map((i) => [to + i[0].slice(at.length + 1 + P[at].k[k].length), ...i.slice(1)])
+    const open = of.flatMap((l, k) => l.some((i) => i[4]) ? [] : [k])
+    issues.splice(from, 0, ...(open.length === 1 ? cut(of[open[0]], open[0], at) : [[at, 'invalid_union', P[at].g, of.map((l, k) => cut(l, k, '')), 1]]))
+  }
+  return issues
+}
+//</unions>
 //<refines>
 // refine(): each function of the schema, run where zod runs it. zod parses a
 // node's children, then runs the node's checks in order, and skips a refine
@@ -178,6 +214,10 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
 //</arrays>
   for (const e of errors) {
     if (e.keyword === 'required') { const ip = e.instancePath + '/' + __ataZEsc(e.params.missingProperty); const u = P[__ataZPat(P, ip)].u; issues.push([__ataZKey(P, ip), -1, ip, u[0], u[1], 1, ip]); continue }
+//<holes>
+    // An item that may be missing: the check cannot be told so.
+    if (P[__ataZPat(P, e.instancePath)].h && __ataZAt(values, e.instancePath) === undefined) continue
+//</holes>
     const entry = T[e.schemaPath]; const ip = e.instancePath; const key = __ataZKey(P, ip)
     if (Array.isArray(entry)) {
       // A check of an array itself comes after its items; one that caps its
@@ -221,8 +261,14 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
 //</arrays>
     if (stopped === i[6] && i[5] !== 2) continue
     if (i[5] === 1) stopped = i[6]
+//<unions>
+    if (P[''].v) { out.push([i[2], i[3], i[4], undefined, i[5] === 1 || i[7] === 1]); continue }
+//</unions>
     out.push([i[2], i[3], i[4]])
   }
+//<unions>
+  if (P[''].v) return __ataZFold(P, out, values)
+//</unions>
   return out
 }
 // One document: { data } as zod returns it, or { issues } as zod reports them.
@@ -252,9 +298,21 @@ const __ataZodResolver = (compiled, T, P, ro, R, F) => async (values, _, options
   }
   const all = !options.shouldUseNativeValidation && options.criteriaMode === 'all'
   const errors = Object.create(null)
-  for (const [ip, code, message] of r.issues) {
+  for (const [ip, code, message, within] of r.issues) {
     const path = ip === '' ? '' : ip.slice(1).split('/').map(__ataZSeg).join('.')
-    if (!errors[path]) errors[path] = { message, type: code }
+    const first = !errors[path]
+    if (first) errors[path] = { message, type: code }
+//<unions>
+    // The resolver reads the options' own issues after all others. Which
+    // option the message is from, and whether the paths of those issues start
+    // at the union or at the form, changed between its versions: P[''].v,
+    // from resolverUnions in src/zod-resolver.js.
+    if (within) {
+      const near = P[''].v > 2 ? within.reduce((a, b) => b.length < a.length ? b : a) : within[0]
+      if (first) errors[path] = { message: near[0][2], type: near[0][1] }
+      for (const l of within) r.issues.push(...(P[''].v > 1 ? l.map((i) => [ip + i[0], ...i.slice(1)]) : l))
+    }
+//</unions>
     if (all) { const types = errors[path].types; const messages = types && types[code]; errors[path] = __ataZAppend(path, all, errors, code, messages ? [].concat(messages, message) : message) }
   }
   return { values: {}, errors: __ataZNest(errors, options) }
@@ -287,20 +345,40 @@ const __ataZSchema = (compiled, T, P, R, F) => ({ safeParse: (values) => { const
 // text) and how it prints. It is not an instance of zod's class and has none
 // of its methods. `read`: zod's message is a getter (4.6.7), which a browser
 // does not call for the first line of the stack.
-const __ataZThrower = (values, issue, read) => {
-  const Thrown = Object.defineProperty(class extends Error {}, 'name', { value: 'ZodError' })
-  const parse = (v) => {
-    if (values.includes(v)) return v
-    const e = new Thrown(); const issues = [issue()]
+const __ataZThrow = (issues, read, from) => {
+    const Thrown = Object.defineProperty(class extends Error {}, 'name', { value: 'ZodError' })
+    const e = new Thrown()
     const own = (k, value, shown) => Object.defineProperty(e, k, { value, writable: shown, enumerable: shown, configurable: shown })
     own('name', 'ZodError', true); own('issues', issues, false); let m = JSON.stringify(issues, null, 2)
     read ? Object.defineProperty(e, 'message', { get: () => m, set: (v) => { m = v }, enumerable: true, configurable: true }) : own('message', m, true); own('toString', () => e.message, false)
-    if (Error.captureStackTrace) Error.captureStackTrace(e, parse)
+    if (Error.captureStackTrace) Error.captureStackTrace(e, from)
     throw e
-  }
+}
+const __ataZThrower = (values, issue, read) => {
+  const parse = (v) => values.includes(v) ? v : __ataZThrow([issue()], read, parse)
   return { parse }
 }
 //</throws>
+//<objects>
+// schema.parse(value) on an object of fields src/zod-object.js took apart.
+// Each is [its key, a function of its value, what a missing key does]; the
+// function gives the value back, or a __ataZNo with the issue in it.
+const __ataZNo = class { constructor (i) { this.i = i } }
+const __ataZObject = (fields, read) => {
+  const parse = (v) => {
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) __ataZThrow([{ expected: 'object', code: 'invalid_type', path: [], message: 'Invalid input: expected object, received ' + __ataZReceived(v) }], read, parse)
+    const out = {}; const issues = []
+    for (const [k, f, miss] of fields) {
+      const had = k in v
+      if (!had && !miss) continue
+      const r = f(v[k])
+      if (r instanceof __ataZNo) issues.push(r.i); else if (r !== undefined || had || miss === 2) out[k] = r
+    }
+    return issues.length ? __ataZThrow(issues, read, parse) : out
+  }
+  return { parse }
+}
+//</objects>
 //<flat>
 // error.flatten() and z.flattenError(error), with no mapper: the messages
 // under the first key of each path, and those of the whole in formErrors.

@@ -54,7 +54,7 @@ describe('parse() in a build for a page', () => {
     return { code, root }
   }
   const load = async ({ code, root }, name) => { const out = path.join(root, 'app', name + '.mjs'); await fs.writeFile(out, (await transform(code, { loader: 'tsx', format: 'esm' })).code); return import(pathToFileURL(out).href) }
-  const left = async (files, options) => assert.doesNotMatch((await run(files, options)).code, /__ataZThrower/)
+  const left = async (files, options) => assert.doesNotMatch((await run(files, options)).code, /__ataZThrow/)
 
   it('takes the shared module out of the file and answers as zod', async () => {
     const out = await run({ 'app/pick.tsx': PICK })
@@ -79,7 +79,7 @@ describe('parse() in a build for a page', () => {
     await left({ 'app/pick.tsx': PICK.replace('tier.parse(v)', '{ try { return tier.parse(v) } catch (e: any) { return e.flatten() } }') })
     await left({ 'app/pick.tsx': PICK.replace('tier.parse(v)', '[tier.parse(v), tier.options, tier]') })
     await left({ 'app/pick.tsx': PICK.replace('tier.parse(v)', '[v].map(tier.parse)') })
-    await left({ 'app/pick.tsx': PICK.replace(/tier/g, 'other') })
+    await left({ 'app/pick.tsx': PICK.replace(/tier/g, 'other'), 'shared.ts': SHARED.replace('a: z.string()', 'a: z.string().min(1)') })
   })
 
   it('leaves the call where another module of the page has zod, one that names its class included', async () => {

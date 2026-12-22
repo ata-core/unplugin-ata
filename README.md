@@ -233,7 +233,7 @@ build with the plugin would compile away, and for each of the others, why not:
 zodResolver: 2 of 6 calls would be compiled at build time; zod leaves the files where every call is.
   app/signup/Form.tsx:10  zodResolver(schema): the schema uses `min`, which is not zod or a constant of the file (a prop, a translation function and the like cannot be read)
   app/signup/Form.tsx:14  zodResolver(passwords): a refine reads `minLength` from outside its own argument, which the build does not carry
-  app/profile/Form.tsx:9  zodResolver(profile): contact: a union is not carried yet
+  app/profile/Form.tsx:9  zodResolver(profile): contact: a discriminated union is not carried yet
   app/links/Form.jsx:12  zodResolver(formSchema): site: url() is not carried (zod does not check it with a pattern)
 3 files read. Nothing was written.
 ```
@@ -267,7 +267,7 @@ prints the same as data. A build prints the same lines in its report.
 | `smallFormats` | `'auto'` | A written module checks `email`, `uri` and `uri-reference` with ata-validator's smaller regular expressions, which give the same answers as its scanners in fewer bytes and take about 20 to 35 ns longer a check. `'auto'` takes them where the build knows the code goes to a browser: webpack and Rspack by the compiler's target, Vite outside an ssr build, esbuild by `platform`, Turbopack by the loader's target. Rollup, Rolldown and Bun keep the scanners unless you pass `true`. Needs ata-validator 1.64.0; an older one keeps the scanners. |
 | `features` | `true` | With an ata-validator whose root import resolves, for a browser, to its 2.0 browser entry (`lib/core/entry.mjs`), every validator a file leaves on the runtime whose schema, options and `addSchema()` documents the build can read is asked of that entry, in the copy the file resolves, the way `load()` asks it at run time: build, read the piece the refusal names, register it, build again. The file keeps its own import and gets the imports of those pieces (one format's file each: on an entry that leaves email to a piece, `format: 'email'` adds `ata-validator/features/formatEmail` and nothing for the other formats; `uniqueItems`, `defaults` under `useDefaults: true`, `patterns`, `draft7`, `metaschemas`, and the option pieces) and one `Validator.use()`, so the page is not refused on its first call. `ataResolver(schema, options)` is left as written where `@hookform/resolvers` resolves the same ata-validator; where it resolves another copy, the call becomes the same resolver around a Validator of the file's own, which gets the pieces. In every build not known to be for Node (the pieces are harmless on the Node entry), the Vite dev server included, and never `richErrors`. A validator whose schema the build cannot read (a function's parameter, a value built at run time) gets nothing and is named in the report: register its pieces with `Validator.use()`, or build it with `load()` from `ata-validator/load`. An ata-validator whose root import is still the 1.x entry (every 1.x release) is left as it is. `false` registers nothing. |
 | `zodResolver` | `true` | Compile `zodResolver(schema)` from `@hookform/resolvers/zod` away where the schema is written in the file from parts the build carries, so zod leaves that page. See [react-hook-form with zod](#react-hook-form-with-zod-zodresolverschema). |
-| `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. In a Next.js production build `schema.parse(value)` on an enum or a literal is compiled for a page too. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
+| `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. In a Next.js production build `schema.parse(value)` on an enum, a literal or an object of simple fields is compiled for a page too. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
 | `zodAlways` | `false` | A `zodResolver` or `safeParse` call in a file built for a browser is left as written where zod stays on the page through a module the file still imports, since the compiled check would then be added to zod instead of replacing it. `true` compiles every call the build can read. See [where zod stays on the page](#where-zod-stays-on-the-page). |
 | `zodPure` | `true` | Mark a constant that only builds a zod schema as free of side effects, so a page that reads another export of the same module does not load zod for a schema nothing reads. Off for a server build. See [schemas nothing reads](#schemas-nothing-reads). |
 | `zodEnv` | client builds | Compile the browser fields of `createEnv` from `@t3-oss/env-*` 0.13 or later, so the env module does not keep zod on every page. See [an env module with zod](#an-env-module-with-zod). |
@@ -475,7 +475,11 @@ unchanged (the page fills it in for a missing key and for one that holds
 undefined, as zod does), `z.any()` and `z.unknown()` (zod reports their key
 where it is absent and takes it where it holds undefined, and so does the
 page), loose objects (`z.looseObject`, `.loose()`, `.passthrough()`), whose
-unknown keys are handed back after the fields as zod hands them back, and `refine` on any of them where its function reads its own argument
+unknown keys are handed back after the fields as zod hands them back, unions of any of
+these in a form, as a field or as the whole form (`z.email().or(z.literal(''))`,
+`z.union([a, b])`), whose errors are placed as the installed
+`@hookform/resolvers` places them (5.1 to 7.0; three behaviours, told apart by
+version), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
 (`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
 constants and functions of the project the build can copy, and strict objects (`z.strictObject`, `.strict()`), whose
 unknown keys are named in one issue as zod names them, with zod 4. A refine's
@@ -490,7 +494,8 @@ code could change is refused unless it is written `as const`, and so are a
 `let`, a call such as `Date.now()` and a pattern with the `g` or `y` flag. A
 schema may be made by a function of the project that returns it
 (`const file = (kind) => z.object({ kind: z.literal(kind) })`). Not carried, so the call stays as
-written and zod stays on that page: unions, a check written after
+written and zod stays on that page: a discriminated union, a union inside an array, under
+a `refine` of the object around it or read through `safeParse`, a check written after
 `nullable()` or `default()`, a default the field would refuse or rewrite, a
 default inside an array's items, `catch`, `prefault`, `url()` with
 `hostname`, `protocol` or `normalize` or with a check other than `refine` after
@@ -770,8 +775,14 @@ reports it as missing. Form values, `JSON.parse` output and object literals have
 only fields of their own. Where you pass class instances with getters, turn the
 rewrite off with `zodSafeParse: false`.
 
-`schema.parse(value)` is compiled in one case: an enum or a literal, for a page
-of a Next.js production build. The value comes back, or an error is thrown that
+`schema.parse(value)` is compiled for a page of a Next.js production build where
+the schema is an enum, a literal, or an object of simple fields such as the search
+parameters of a page: strings, numbers, booleans, enums and literals under
+`optional`, `nullable`, `default`, `catch`, `transform`, `pipe` and
+`z.coerce.number()`. A field whose error can reach the caller has to be a plain
+string, an enum or a literal; under a `catch(value)` it can have length and range
+checks too. A `transform` has to read its argument alone, and `catch` and `default`
+have to be given a value, not a function. The value comes back, or an error is thrown that
 reads as zod's: its `name`, its class's name, `message`, `issues` with every
 field, and `String(error)` and `JSON.stringify(error)`. Before a call is
 replaced all of that is compared with what the zod your file resolves throws.

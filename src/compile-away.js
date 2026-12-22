@@ -69,7 +69,8 @@ import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyS
 import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
-import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, ZOD_THROWS, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
+import { planObject, piecesText } from './zod-object.js'
+import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1859,6 +1860,8 @@ function rewrite(code, id, ata, options) {
   let parseRuntime = false
   let zodFlat = false
   let zodThrows = false
+  // The pieces of the objects this file parses, where it does.
+  let zodObjects = null; let zodEarly = false
   // A compiled refine calls zod: the file imports it once more for that.
   let zodBound = false
   const zodSchemas = []
@@ -1957,12 +1960,18 @@ function rewrite(code, id, ata, options) {
       }
       if (!from) { zodKeep(call, why); continue }
       let plan = null; let ir = null; let text = null
+      // A union's errors are written as the application's own resolver does.
+      const planned = (schema) => {
+        const p = planZod(schema, { zodNames: from.zodNames })
+        if (p.kinds.unions && (p.paths[''].v = resolverUnions(id)) === null) throw Object.assign(new Error('a union, and this version of @hookform/resolvers is not one the build knows'), { name: 'ZodRefused' })
+        return p
+      }
       try {
         const plans = []; let differs = null; let zodNo = null; let not = false
         for (const say of live && live.length ? [MARK, () => '', () => undefined] : [undefined]) {
           const schema = build(from, say)
           if (!schema || !schema._zod) { not = true; break }
-          plan = planZod(schema, { zodNames: from.zodNames })
+          plan = planned(schema)
           zodNo = say === MARK && JSON.stringify(plan.json).includes(MARK(0).slice(0, 14)) ? 'a value a call gives the schema is more than a message' : zodRefusal(plan, from)
           if (zodNo) break
           const check = new ata.Validator(plan.json, { richErrors: false })
@@ -1972,7 +1981,7 @@ function rewrite(code, id, ata, options) {
         }
         if (not) { zodKeep(call, 'the schema is not a zod 4 schema'); continue }
         if (zodNo) { zodKeep(call, zodNo); continue }
-        if (plans.length > 1 && differs === null) text = liveText(live.length, (say) => planZod(build(from, say), { zodNames: from.zodNames }))
+        if (plans.length > 1 && differs === null) text = liveText(live.length, (say) => planned(build(from, say)))
         plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
         ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, ZOD_USE)
@@ -2056,7 +2065,11 @@ function rewrite(code, id, ata, options) {
         try {
           const schema = build(from)
           if (!schema || !schema._zod) { keep('the schema is not a zod 4 schema'); continue }
-          plan = planThrow(schema)
+          if (schema._zod.def.type === 'object') {
+            // A default written as a function is asked again on each call.
+            if (/\b(?:default|prefault|_default)\(\s*(?:async\b|function\b|[\w$]+\s*=>|\([^()]*\)\s*=>)/.test(from.text)) { keep('a default given as a function is not carried'); continue }
+            plan = planObject(schema)
+          } else plan = planThrow(schema)
         } catch (e) { keep(e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
         found.push({ throws: true, name, uses, flat: [], call: first, names: from.names, imp: from.imp, parts: from.parts, plan })
       }
@@ -2094,10 +2107,15 @@ function rewrite(code, id, ata, options) {
       for (const f of take) {
         if (f.throws) {
           const local = `__ataZP${zodSchemas.length}`
+          if (f.plan.js) {
+            zodObjects = new Set([...(zodObjects || []), ...f.plan.used]); zodEarly = zodEarly || f.plan.early; if (f.plan.early) zodKinds.number = true
+            zodSchemas.push(`const ${local} = /*#__PURE__*/ ${f.plan.js};\n`)
+          } else {
           const { values, issue, read } = f.plan
           // The issue names the values again: written once.
           const body = Object.entries(issue).map(([k, v]) => `${JSON.stringify(k)}: ${k === 'values' && lit(v) === lit(values) ? `${local}V.slice()` : lit(v)}`).join(', ')
           zodSchemas.push(`const ${local}V = ${lit(values)};\nconst ${local} = /*#__PURE__*/ __ataZThrower(${local}V, () => ({ ${body} })${read ? ', true' : ''});\n`)
+          }
           for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
           if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: true, label: `${f.name}.parse()` })
           zodThrows = true
@@ -2528,7 +2546,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
-  if (zodThrows) addImport(ZOD_THROWS)
+  if (zodThrows) addImport(ZOD_THROWS + (zodObjects ? zodObjectFor(!(zodDone || parseRuntime), zodEarly) + piecesText(zodObjects) : ''))
   if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from 'ata-validator/compiled-verdict';\n`)
   if (wrappers.full) addImport(`import { fromCompiled as __ataFromCompiled } from 'ata-validator/compiled';\n`)
   if (wrappers.object) addImport(`import { fromCompiledObject as __ataFromCompiledObject } from 'ata-validator/compiled-object';\n`)

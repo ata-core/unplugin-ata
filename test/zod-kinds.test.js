@@ -261,7 +261,7 @@ describe('zod kinds compiled away: a build', () => {
   })
   it('keeps zod for a default the field would not pass, a check after nullable(), and catch(), and says why', async () => {
     const page = (field) => `import { z } from 'zod'\nconst s = z.object({ a: ${field} })\nexport const ok = (d) => s.safeParse(d).success\n`
-    for (const [field, why] of [["z.string().min(3).default('x')", /a default the field itself would refuse or rewrite is not carried/], ["z.string().nullable().refine((v) => v !== 'x')", /a check written after nullable\(\) is not carried/], ["z.string().catch('x')", /takes a missing value without being optional/], ['z.array(z.string().nullish())', /an array of optional items is not carried/]]) {
+    for (const [field, why] of [["z.string().min(3).default('x')", /a default the field itself would refuse or rewrite is not carried/], ["z.string().nullable().refine((v) => v !== 'x')", /a check written after nullable\(\) is not carried/], ["z.string().catch('x')", /takes a missing value without being optional/], ["z.array(z.string().default('x'))", /an array whose items have a default is not carried/]]) {
       const { text, log } = await build(page(field))
       assert.match(text, HAS_ZOD, field)
       assert.ok(log.some((l) => why.test(l)), field + '\n' + log.join('\n'))
