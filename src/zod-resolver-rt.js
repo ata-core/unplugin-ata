@@ -293,8 +293,8 @@ const __ataZThrower = (values, issue, read) => {
     if (values.includes(v)) return v
     const e = new Thrown(); const issues = [issue()]
     const own = (k, value, shown) => Object.defineProperty(e, k, { value, writable: shown, enumerable: shown, configurable: shown })
-    own('name', 'ZodError', true); own('issues', issues, false); const m = JSON.stringify(issues, null, 2)
-    read ? Object.defineProperty(e, 'message', { get: () => m, enumerable: true, configurable: true }) : own('message', m, true); own('toString', () => e.message, false)
+    own('name', 'ZodError', true); own('issues', issues, false); let m = JSON.stringify(issues, null, 2)
+    read ? Object.defineProperty(e, 'message', { get: () => m, set: (v) => { m = v }, enumerable: true, configurable: true }) : own('message', m, true); own('toString', () => e.message, false)
     if (Error.captureStackTrace) Error.captureStackTrace(e, parse)
     throw e
   }

@@ -69,7 +69,7 @@ import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyS
 import { needsIdna, IDNA_SPECIFIER } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
-import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, ZOD_THROWS, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf } from './zod-resolver.js'
+import { ZOD_RESOLVERS, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, ZOD_THROWS, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1878,7 +1878,8 @@ function rewrite(code, id, ata, options) {
     // any of those takes from other modules of the project, by name, read as
     // text through the build's resolver (src/zod-resolver.js schemaSource).
     // Every module on the way has to build with the same copy of zod.
-    const sourceOf = (name, arg) => {
+    // `live`: takes the messages the expression `arg` gets from a call.
+    const sourceOf = (name, arg, live = null) => {
       // A schema the build made itself, beside the application's zod it is
       // made of (src/zod-env.js).
       const given = name !== null && options.given ? options.given.get(name) : undefined
@@ -1886,7 +1887,7 @@ function rewrite(code, id, ata, options) {
       const why = {}
       const ctx = options.resolveImport ? { resolve: (spec, from) => options.resolveImport(spec, from) || relativeResolve(spec, from) || workspaceResolve(spec, from), read: (file) => { if (typeof options.watch === 'function') options.watch(file); return readModule(file, parse) }, file: id, depth: 0, stack: new Set(), zods: [] } : null
       const known = name === null || zodFile.consts.has(name) || (ctx !== null && zodFile.imports.has(name))
-      const src = known ? schemaSource(name === null ? arg : name, zodFile, code, false, why, ctx) : null
+      const src = known ? schemaSource(name === null ? arg : name, zodFile, code, false, why, ctx, live) : null
       // Whether zod had a part in what was read: a name that comes from a
       // module with no zod in it is not a schema to report on.
       const zodModule = !!ctx && ctx.zods.length > 0
@@ -1931,7 +1932,7 @@ function rewrite(code, id, ata, options) {
       return null
     }
     // The schema, built here from its source with the application's zod.
-    const build = (from) => from.schema ? from.schema : new Function('__ataZ', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z)
+    const build = (from, say) => from.schema ? from.schema : new Function('__ataZ', '__ataH', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z, say)
     for (const r of zodFile.resolver && wantResolver ? refs : []) {
       if (r.node.name !== zodFile.resolver.local || declared.get(zodFile.resolver.local) !== 1) continue
       const call = r.parent
@@ -1940,22 +1941,44 @@ function rewrite(code, id, ata, options) {
       const arg = call.arguments[0]
       const name = arg.type === 'Identifier' ? arg.name : null
       if (name !== null && declared.get(name) !== 1) { zodKeep(call, `\`${name}\` is declared more than once`); continue }
-      const { from, why } = sourceOf(name, arg)
+      let { from, why } = sourceOf(name, arg)
+      // A schema made while the page runs, for its messages: the expression
+      // that makes it becomes the list of them, and all around it (the hook,
+      // its useMemo, the calls that translate) stays as it is.
+      let live = null; let made = null
+      if (!from) {
+        made = liveSchema(arg, zodFile, ast, declared)
+        if (made) {
+          live = []
+          const at = sourceOf(null, made, live)
+          if (at.from && [...at.from.names, ...at.from.parts.map((x) => x.name)].some((n) => declared.get(n) !== 1)) { zodKeep(call, 'the schema reads a name the file declares more than once'); continue }
+          from = at.from; why = at.why
+        }
+      }
       if (!from) { zodKeep(call, why); continue }
-      let plan = null; let ir = null
+      let plan = null; let ir = null; let text = null
       try {
-        const schema = build(from)
-        if (!schema || !schema._zod) { zodKeep(call, 'the schema is not a zod 4 schema'); continue }
-        plan = planZod(schema, { zodNames: from.zodNames })
-        const zodNo = zodRefusal(plan, from)
+        const plans = []; let differs = null; let zodNo = null; let not = false
+        for (const say of live && live.length ? [MARK, () => '', () => undefined] : [undefined]) {
+          const schema = build(from, say)
+          if (!schema || !schema._zod) { not = true; break }
+          plan = planZod(schema, { zodNames: from.zodNames })
+          zodNo = say === MARK && JSON.stringify(plan.json).includes(MARK(0).slice(0, 14)) ? 'a value a call gives the schema is more than a message' : zodRefusal(plan, from)
+          if (zodNo) break
+          const check = new ata.Validator(plan.json, { richErrors: false })
+          differs = selfCheck(schema, plan, (d) => check.validate(d))
+          if (differs !== null) break
+          plans.push(plan)
+        }
+        if (not) { zodKeep(call, 'the schema is not a zod 4 schema'); continue }
         if (zodNo) { zodKeep(call, zodNo); continue }
-        const check = new ata.Validator(plan.json, { richErrors: false })
-        const differs = selfCheck(schema, plan, (d) => check.validate(d))
+        if (plans.length > 1 && differs === null) text = liveText(live.length, (say) => planZod(build(from, say), { zodNames: from.zodNames }))
+        plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
         ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, ZOD_USE)
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
-      found.push({ call, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
+      found.push({ call, names: from.names, imp: from.imp, parts: from.parts, plan, ir, made, live, text })
     }
     // name.safeParse(value): every use of the schema in the file has to be
     // such a call, and what each returns has to be read only through the
@@ -2045,8 +2068,9 @@ function rewrite(code, id, ata, options) {
       const names = new Set(take.flatMap((f) => f.names))
       const removed = new Set([...names].map((n) => zodFile.consts.get(n).stmt))
       // A z.flattenError(...) the build rewrites no longer names zod.
-      const calls = new Set(take.flatMap((f) => f.parse || f.throws ? [...f.uses.map((u) => u.member), ...f.flat.filter((x) => x.call.arguments.length === 1).map((x) => x.call.callee)] : [f.call]))
-      return { names, removed, calls, uses: usesOf(ast, new Set([...names, ...take.filter((f) => f.imp).map((f) => f.imp.name), ...take.flatMap((f) => f.parts.map((x) => x.name))]), removed, calls) }
+      const calls = new Set(take.flatMap((f) => f.parse || f.throws ? [...f.uses.map((u) => u.member), ...f.flat.filter((x) => x.call.arguments.length === 1).map((x) => x.call.callee)] : f.made ? [f.call.callee, f.made] : [f.call]))
+      const stay = new Set(take.flatMap((f) => f.live || []))
+      return { names, removed, calls, uses: usesOf(ast, new Set([...names, ...take.filter((f) => f.imp).map((f) => f.imp.name), ...take.flatMap((f) => f.parts.map((x) => x.name))]), removed, calls, stay), stay }
     }
     for (;;) {
       const { uses } = state()
@@ -2056,7 +2080,7 @@ function rewrite(code, id, ata, options) {
       take = kept
     }
     if (take.length) {
-      const { removed, calls, uses } = state()
+      const { removed, calls, uses, stay } = state()
       const lit = (v) => JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
       // A refine's function as it is written, and one that calls zod as a
       // function of the names it reads zod by, given the file's zod.
@@ -2112,6 +2136,17 @@ function rewrite(code, id, ata, options) {
           continue
         }
         // A refine's function goes into the file as it is written.
+        if (f.made) {
+          const t = f.text || { table: lit(f.plan.table), paths: lit(f.plan.paths), refines: f.plan.refines ? lit(f.plan.refines) : null }
+          const arg = f.call.arguments[0]
+          s.overwrite(f.made.start, f.made.end, `[${f.live.map((n) => code.slice(n.start, n.end)).join(', ')}]`)
+          const head = `((__ataM) => __ataZodResolver(__ataCompiled${index}, ${t.table}, ${t.paths}${t.refines ? `, undefined, ${t.refines}, ${fnsOf(f.plan.fns)}` : ''}))(`
+          s.overwrite(f.call.start, f.call.callee.end, '')
+          s.overwrite(f.call.callee.end, arg.start, head)
+          done.add(f.call)
+          zodDone++
+          continue
+        }
         s.overwrite(f.call.start, f.call.end, `__ataZodResolver(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, undefined, ${lit(f.plan.refines)}, ${fnsOf(f.plan.fns)}` : ''})`)
         done.add(f.call)
         zodDone++
@@ -2136,7 +2171,7 @@ function rewrite(code, id, ata, options) {
       }
       // zod's import: gone where the file no longer names it, a type import
       // where only types do.
-      const left = usesOf(ast, new Set([...(zodFile.resolver ? [zodFile.resolver.local] : []), ...(zodFile.zod ? [zodFile.zod.local] : [])]), removed, calls)
+      const left = usesOf(ast, new Set([...(zodFile.resolver ? [zodFile.resolver.local] : []), ...(zodFile.zod ? [zodFile.zod.local] : [])]), removed, calls, stay)
       if (zodFile.zod) {
         const zu = left.get(zodFile.zod.local)
         if (zu.values === 0 && declared.get(zodFile.zod.local) === 1) {

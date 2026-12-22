@@ -152,8 +152,8 @@ export function planZod (schema, opts = {}) {
     const error = d.error || owner.error
     if (error) {
       const said = [undefined, 'x'].map((input) => { const m = error({ code: 'custom', input, path: [], inst: null }); return typeof m === 'string' ? m : m && typeof m.message === 'string' ? m.message : undefined })
-      if (said[0] === undefined || said[0] !== said[1]) no('a refine whose message is a function of the value is not carried')
-      message = said[0]
+      if (said[0] !== said[1] || (said[0] === undefined && !d.error)) no('a refine whose message is a function of the value is not carried')
+      message = said[0] === undefined ? null : said[0]
     }
     if (!Array.isArray(d.path || []) || (d.path || []).some((x) => typeof x !== 'string' && typeof x !== 'number')) no('a refine with a path that is not names and indexes is not carried')
     if ((d.path || []).some((x) => typeof x === 'number')) indexed = true
@@ -180,6 +180,16 @@ export function planZod (schema, opts = {}) {
       else if (def.type === 'nullable') nullable = true
       else { if (defaulted) no('a default written on a default is not carried'); defaulted = true }
       node = def.innerType; def = node._zod.def
+    }
+    // z.string().trim().pipe(z.email()): text that is rewritten and then held
+    // to a second string schema. The first says what is not text, and the
+    // second is not asked then, so its message for a wrong type is never
+    // said: the probes below are put to the whole.
+    let before = null; let piped = null
+    if (def.type === 'pipe') {
+      const [from, to] = [def.in._zod.def, def.out._zod.def]
+      if (from.type !== 'string' || to.type !== 'string' || from.check || from.coerce || to.coerce || def.transform || def.reverseTransform || (from.checks || []).some((c) => c._zod.def.check !== 'overwrite') || (def.checks || []).length) no(KINDS.pipe)
+      before = from.checks || []; piped = def.out; def = to
     }
     const here = paths[ip] = { o: order++ }
     nodes.set(ip, node)
@@ -216,7 +226,7 @@ export function planZod (schema, opts = {}) {
     if (def.type === 'string') {
       const len = []
       if (def.coerce) no('coerce on a string is not carried')
-      out.type = 'string'; table[`${sp}/type`] = { t: typeEntry(node, 'string', [null, 1, true, {}]), l: len }
+      out.type = 'string'; table[`${sp}/type`] = { t: typeEntry(node, 'string', [null, 1, true, {}]), l: before ? undefined : len }
       // zod runs a length check on anything that has a length, a string or
       // not, and words the default message by what it was given.
       const origins = (n, pick, what) => [one(node, new Array(n).fill(0), pick, what), one(node, { length: n }, pick, what)].map((x) => x[1])
@@ -232,7 +242,7 @@ export function planZod (schema, opts = {}) {
       const firstCheck = head ? -1 : kinds.indexOf('c'); const lastCheck = kinds.lastIndexOf('c')
       const any = head || lastCheck !== -1
       kinds.forEach((k, i) => { if (k === 'w' && any && i > firstCheck && i < lastCheck) no('a rewrite between two checks') })
-      const pre = []; const post = []
+      const pre = (before || []).map((c) => { const op = opOf(c._zod.def); return op === -1 ? no('a rewrite other than trim, toLowerCase and toUpperCase') : op }); const post = []
       checks.forEach((c, i) => { if (kinds[i] === 'w') (!any || (!head && i < firstCheck) ? pre : post).push(opOf(c._zod.def)) })
       if (pre.length) { here.w = pre; paths[''].p = 1; rewrites = true }
       if (post.length) { here.x = post; rewrites = true }
@@ -240,7 +250,7 @@ export function planZod (schema, opts = {}) {
       // checked before its checks.
       if (def.check === 'string_format' && def.format === 'url' && !(def.pattern instanceof RegExp)) url(def, -0.5, ip, here, checks.every((c) => c._zod.def.check === 'custom'))
       else if (def.check === 'string_format') {
-        const refusal = patternRefusal(node, def)
+        const refusal = patternRefusal(before ? piped : node, def)
         if (refusal) no(refusal)
         const bad = ['', ' ', '\u0000', 'x', '@', '0'].find((v) => !def.pattern.test(v))
         if (bad === undefined) no('a pattern no probe breaks')
@@ -249,9 +259,9 @@ export function planZod (schema, opts = {}) {
       checks.forEach((c, rank) => {
         const d = c._zod.def
         if (d.check === 'overwrite') return
-        if (d.check === 'min_length' && d.minimum >= 1) len.push([0, d.minimum, rank, 'too_small', ...origins(d.minimum - 1, (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')])
-        if (d.check === 'max_length') len.push([1, d.maximum, rank, 'too_big', ...origins(d.maximum + 1, (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')])
-        if (d.check === 'length_equals') { if (d.length >= 1) len.push([0, d.length, rank, 'too_small', ...origins(d.length - 1, (i) => i.code === 'too_small' && i.exact === true, 'length')]); len.push([1, d.length, rank, 'too_big', ...origins(d.length + 1, (i) => i.code === 'too_big' && i.exact === true, 'length')]) }
+        if (before) { /* a value that is not text never gets here */ } else if (d.check === 'min_length' && d.minimum >= 1) len.push([0, d.minimum, rank, 'too_small', ...origins(d.minimum - 1, (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')])
+        if (!before && d.check === 'max_length') len.push([1, d.maximum, rank, 'too_big', ...origins(d.maximum + 1, (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')])
+        if (!before && d.check === 'length_equals') { if (d.length >= 1) len.push([0, d.length, rank, 'too_small', ...origins(d.length - 1, (i) => i.code === 'too_small' && i.exact === true, 'length')]); len.push([1, d.length, rank, 'too_big', ...origins(d.length + 1, (i) => i.code === 'too_big' && i.exact === true, 'length')]) }
         if (d.check === 'custom') { refine(d, rank, ip, def); return }
         if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, checks.slice(rank + 1).every((x) => x._zod.def.check === 'custom')); return }
         if (d.check === 'min_length') { if (d.minimum < 1) return; put('minLength', d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
@@ -326,8 +336,10 @@ export function planZod (schema, opts = {}) {
         const small = (i) => i.code === 'too_small' && (d.check === 'length_equals' ? i.exact === true : i.minimum === n)
         const big = (i) => i.code === 'too_big' && (d.check === 'length_equals' ? i.exact === true : i.maximum === n)
         if (d.check !== 'max_length' && n >= 1) { len.push([0, n, rank, 'too_small', ...origins(n - 1, small, 'min')]); put('minItems', n, [rank, ...one(node, filled(n - 1), small, 'min'), 1]) }
-        // Longer than a maximum: zod reports that and does not read the items.
-        if (d.check !== 'min_length') { len.push([1, n, rank, 'too_big', ...origins(n + 1, big, 'max')]); put('maxItems', n, [rank, ...one(node, filled(n + 1), big, 'max'), 2]) }
+        // Longer than a maximum: zod 4.6.7 reports that and does not read the
+        // items, 4.3.6 reads them all the same.
+        const reads = () => [null, {}, '', 0].some((v) => issuesOf(node, new Array(n + 1).fill(v)).some((i) => i.path.length > 0))
+        if (d.check !== 'min_length') { len.push([1, n, rank, 'too_big', ...origins(n + 1, big, 'max')]); put('maxItems', n, [rank, ...one(node, filled(n + 1), big, 'max'), reads() ? 1 : 2]) }
       })
       if (out.allOf) no('two length checks of one kind on an array')
       out.items = walk(el, `${sp}/items`, `${ip}/*`)
@@ -565,7 +577,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
       arrays.push({ ip, item, n, min, max })
       return Array.from({ length: n }, () => copyOf(item))
     }
-    const candidates = def.type === 'enum' ? Object.values(def.entries) : def.type === 'literal' ? def.values : POOL.concat(regexSamples(def))
+    const candidates = def.type === 'enum' ? Object.values(def.entries) : def.type === 'literal' ? def.values : POOL.concat(regexSamples(def.type === 'pipe' ? def.out._zod.def : def))
     const ok = candidates.find((c) => c !== undefined && node.safeParse(c).success)
     if (ok === undefined && !optional) throw new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`)
     leaves.push(ip)
@@ -960,7 +972,11 @@ function importedHelper (source, exported, ctx, fail) {
 // function of zod's local name, with the constants it is made of before it;
 // null where it names anything else (a value from outside, a function, a
 // TypeScript expression): then it cannot be built outside the file.
-export function schemaSource (name, info, code, exportedToo = false, out = {}, ctx = null) {
+//
+// `live`: a list that takes the messages a schema made while the page runs
+// gets from a call (`t('key')`), each as its node; in the text one is written
+// `__ataH(0)`. Only what stands in the schema's own expression is taken so.
+export function schemaSource (name, info, code, exportedToo = false, out = {}, ctx = null, live = null) {
   // What the schema is made of, in the order it has to be written: a
   // constant of the file ({ name, text }), or a part imported by name from
   // another module ({ name, text, imp }), written as a function of zod that
@@ -1013,10 +1029,14 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     cuts.push([n.end, n.end, `);${HELD[1]}`])
     return true
   }
-  const readable = (node, cuts, own = new Set()) => {
+  const readable = (node, cuts, own = new Set(), live = null) => {
     let ok = true
     const visitNode = (n, up) => {
       if (!ok) return false
+      if (live && n.type === 'CallExpression' && saysMessage(n, up)) {
+        cuts.push([n.start, n.end, `__ataH(${live.push(n) - 1})`])
+        return false
+      }
       // The function refine() is given, or transform() and preprocess(),
       // which only an env field carries (src/zod-env.js); its body is not
       // walked.
@@ -1045,6 +1065,16 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     walk(node, visitNode)
     return ok
   }
+  // A call that is neither zod's nor a function the schema is made by, where
+  // a method of zod's takes its message.
+  const saysMessage = (n, up) => {
+    let root = n
+    while (/^(?:Optional)?(?:Member|Call)Expression$/.test(root.type)) root = root.type.endsWith('CallExpression') ? root.callee : root.object
+    if (root.type !== 'Identifier' || root.name === zLocal || !up) return false
+    if (up[1] === 'value' && up[0].type === 'ObjectProperty' && !up[0].computed && /^(?:message|error)$/.test(up[0].key.name || up[0].key.value)) return !!up[2] && up[2][0].type === 'ObjectExpression' && !!up[2][2] && up[2][2][0].type === 'CallExpression' && up[2][2][1] === 'arguments'
+    const c = info.consts.get(root.name)
+    return up[0].type === 'CallExpression' && up[1] === 'arguments' && !(c && (isFn(c.init) || !c.local)) && !info.imports.has(root.name)
+  }
   const visit = (nm) => {
     if (seen.has(nm)) return true
     seen.add(nm)
@@ -1067,7 +1097,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
   }
   // A name, or the expression written in the call itself.
   let last
-  if (typeof name === 'string') { if (!visit(name)) return null; last = `return ${name};` } else { const text = textOf(name); if (text === null) return null; last = `return (${text});` }
+  if (typeof name === 'string') { if (!visit(name)) return null; last = `return ${name};` } else { const cuts = []; const text = live ? (readable(name, cuts, undefined, live) ? edited(name, code, cuts) : null) : textOf(name); if (text === null) return null; last = `return (${text});` }
   // `copied`: what the refines read of this file, which stays where it is.
   return { names: order.filter((o) => !o.imp).map((o) => o.name), copied: [...helpers.names, ...helpers.imports.map((x) => x.name)], imports: [...order.filter((o) => o.imp).map((o) => ({ name: o.name, stmt: o.imp.stmt, sp: o.imp.sp })), ...helpers.imports.filter((x) => !order.some((o) => o.name === x.name))], text: order.map((o) => o.text).join('') + last }
 }
@@ -1112,14 +1142,17 @@ function moduleSource (source, exported, ctx, out, fail) {
 
 // Where the file still uses `names` once `removed` statements and `replaced`
 // calls are gone: as values (which keeps them needed) and as types.
-export function usesOf (ast, names, removed, replaced) {
+// `kept`: parts of a replaced expression that stay in the file.
+export function usesOf (ast, names, removed, replaced, kept = new Set()) {
   const out = new Map([...names].map((n) => [n, { values: 0, types: 0 }]))
   walk(ast.program, (n, up) => {
     if (n.type !== 'Identifier' || !out.has(n.name) || !isName(n, up)) return
-    let type = false
+    if (replaced.has(n)) return
+    let type = false; let stays = false
     for (let a = up; a; a = a[2]) {
       const p = a[0]
-      if (removed.has(p) || replaced.has(p)) return
+      if (kept.has(p)) stays = true
+      if (removed.has(p) || (replaced.has(p) && !stays)) return
       if (p.type === 'ImportDeclaration') return
       if (p.type.startsWith('TS')) type = true
     }
@@ -1128,3 +1161,100 @@ export function usesOf (ast, names, removed, replaced) {
   })
   return out
 }
+
+// The zod expression a form's schema is made by while the page runs: from the
+// resolver's argument through constants, a function of the file (a hook of its
+// own, `useLoginSchema()`) and React's useMemo, each used for this alone. The
+// expression, or null where the schema can come from anywhere else.
+export function liveSchema (arg, info, ast, declared) {
+  if (!info.zod) return null
+  let react = null; let memo = null
+  for (const st of ast.program.body) if (st.type === 'ImportDeclaration' && st.source.value === 'react') for (const sp of st.specifiers) { if (sp.type !== 'ImportSpecifier') react = sp.local.name; else if ((sp.imported.name || sp.imported.value) === 'useMemo') memo = sp.local.name }
+  // A function's own name is one of the uses counted.
+  const only = (name, own = 0) => declared.get(name) === 1 && usesOf(ast, new Set([name]), new Set(), new Set()).get(name).values === 1 + own
+  const returned = (fn) => {
+    if (fn.async || fn.generator) return null
+    if (fn.body.type !== 'BlockStatement') return fn.body
+    const last = fn.body.body[fn.body.body.length - 1]
+    if (!last || last.type !== 'ReturnStatement' || !last.argument) return null
+    let others = 0
+    walk(fn.body, (n) => { if (isFn(n) || /Method$/.test(n.type)) return false; if (n.type === 'ReturnStatement') others++ })
+    return others === 1 ? last.argument : null
+  }
+  let n = uncast(arg)
+  for (let i = 0; i < 12 && n; i++) {
+    if (n.type === 'Identifier') {
+      const c = info.consts.get(n.name)
+      if (!c || c.exported || isFn(c.init) || !only(n.name)) return null
+      n = uncast(c.init); continue
+    }
+    if (n.type !== 'CallExpression') return null
+    const f = n.callee
+    if (f.type === 'Identifier' ? f.name === memo && declared.get(memo) === 1 : f.type === 'MemberExpression' && !f.computed && f.object.type === 'Identifier' && f.object.name === react && f.property.name === 'useMemo' && declared.get(react) === 1) {
+      const made = n.arguments[0]
+      n = made && isFn(made) ? returned(made) : null
+      if (n) n = uncast(n)
+      continue
+    }
+    if (f.type === 'Identifier') {
+      const c = info.consts.get(f.name)
+      if (!c || c.exported || !isFn(c.init) || !only(f.name, c.init.type === 'FunctionDeclaration' ? 1 : 0)) return null
+      n = returned(c.init); if (n) n = uncast(n)
+      continue
+    }
+    let root = n
+    while (root.type === 'CallExpression' || root.type === 'MemberExpression') root = root.type === 'CallExpression' ? root.callee : root.object
+    return root.type === 'Identifier' && root.name === info.zod.local && declared.get(root.name) === 1 ? n : null
+  }
+  return null
+}
+
+// A plan whose messages are given on the page, as text that reads them from
+// `__ataM`. `planOf(say)` makes the plan with `say(i)` for each message. With a
+// mark for every one, where a mark stands is a message; with '' and with
+// nothing for one at a time, what zod says in its place is written beside it:
+// its own words, or the message of the field the rule is on. A mark anywhere
+// else, in part of a text, or not at all is refused.
+export const MARK = (i) => `__ata message ${i}__`
+const MARKED = /^__ata message (\d+)__$/
+export function liveText (count, planOf) {
+  const refuse = () => no('a value a call gives the schema is more than a message')
+  const lit = (v) => v === undefined ? 'void 0' : JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
+  const marked = planOf(MARK); const none = planOf(() => undefined)
+  const each = Array.from({ length: count }, (_, i) => [undefined, ''].map((v) => planOf((k) => k === i ? v : MARK(k))))
+  const same = (p) => JSON.stringify([p.json, p.rewrites, p.strict, p.kinds, p.fns ? p.fns.map(String) : null, shape(p.table), shape(p.paths), shape(p.refines)])
+  // Which rules there are and what they hold, but for the messages.
+  const shape = (v) => Array.isArray(v) ? v.map(shape) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'm' && k !== 'x').map(([k, x]) => [k, shape(x)])) : typeof v === 'string' || v === null ? 0 : v
+  if (JSON.stringify(marked.json).includes('__ata message ') || [none, ...each.flat()].some((p) => same(p) !== same(marked))) refuse()
+  const get = (plan, at) => at.reduce((v, k) => v === undefined || v === null ? undefined : v[k], plan)
+  const numbered = (v) => { const hit = typeof v === 'string' && MARKED.exec(v); return hit ? +hit[1] : -1 }
+  const found = new Set(); const keeps = new Map()
+  // What is said at a place where message `i` stands. An empty text given as
+  // `{ message: '' }` is a message to zod, and given alone it is none.
+  const said = (at, i) => {
+    found.add(i)
+    const alone = get(each[i][0], at); const j = numbered(alone)
+    if (j === -1 && typeof alone === 'string' && alone.includes('__ata message ')) refuse()
+    return `__ataM[${i}] ${keeps.get(i)} ${j === -1 ? lit(alone) : `(__ataM[${j}] ${keeps.get(j) ?? refuse()} ${lit(get(none, at))})`}`
+  }
+  const write = (v, at, says) => {
+    const i = numbered(v)
+    if (i !== -1) return says ? said(at, i) : refuse()
+    if (Array.isArray(v)) return `[${v.map((x, k) => write(x, at.concat(k), says)).join(',')}]`
+    if (v && typeof v === 'object') {
+      // A wrong type: its own message, or zod's with the type it expects.
+      if (numbered(v.m) !== -1) { const x = get(none, at.concat('x')); return `{"m":${said(at.concat('m'), numbered(v.m))}${x === undefined ? '' : `,"x":${lit(x)}`}}` }
+      return `{${Object.keys(v).filter((k) => v[k] !== undefined).map((k) => `${lit(k)}:${write(v[k], at.concat(k), says && k !== 'd' && k !== 'k')}`).join(',')}}`
+    }
+    if (typeof v === 'string' && v.includes('__ata message ')) refuse()
+    return lit(v)
+  }
+  const all = () => ({ table: write(marked.table, ['table'], true), paths: write(marked.paths, ['paths'], true), refines: marked.refines ? `[${marked.refines.map((r, i) => `[${r.map((x, k) => write(x, ['refines', i, k], k === 3)).join(',')}]`).join(',')}]` : null })
+  // A field's message is read after a rule that falls back to it: the first
+  // pass learns how each is given.
+  for (const part of ['table', 'paths', 'refines']) walkMarks(marked[part], (at, i) => { const op = get(each[i][1], at) === '' ? '??' : '||'; if (keeps.has(i) && keeps.get(i) !== op) refuse(); keeps.set(i, op) }, numbered, [part])
+  const out = all()
+  if (found.size !== count) refuse()
+  return out
+}
+const walkMarks = (v, hit, numbered, at = []) => { const i = numbered(v); if (i !== -1) hit(at, i); else if (v && typeof v === 'object') for (const k of Object.keys(v)) walkMarks(v[k], hit, numbered, at.concat(k)) }

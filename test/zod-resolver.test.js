@@ -310,8 +310,8 @@ describe('zodResolver compiled away: a build', () => {
     assert.doesNotMatch(held.text, HAS_ZOD, 'zod is still in the bundle')
   })
   it('reads a schema declared inside the component, where it is made of zod alone', async () => {
-    const { text, mod } = await build('inside.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nexport function useResolver() {\n  const formSchema = z.object({\n  ${FIELDS}\n  })\n  return zodResolver(formSchema)\n}\nexport function useOther(t) {\n  const other = z.object({ name: z.string().min(2, t('short')) })\n  return zodResolver(other)\n}\n`)
-    assert.equal((text.match(/__ataZodResolver\(/g) || []).length, 1, 'the one made of zod alone, not the one that calls t()')
+    const { text, mod } = await build('inside.js', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nexport function useResolver() {\n  const formSchema = z.object({\n  ${FIELDS}\n  })\n  return zodResolver(formSchema)\n}\nexport function useOther(min) {\n  const other = z.object({ name: z.string().min(min) })\n  return zodResolver(other)\n}\n`)
+    assert.equal((text.match(/__ataZodResolver\(/g) || []).length, 1, 'the one made of zod alone, not the one with a bound from outside')
     assert.match(text, HAS_ZOD, 'the second schema still needs zod')
     await same(mod.useResolver())
   })

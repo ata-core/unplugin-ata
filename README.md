@@ -231,7 +231,7 @@ build with the plugin would compile away, and for each of the others, why not:
 
 ```
 zodResolver: 2 of 6 calls would be compiled at build time; zod leaves the files where every call is.
-  app/signup/Form.tsx:10  zodResolver(schema): the schema uses `t`, which is not zod or a constant of the file (a prop, a translation function and the like cannot be read)
+  app/signup/Form.tsx:10  zodResolver(schema): the schema uses `min`, which is not zod or a constant of the file (a prop, a translation function and the like cannot be read)
   app/signup/Form.tsx:14  zodResolver(passwords): a refine reads `minLength` from outside its own argument, which the build does not carry
   app/profile/Form.tsx:9  zodResolver(profile): contact: a union is not carried yet
   app/links/Form.jsx:12  zodResolver(formSchema): site: url() is not carried (zod does not check it with a pattern)
@@ -431,7 +431,8 @@ alone is 12.3 KB.
 
 The schema can be a constant of the file, at the top or inside the component,
 built from zod and other constants of the file, or written in the call itself.
-One built from a prop, a hook or a translation function cannot be read.
+One built from a prop cannot be read. One whose messages are translated can, see
+[messages from a translation function](#messages-from-a-translation-function).
 
 It can also be put together from other modules. A name the schema uses, or the
 schema itself, may be imported by name (`import { formSchema } from
@@ -517,6 +518,36 @@ call. From the same version a number that is not finite is reported in the
 words of the application's own zod (4.3.6 says `received number` where 4.6.7
 names the value), so a build on a zod that words it the earlier way no longer
 keeps a form for that message alone.
+
+#### Messages from a translation function
+
+```tsx
+function useLoginSchema() {
+  const { t } = useTranslation()
+  return useMemo(() => z.object({
+    email: z.string().trim().pipe(z.email(t('validEmail'))),
+    password: z.string().min(8, { message: t('tooShort') }),
+  }), [t])
+}
+// in the component
+const schema = useLoginSchema()
+const form = useForm({ resolver: zodResolver(schema) })
+```
+
+The hook, its `useMemo` and every `t()` call stay where they are; the zod
+expression alone becomes the list of messages, `[t('validEmail'), t('tooShort')]`,
+and the compiled check reads them from there. A change of language reaches the
+form as before. A message is a call given as a rule's message or under `message`
+or `error`. An empty or missing text says what zod says in its place, which the
+build asks the application's zod for each message.
+
+The build follows the resolver's argument back through constants, a function of
+the same file with one `return`, and React's `useMemo`, each used for nothing
+else. Not carried: a hook or a function imported from another module, one that is
+exported, a schema chosen by an `if`, a `refine` that reads a prop, a message that
+is not a call (`messages.short`), and a call that gives anything but a message
+(`min(minimum())`). `z.string()` with only rewrites, piped into a second string
+schema as above, is carried; any other `pipe` is not.
 
 #### An env module with zod
 
