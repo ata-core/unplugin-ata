@@ -958,7 +958,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     for (const x of [fn.typeParameters, fn.returnType, ...fn.params.map((q) => q.typeAnnotation)]) if (x) cuts.push([x.start, x.end])
     return own
   }
-  // A function refine() is given, by name or written there, with what it
+  // A function refine(), transform() or preprocess() is given, by name or written there, with what it
   // reads of its module.
   const held = (n, cuts, own) => {
     const named = n.type === 'Identifier'
@@ -978,8 +978,10 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     let ok = true
     const visitNode = (n, up) => {
       if (!ok) return false
-      // The function refine() is given; its body is not walked.
-      if ((n.type === 'Identifier' || (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator)) && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && up[0].callee.property.name === 'refine') {
+      // The function refine() is given, or transform() and preprocess(),
+      // which only an env field carries (src/zod-env.js); its body is not
+      // walked.
+      if ((n.type === 'Identifier' || (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator)) && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && /^(?:refine|transform|preprocess)$/.test(up[0].callee.property.name)) {
         if (!held(n, cuts, own)) ok = false
         return false
       }

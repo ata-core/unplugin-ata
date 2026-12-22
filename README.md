@@ -270,6 +270,7 @@ prints the same as data. A build prints the same lines in its report.
 | `zodSafeParse` | `true` | Answer `schema.safeParse(value)` on a zod 4 schema with a check compiled at build time, where the file uses the schema for nothing else and reads the result only through `success`, `data` and each issue's `code`, `path` and `message`, so zod leaves that file. See [zod without a form library](#zod-without-a-form-library-schemasafeparsevalue). |
 | `zodAlways` | `false` | A `zodResolver` or `safeParse` call in a file built for a browser is left as written where zod stays on the page through a module the file still imports, since the compiled check would then be added to zod instead of replacing it. `true` compiles every call the build can read. See [where zod stays on the page](#where-zod-stays-on-the-page). |
 | `zodPure` | `true` | Mark a constant that only builds a zod schema as free of side effects, so a page that reads another export of the same module does not load zod for a schema nothing reads. Off for a server build. See [schemas nothing reads](#schemas-nothing-reads). |
+| `zodEnv` | client builds | Compile the browser fields of `createEnv` from `@t3-oss/env-*` 0.13 or later, so the env module does not keep zod on every page. See [an env module with zod](#an-env-module-with-zod). |
 | `sharedErrors` | `'auto'` | Where a compiled validator's error detail comes from. A compact module carries its verdict and its schema and takes its errors from `ata-validator/error-runtime`, which the bundle holds once. `'auto'` scans the project's sources at build start (skipping `node_modules`, build output and test files), adds up what the replaceable calls a page loads together would save, and uses the runtime when the total pays for it; a file the scan did not see decides alone, which takes a schema of several hundred properties. Measured on projects of 1 to 40 SchemaStore schemas, no bundle came out bigger than with `false`, and 40 schemas went from 724 KB to 405 KB gzipped, on ata-validator 1.51.0. `true` writes every schema that allows it compact, and `false` never. The scan adds little to the build, measured in separate processes with esbuild: 84 to 85 ms for three validators, 681 to 715 ms for forty. Errors and verdicts are the same either way; a rejected document costs more, since its errors come from an interpreted walk. Needs ata-validator 1.50.0; with an older one every module stays self-contained, as before. |
 
 ## compileAway: keep `new Validator`, drop the compiler
@@ -516,6 +517,30 @@ call. From the same version a number that is not finite is reported in the
 words of the application's own zod (4.3.6 says `received number` where 4.6.7
 names the value), so a build on a zod that words it the earlier way no longer
 keeps a form for that message alone.
+
+#### An env module with zod
+
+`createEnv` from `@t3-oss/env-nextjs` is read by most pages of an application that
+uses it, and its zod schemas then keep zod on all of them. In a browser createEnv
+asks only the `client` and `shared` fields and never looks at `server`. In a build
+for a page those fields are written as compiled checks, the `server` schemas and
+the names in them are left out, and createEnv itself runs as before: the same
+values, the same issues (`code`, `path` and `message`), the same error for a server
+name read in the browser. The build for a server is not touched.
+
+Carried: what `safeParse` carries, and around it `optional()`, `nullable()`,
+`default()`, `z.preprocess()` and `transform()` where the function reads nothing the
+build cannot copy. Each field is compared with its own schema at build time. One
+field that is not carried leaves the file as written, and the report names it.
+Also left as written: a call with `extends`, `createFinalSchema`, `isServer` or
+`onValidationError`, and versions before 0.13, which import zod themselves.
+
+It is on under Vite's client build and under webpack and Rspack for the web, but
+not for a Worker or Next's edge compiler, which need the server fields. A bundler
+that does not say its output is for a page (esbuild, Rollup, Rolldown) needs
+`zodEnv: true`. Under Turbopack it is not done: the loader is not told a page from
+the edge. A module compiled this way that runs without a `window`
+throws and says so.
 
 #### Schemas nothing reads
 

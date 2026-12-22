@@ -820,6 +820,8 @@ export function createSession(userOptions = {}) {
     // Per file, what compileAway replaced and what it kept, for the report at
     // the end of the build.
     report: new Map(),
+    // createEnv calls in a build for a page: null where compiled, or why not.
+    envs: new Map(),
     // Schemas compiled away in this build, with the module source, for `verify`.
     verifying: new Map(),
     // Virtual module sources of an ahead-of-time build, by id.

@@ -23,7 +23,7 @@ function sources (root) {
       if (!e.isFile() || !SOURCE.test(e.name)) continue
       let code
       try { if (fs.statSync(p).size > 1 << 20) continue; code = fs.readFileSync(p, 'utf8') } catch { continue }
-      if (code.includes('@hookform/resolvers/zod') || code.includes('ata-validator') || code.includes('@rjsf/validator-ata') || code.includes('.safeParse(')) out.push([p, code])
+      if (code.includes('@hookform/resolvers/zod') || code.includes('ata-validator') || code.includes('@rjsf/validator-ata') || code.includes('.safeParse(') || code.includes('@t3-oss/env-')) out.push([p, code])
     }
   }
   walk(root, 0)
@@ -35,7 +35,7 @@ export async function scanProject (root, options = {}) {
   root = path.resolve(root)
   const lines = []
   const logger = { info: (m) => lines.push(['info', m]), warn: (m) => lines.push(['warn', m]) }
-  const hooks = unpluginFactory({ ...options, root, verify: false, report: true, logger })
+  const hooks = unpluginFactory({ scan: true, ...options, root, verify: false, report: true, logger })
   await hooks.buildStart.call({})
   const files = sources(root)
   const failed = []

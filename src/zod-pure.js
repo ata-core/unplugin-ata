@@ -14,10 +14,9 @@ const ZOD = /^zod(?:\/(?:v4|mini|v4-mini|v4\/mini))?$/
 const EFFECT = /^(?:config|setErrorMap|register|registry|globalRegistry|meta|compile|parse|parseAsync|safeParse|safeParseAsync|spa|encode|decode|encodeAsync|decodeAsync|safeEncode|safeDecode|safeEncodeAsync|safeDecodeAsync|validate|toJSONSchema|fromJSONSchema|constructor|prototype|__proto__|call|apply|bind)$/
 const uncast = (n) => { while (/^(?:TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|ParenthesizedExpression)$/.test(n.type)) n = n.expression; return n }
 
-export function markPure (code) {
-  if (!/['"]zod(?:\/[\w/-]+)?['"]/.test(code)) return null
-  let ast
-  try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return null }
+// The constants of a parsed module that only build a schema: [statement,
+// declarator].
+export function pureSchemas (ast) {
   const zod = new Set()
   for (const st of ast.program.body) {
     if (st.type === 'ImportDeclaration') {
@@ -26,7 +25,7 @@ export function markPure (code) {
       }
     }
   }
-  if (!zod.size) return null
+  if (!zod.size) return []
   // Constants already found to be schemas: a call on one builds another.
   const schemas = new Set()
   // The value of an expression made of nothing but builders, literals, names
@@ -53,18 +52,29 @@ export function markPure (code) {
     if (n.type === 'CallExpression') return uncast(n.callee).type === 'MemberExpression' && builds(n.callee) && n.arguments.every((x) => x.type !== 'SpreadElement' && plain(x))
     return false
   }
-  const s = new MagicString(code)
-  let marked = 0
+  const out = []
   for (const st of ast.program.body) {
     const d = st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st
     if (d.type !== 'VariableDeclaration' || d.kind !== 'const' || d.declare) continue
     for (const x of d.declarations) {
       if (x.id.type !== 'Identifier' || !x.init || uncast(x.init).type !== 'CallExpression' || !builds(x.init)) continue
       schemas.add(x.id.name)
-      s.appendRight(x.init.start, '/* @__PURE__ */ (() => (')
-      s.appendLeft(x.init.end, '))()')
-      marked++
+      out.push([st, x])
     }
   }
-  return marked ? { code: s.toString(), map: s.generateMap({ hires: true }), marked } : null
+  return out
+}
+
+export function markPure (code) {
+  if (!/['"]zod(?:\/[\w/-]+)?['"]/.test(code)) return null
+  let ast
+  try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return null }
+  const found = pureSchemas(ast)
+  if (!found.length) return null
+  const s = new MagicString(code)
+  for (const [, x] of found) {
+    s.appendRight(x.init.start, '/* @__PURE__ */ (() => (')
+    s.appendLeft(x.init.end, '))()')
+  }
+  return { code: s.toString(), map: s.generateMap({ hires: true }), marked: found.length }
 }

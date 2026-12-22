@@ -13,6 +13,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createUnplugin } from 'unplugin'
 import { markPure } from './zod-pure.js'
+import { envForPage, mayHoldEnv } from './zod-env.js'
 import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
@@ -205,6 +206,34 @@ export const unpluginFactory = (userOptions = {}) => {
   const SITE_FILE = (code, parseOn) => code.includes('@hookform/resolvers/zod') || (parseOn && code.includes('.safeParse('))
   const resolveFrom = (spec, from) => (session.resolveImport ? session.resolveImport(spec, from) : null) || relativeResolve(spec, from) || workspaceResolve(spec, from)
   const filesOf = (r, from) => { const out = []; for (const spec of r.s) { const t = resolveFrom(spec, from); if (t && t !== from) out.push(path.resolve(t)) } return out }
+  // A build that is certainly for a page: Vite's client build, and a webpack
+  // or Rspack compiler for the web that is not Next's for the edge, which
+  // calls itself one. esbuild's browser platform is also what a Worker is
+  // built with, so there, and where the target is not known, only `zodEnv:
+  // true` says so. The scan reads a project as a page would load it.
+  const pageOnly = (hook) => {
+    if (userOptions.zodEnv === false || userOptions.zodSafeParse === false || session.zodConfigured !== false) return false
+    if (userOptions.scan === true) return true
+    // Turbopack's loader is told `web` for the edge too.
+    if (hook && typeof hook.target === 'string') return false
+    if (session.compiler) return targetsBrowser(hook) && !/edge|server|worker/i.test(session.compiler.name || '') && ![].concat(session.compiler.options.target).some((t) => /worker|node|edge/.test(String(t)))
+    if (session.vite) return targetsBrowser(hook) && (!(hook && hook.environment) || hook.environment === 'client')
+    return userOptions.zodEnv === true && (!targetKnown(hook) || targetsBrowser(hook))
+  }
+  // createEnv of @t3-oss/env without its zod (src/zod-env.js).
+  const envFor = (code, file, api, zodOptions, watch) => {
+    if (!mayHoldEnv(code)) return null
+    return envForPage(code, file, {
+      resolve: resolveFrom,
+      watch,
+      compile: (text, given) => {
+        const kept = []
+        const out = compileAway(text, file, api, { ...zodOptions, zodResolver: false, zodSafeParse: true, given, kept, sharedErrors: false })
+        if (out && out.zodParse === 1) return out
+        return { why: kept.length ? kept[0].reason.replace(/^__ataEnvSchema\.safeParse\(\): /, '') : undefined }
+      },
+    })
+  }
   const zodStaysFor = (file, code, hook, api, zodOptions) => {
     if (userOptions.zodAlways === true || session.onePass) return undefined
     const forPage = targetKnown(hook) ? targetsBrowser(hook) : (USE_CLIENT.test(code.slice(0, 2000)) || code.includes('@hookform/resolvers/zod'))
@@ -224,6 +253,7 @@ export const unpluginFactory = (userOptions = {}) => {
       try {
         if (SOURCE.test(f) && stat.size <= 1 << 20) {
           let text = fs.readFileSync(f, 'utf8')
+          if (pageOnly(hook) && !f.split(/[\\/]/).includes('node_modules')) { const e = envFor(text, f, api, zodOptions); if (e && e.code !== undefined) text = e.code }
           if (SITE_FILE(text, zodOptions.zodSafeParse) && !f.split(/[\\/]/).includes('node_modules')) {
             try { const r = compileAway(text, f, api, { ...zodOptions, sharedErrors: false }); if (r) text = r.code } catch {}
           }
@@ -407,6 +437,19 @@ export const unpluginFactory = (userOptions = {}) => {
 
     async transform(code, id, hook) {
       if (userOptions.compileAway === false) return registerOnly(code, id, hook)
+      // Vite's name for what it builds: `client`, `ssr`, or a Worker's own.
+      if (this && this.environment && this.environment.name) hook = { ...hook, environment: this.environment.name }
+      if (mayHoldEnv(code) && userOptions.zodEnv !== false) {
+        if (session.ready) await session.ready
+        const api = await session.api()
+        if (api.compiledModuleFor && pageOnly(hook)) {
+          const file = id.split('?')[0]
+          const watch = this && typeof this.addWatchFile === 'function' ? (f) => { try { this.addWatchFile(f) } catch {} } : undefined
+          const e = envFor(code, file, cachedApi(session, api), { resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }, watch)
+          if (e && e.code !== undefined) { session.envs.set(path.resolve(file), null); return { code: e.code, map: e.map } }
+          if (e) session.envs.set(path.resolve(file), { line: e.line, why: e.why })
+        }
+      }
       const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
       if (!code.includes('ata-validator') && !code.includes('@rjsf/validator-ata') && !code.includes('@hookform/resolvers/zod') && !mayParse) return pureOf(code, hook)
       if (session.ready) await session.ready
@@ -548,6 +591,10 @@ export const unpluginFactory = (userOptions = {}) => {
         const n = parsed + parseKept.length
         session.logger?.info?.(`[unplugin-ata] safeParse: ${parsed} of ${n} zod schema${n === 1 ? '' : 's'} compiled at build time${parseKept.length ? `, ${parseKept.length} left as written with zod` : ''}`)
         for (const line of parseKept) session.logger?.info?.(`[unplugin-ata] left as written: ${line}`)
+      }
+      for (const [file, e] of session.envs) {
+        const rel = path.relative(session.root || process.cwd(), file)
+        session.logger?.info?.(e ? `[unplugin-ata] left as written: ${rel}:${e.line ?? '?'} createEnv(): ${e.why}` : `[unplugin-ata] createEnv: the browser fields of ${rel} compiled at build time, zod out of that file`)
       }
       for (const file of zodStays) session.logger?.info?.(`[unplugin-ata] zod stays in ${file}: a compiled refine there calls zod`)
       if (replaced === 0 && kept.length === 0) return

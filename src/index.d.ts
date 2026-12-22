@@ -131,6 +131,16 @@ export interface Options {
    */
   zodPure?: boolean
   /**
+   * In a build for a page, compile the `client` and `shared` fields of
+   * `createEnv` from `@t3-oss/env-core`, `-nextjs` or `-nuxt` (0.13 or later)
+   * and leave its `server` schemas out, so the env module does not keep zod
+   * on every page. By default under Vite's client build and a webpack or
+   * Rspack compiler for the web that is not Next's for the edge. `true` also
+   * does it under esbuild, Rollup and Rolldown, `false` never. Not under
+   * Turbopack.
+   */
+  zodEnv?: boolean
+  /**
    * OpenAPI documents (3.0 or 3.1; JSON, or YAML with the `yaml` package) to
    * write request body validators for: `openapi.json` gives
    * `openapi.validators.mjs` and `.d.mts` beside it, one `<operation>Body`

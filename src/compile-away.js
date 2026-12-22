@@ -1850,6 +1850,10 @@ function rewrite(code, id, ata, options) {
     // text through the build's resolver (src/zod-resolver.js schemaSource).
     // Every module on the way has to build with the same copy of zod.
     const sourceOf = (name, arg) => {
+      // A schema the build made itself, beside the application's zod it is
+      // made of (src/zod-env.js).
+      const given = name !== null && options.given ? options.given.get(name) : undefined
+      if (given) return { from: { z: given.z, local: null, zodNames: new Set(), text: '', names: [name], copied: [], imp: null, parts: [], schema: given.schema } }
       const why = {}
       const ctx = options.resolveImport ? { resolve: (spec, from) => options.resolveImport(spec, from) || relativeResolve(spec, from) || workspaceResolve(spec, from), read: (file) => { if (typeof options.watch === 'function') options.watch(file); return readModule(file, parse) }, file: id, depth: 0, stack: new Set(), zods: [] } : null
       const known = name === null || zodFile.consts.has(name) || (ctx !== null && zodFile.imports.has(name))
@@ -1898,7 +1902,7 @@ function rewrite(code, id, ata, options) {
       return null
     }
     // The schema, built here from its source with the application's zod.
-    const build = (from) => new Function('__ataZ', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z)
+    const build = (from) => from.schema ? from.schema : new Function('__ataZ', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z)
     for (const r of zodFile.resolver && wantResolver ? refs : []) {
       if (r.node.name !== zodFile.resolver.local || declared.get(zodFile.resolver.local) !== 1) continue
       const call = r.parent
