@@ -57,11 +57,13 @@ const __ataZStrip = (P, pat, v) => {
 }
 //<rewrites>
 // 0 trim, 1 toLowerCase, 2 toUpperCase, 3 a coercion to a number, 4 what
-// url() hands back: the value trimmed, without ASCII tabs and line breaks.
+// url() hands back: the value trimmed, without ASCII tabs and line breaks, or
+// as it came where it is not a URL.
 // What Number() throws on (a symbol, an object with no primitive value) is
 // left as it came, and the check refuses it.
 const __ataZNum = (v) => { try { return Number(v) } catch { return v } }
-const __ataZOps = (ops, v) => { for (const op of ops) v = op === 0 ? v.trim() : op === 1 ? v.toLowerCase() : op === 2 ? v.toUpperCase() : op === 3 ? __ataZNum(v) : v.trim().replace(/[\t\n\r]/g, ''); return v }
+const __ataZUrl = (v) => { const t = v.trim(); try { new URL(t); return t.replace(/[\t\n\r]/g, '') } catch { return v } }
+const __ataZOps = (ops, v) => { for (const op of ops) v = op === 0 ? v.trim() : op === 1 ? v.toLowerCase() : op === 2 ? v.toUpperCase() : op === 3 ? __ataZNum(v) : __ataZUrl(v); return v }
 // A value zod rewrites before it checks it (trim, toLowerCase, toUpperCase,
 // a coercion to a number) is rewritten in a copy of the document, which is
 // what the check then reads.

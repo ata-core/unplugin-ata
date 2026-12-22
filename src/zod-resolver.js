@@ -694,7 +694,7 @@ export function readZodFile (ast, needResolver = true) {
     if (n.type !== 'VariableDeclaration' || !up || up[0].type === 'Program' || up[0].type === 'ExportNamedDeclaration') return
     if (up[0].type !== 'BlockStatement' || n.kind !== 'const' || n.declarations.length !== 1 || n.declarations[0].id.type !== 'Identifier' || !n.declarations[0].init) return
     const name = n.declarations[0].id.name
-    if (!consts.has(name)) consts.set(name, { stmt: n, init: n.declarations[0].init, exported: false, local: true })
+    if (!consts.has(name) && !bound.has(name)) consts.set(name, { stmt: n, init: n.declarations[0].init, exported: false, local: true })
   })
   // Names the file writes to after they are declared: a copy of one could
   // hold another value than the original.
@@ -752,6 +752,8 @@ export function readModule (file, parse) {
     const ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false })
     info = { ...readZodFile(ast, false), code, file }
   } catch { info = null }
+  // A constant inside a function of another module is not one its exports read.
+  if (info) for (const [name, c] of info.consts) if (c.local) info.consts.delete(name)
   modules.set(file, { mtime: stat.mtimeMs, info })
   return info
 }
@@ -992,6 +994,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
       // Nothing but zod's own methods by name: no computed member, and none
       // of the names that reach a function constructor.
       if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && (n.computed || /^(?:constructor|prototype|__proto__|call|apply|bind)$/.test(n.property.name))) { ok = fail('the schema reads a member the build does not follow'); return }
+      if (n.type === 'Identifier' && info.consts.has(n.name) && isFn(info.consts.get(n.name).init) && !own.has(n.name) && !(up && up[0].type === 'CallExpression' && up[1] === 'callee')) { ok = fail(`the schema uses the function \`${n.name}\` as a value`); return }
       if (n.type === 'Identifier' && isName(n, up) && n.name !== zLocal && n.name !== 'undefined' && !own.has(n.name)) {
         if (!info.consts.has(n.name) && !(ctx && info.imports && info.imports.has(n.name))) ok = fail(`the schema uses \`${n.name}\`, which is not zod, a constant of the file or a constant imported by name (a prop, a translation function and the like cannot be read)`)
         else if (!visit(n.name)) ok = false

@@ -421,6 +421,8 @@ export const e = (d: unknown) => schema.safeParse(d).error?.issues.map((i) => i.
       ['const fmt = async (v: string) => v', '(v) => !!fmt(v)', /async function/],
       ['const URL = { ok: (v: string) => v === \'a\' }', '(v) => URL.ok(v)', /global name/],
       ['const say = () => t', '(v) => v === say()', /reads `t` from outside/],
+      ["import { ok } from './l'", 'ok', /from outside/, { 'l.ts': "export let MAX = 2\nexport const other = () => { const MAX = 99; return MAX }\nexport const ok = (v: string) => v.length < MAX\n" }],
+      ["import { ok } from './l'", 'ok', /from outside|not found/, { 'm.ts': 'export default 2\n', 'l.ts': "import MAX from './m'\nexport const other = () => { const MAX = 99; return MAX }\nexport const ok = (v: string) => v.length < MAX\n" }],
       ["import { list } from './l'", '(v) => list.includes(v)', /other code could change/, { 'l.ts': "export const list = ['a']\n" }],
     ]) {
       const { text, log } = await build(page(decl, fn), others)
@@ -435,7 +437,7 @@ export const e = (d: unknown) => schema.safeParse(d).error?.issues.map((i) => i.
       const { text, mod, log } = await build(src(u))
       assert.match(text, /__ataZSchema\(/, log.join('\n')); assert.doesNotMatch(text, HAS_ZOD)
       const real = await zodOf(src(u))
-      for (const a of ['https://a.co', ' https://a.co ', 'https://a\n.co', 'file:///x', ' ftp://a.co\t', 'x', ' x ', '', 'https://a.co/' + 'b'.repeat(30), 5, null, undefined]) assert.equal(show(mod.f({ a })), show(real.mod.f({ a })), `${u} on ${show(a)}`)
+      for (const a of ['https://a.co', ' https://a.co ', 'https://a\n.co', 'file:///x', ' ftp://a.co\t', 'x', ' x ', '', 'https://a.co/' + 'b'.repeat(30), ' ' + 'x'.repeat(29), ' https://a.co/' + 'b'.repeat(17), 5, null, undefined]) assert.equal(show(mod.f({ a })), show(real.mod.f({ a })), `${u} on ${show(a)}`)
     }
   })
   it('reads a schema made by a function of the project', async () => {
