@@ -209,6 +209,9 @@ export const unpluginFactory = (userOptions = {}) => {
   const SITE_FILE = (code, parseOn) => code.includes('@hookform/resolvers/zod') || (parseOn && code.includes('.safeParse('))
   // `ataDir` is withAta's: the folder Next.js runs in.
   const ofApp = typeof userOptions.ataDir === 'string' ? appPaths(aliasesFor(userOptions.ataDir)) : () => null
+  // What the compile follows a schema's import with: the build's own paths,
+  // then the application's.
+  const byPaths = () => session.resolveImport ? (spec, from) => session.resolveImport(spec, from) || ofApp(spec, from) : undefined
   // While the pages are read (pageForms) each import is looked for once.
   let looked = null
   const resolveFrom = (spec, from) => {
@@ -248,7 +251,7 @@ export const unpluginFactory = (userOptions = {}) => {
       },
     })
   }
-  const zodOptionsFor = (api) => ({ zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) })
+  const zodOptionsFor = (api) => ({ zodResolver: userOptions.zodResolver !== false && session.zodConfigured === false, zodSafeParse: userOptions.zodSafeParse !== false && session.zodConfigured === false, resolveImport: byPaths(), ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) })
   const ZOD_IMPORT = /^(?:zod(?:\/.*)?|@hookform\/resolvers\/zod)$/
   // What the modules below a file are, each read once per version of it: as
   // the build leaves it, with its own calls compiled where they can be, so a
@@ -676,7 +679,7 @@ export const unpluginFactory = (userOptions = {}) => {
         if (api.compiledModuleFor && pageOnly(hook)) {
           const file = id.split('?')[0]
           const watch = this && typeof this.addWatchFile === 'function' ? (f) => { try { this.addWatchFile(f) } catch {} } : undefined
-          const e = envFor(code, file, cachedApi(session, api), { resolveImport: session.resolveImport, ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }, watch)
+          const e = envFor(code, file, cachedApi(session, api), { resolveImport: byPaths(), ir: userOptions.ir === true || (userOptions.ir !== false && api.irDefault === true) }, watch)
           if (e && e.code !== undefined) { session.envs.set(path.resolve(file), null); return { code: e.code, map: e.map } }
           if (e) session.envs.set(path.resolve(file), { line: e.line, why: e.why })
         }
@@ -731,7 +734,7 @@ export const unpluginFactory = (userOptions = {}) => {
       const zodOptions = zodOptionsFor(api)
       const zodStays = SITE_FILE(code, parseOn) && (zodOptions.zodResolver || parseOn) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
       const standalone = !!session.standalone && session.standalone === realFile(file)
-      const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: session.resolveImport, table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+      const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, watch: watchFile, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
       if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
       // A file the build rewrote runs what the plugin's ata-validator wrote on
       // the ata-validator the file resolves: the build stops where their

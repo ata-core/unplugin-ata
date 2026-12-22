@@ -101,6 +101,13 @@ describe('a form by the pages it is on', () => {
     assert.equal(await compiled({ ...web, 'web/parts/bell.tsx': USES }, { app: 'web' }), false)
   })
 
+  it("a schema imported by the application's own paths is compiled where the build's root is above it", async () => {
+    const form = FORM.replace(/import \{ z \}.*\nconst schema.*\n/, "import { schema } from '@/parts/schema'\n")
+    assert.match(form, /@\/parts\/schema/)
+    const files = { 'web/tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./*"]}}}', 'web/app/page.tsx': PAGE, 'web/app/form.tsx': form, 'web/parts/schema.ts': `import { z } from 'zod'\nexport const schema = z.object({ name: z.string().min(1) })\n` }
+    assert.equal(await compiled(files, { app: 'web' }), true)
+  })
+
   it('an import that is not found holds the form', async () => {
     const files = { 'app/page.tsx': PAGE, 'app/form.tsx': FORM, 'app/layout.tsx': layout() }
     assert.equal(await compiled({ ...files, 'app/bell.tsx': `'use client'\nimport { a } from '#made/a'\nexport const Bell = () => a\n` }), false)
