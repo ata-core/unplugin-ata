@@ -113,13 +113,19 @@ const inUnits = ({ zodSchema, jsonSchema }) => {
   const d = zodSchema._zod.def
   if (d.type === 'string' && (d.checks || []).some((c) => /_length$|^length_/.test(c._zod.def.check) && !countsCharacters(c))) boundsInUnits(jsonSchema)
 }
-// The bounds of one node as patterns; one that characters and units meet alike
-// (at least one, at most none) stays as it is.
+// The bounds of one node, counted in code units. A text without a surrogate is
+// as long either way, so it keeps minLength and maxLength and their errors; one
+// with a surrogate is held to the pattern. A bound both ways meet alike (at
+// least one, at most none) stays as it is.
+const SURROGATE = '(?:(?!)\\_)|[\\uD800-\\uDFFF]'
 function boundsInUnits(node) {
-  const said = []
-  if (node.minLength > 1) { said.push({ pattern: unitsPattern(node.minLength) }); delete node.minLength }
-  if (node.maxLength > 0) { said.push({ pattern: unitsPattern(0, node.maxLength) }); delete node.maxLength }
-  if (said.length) node.allOf = [...(node.allOf || []), ...said]
+  const plain = {}; const units = []
+  if (node.minLength > 1) { plain.minLength = node.minLength; units.push({ pattern: unitsPattern(node.minLength) }); delete node.minLength }
+  if (node.maxLength > 0) { plain.maxLength = node.maxLength; units.push({ pattern: unitsPattern(0, node.maxLength) }); delete node.maxLength }
+  if (!units.length) return node
+  const had = (node.allOf || []).find((b) => b.if && b.if.pattern === SURROGATE)
+  if (had) { had.then.allOf.push(...units); Object.assign(had.else, plain) }
+  else node.allOf = [...(node.allOf || []), { if: { pattern: SURROGATE }, then: { allOf: units }, else: plain }]
   return node
 }
 // valibot's length(), minLength() and maxLength() read `.length` of a text.
@@ -622,6 +628,20 @@ function patternOnly(node) {
   return node
 }
 
+// A document, and it again with each of its texts written in emoji: as many
+// characters, and as many code units. The documents are made from the JSON
+// Schema, which counts characters, and a library may count units.
+function withEmoji(doc) {
+  const out = [doc]
+  const visit = (v, put) => {
+    if (typeof v === 'string') { if (v.length > 0 && v.length <= 256) for (const n of new Set([v.length, Math.ceil(v.length / 2)])) out.push(put('\u{1f600}'.repeat(n))) }
+    else if (Array.isArray(v)) v.slice(0, 2).forEach((x, i) => visit(x, (y) => put(v.map((z, k) => k === i ? y : z))))
+    else if (v !== null && typeof v === 'object') for (const k of Object.keys(v)) if (k !== '__proto__') visit(v[k], (y) => put({ ...v, [k]: y }))
+  }
+  visit(doc, (y) => y)
+  return out
+}
+
 // The written validators held against the library they were made from: for
 // each export, documents made from its JSON Schema (valid ones, ones with a
 // rule broken, the two sides of every bound) are given to the library's own
@@ -650,7 +670,7 @@ export async function agreement(file, base, text, mod, schemas, vendors, dropped
       try { docs = generate(schemas[name], count, 1, compiled).filter((d) => d !== undefined) } catch (e) { report.skipped.push(`${name}: ${e.message}`); continue }
       report.exports++
       let shown = 0
-      for (const d of docs) {
+      for (const d of docs.flatMap(withEmoji)) {
         let want
         try { want = source(mod[name], copy(d)) === true } catch (e) { report.skipped.push(`${name}: ${adapter.vendor} threw on a document (${e && e.message ? String(e.message).slice(0, 80) : e})`); break }
         const got = compiled(d)

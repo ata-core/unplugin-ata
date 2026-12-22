@@ -49,6 +49,8 @@ for (const [name, [text, asked]] of Object.entries(CASES)) {
       assert.equal(page.validate(d).valid, want)
     }
     assert.ok(taken > 20)
+    // A text without an emoji keeps the keyword its error always had.
+    assert.deepEqual(['a', 'abcde'].map((a) => page.validate({ ...base, a }).errors.map((e) => e.keyword)), [['minLength'], ['maxLength']])
   })
 }
 
