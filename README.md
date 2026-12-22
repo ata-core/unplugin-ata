@@ -538,8 +538,8 @@ Also left as written: a call with `extends`, `createFinalSchema`, `isServer` or
 It is on under Vite's client build and under webpack and Rspack for the web, but
 not for a Worker or Next's edge compiler, which need the server fields. A bundler
 that does not say its output is for a page (esbuild, Rollup, Rolldown) needs
-`zodEnv: true`. Under Turbopack it is not done: the loader is not told a page from
-the edge. A module compiled this way that runs without a `window`
+`zodEnv: true`. Under Turbopack it is on with `withAta` and Next.js 16 or later;
+an earlier Next.js does not tell the loader a page from the edge. A module compiled this way that runs without a `window`
 throws and says so.
 
 #### Schemas nothing reads

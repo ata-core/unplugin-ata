@@ -214,8 +214,9 @@ export const unpluginFactory = (userOptions = {}) => {
   const pageOnly = (hook) => {
     if (userOptions.zodEnv === false || userOptions.zodSafeParse === false || session.zodConfigured !== false) return false
     if (userOptions.scan === true) return true
-    // Turbopack's loader is told `web` for the edge too.
-    if (hook && typeof hook.target === 'string') return false
+    // Turbopack's loader is told `web` for the edge too; withAta's rule for
+    // the browser says which it is.
+    if (hook && typeof hook.target === 'string') return hook.target === 'web' && hook.page === true
     if (session.compiler) return targetsBrowser(hook) && !/edge|server|worker/i.test(session.compiler.name || '') && ![].concat(session.compiler.options.target).some((t) => /worker|node|edge/.test(String(t)))
     if (session.vite) return targetsBrowser(hook) && (!(hook && hook.environment) || hook.environment === 'client')
     return userOptions.zodEnv === true && (!targetKnown(hook) || targetsBrowser(hook))
@@ -334,6 +335,7 @@ export const unpluginFactory = (userOptions = {}) => {
         const warning = __internal.buildOptionsWarning(await session.api())
         if (warning) session.logger?.warn?.(warning)
       }
+      if (userOptions.outDir) outDir(userOptions.outDir, session.root || userOptions.root)
       const { files, results } = await session.compileAll()
       const changed = results.filter((r) => r.changed).length
       session.logger?.info?.(`[unplugin-ata] compiled ${files.length} schema(s), ${changed} file(s) written`)

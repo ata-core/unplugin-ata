@@ -5,6 +5,8 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -15,8 +17,8 @@ const require = createRequire(import.meta.url)
 const loader = require('../src/turbopack.cjs')
 const here = path.dirname(fileURLToPath(import.meta.url))
 
-const run = (source, resourcePath, options = {}) => new Promise((resolve, reject) => {
-  loader.call({ async: () => (err, code) => (err ? reject(err) : resolve(code)), getOptions: () => options, resourcePath, rootContext: here }, source)
+const run = (source, resourcePath, options = {}, target = undefined) => new Promise((resolve, reject) => {
+  loader.call({ async: () => (err, code) => (err ? reject(err) : resolve(code)), getOptions: () => options, resourcePath, rootContext: here, target }, source)
 })
 
 const FORM = "import { Validator } from 'ata-validator'\nconst v = new Validator({ type: 'object', properties: { email: { type: 'string', format: 'email' } }, required: ['email'] })\nexport const check = (d) => v.validate(d)\n"
@@ -34,6 +36,22 @@ describe('withAta', () => {
     assert.equal(webpackConfig.plugins.length, 1)
     assert.ok(ran, 'the config\'s own webpack function did not run')
   })
+  it('Next.js 16: one rule for what a page runs, one for the rest; an earlier Next.js, one rule', () => {
+    const cwd = process.cwd()
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ata-next-'))
+    fs.mkdirSync(path.join(root, 'node_modules', 'next'), { recursive: true })
+    const at = (version) => {
+      fs.writeFileSync(path.join(root, 'node_modules', 'next', 'package.json'), JSON.stringify({ name: 'next', version }))
+      process.chdir(root)
+      try { return withAta({ distDir: 'out-x' }, { report: false }).turbopack.rules['*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'] } finally { process.chdir(cwd) }
+    }
+    try {
+      const [page, rest] = at('16.0.0')
+      assert.equal(page.condition, 'browser'); assert.deepEqual(rest.condition, { not: 'browser' })
+      assert.deepEqual(page.loaders[0].options, { report: false, outDir: 'out-x', ataPage: true })
+      assert.deepEqual(rest.loaders[0].options, { report: false, outDir: 'out-x' })
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
   it('refuses to overwrite a rule of the same pattern', () => {
     assert.throws(() => withAta({ turbopack: { rules: { '*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}': { loaders: [] } } } }), /already has/)
   })
@@ -44,6 +62,13 @@ describe('the Turbopack loader', () => {
     const out = await run(FORM, path.join(here, 'fixtures', 'form.js'))
     assert.notEqual(out, FORM)
     assert.doesNotMatch(out, /new Validator\(/)
+  })
+  it('takes the server fields out of createEnv for a page, and never for the edge, which is `web` too', async () => {
+    const env = "import { createEnv } from '@t3-oss/env-nextjs'\nimport { z } from 'zod'\nexport const env = createEnv({ server: { SECRET: z.string() }, client: { NEXT_PUBLIC_A: z.string() }, runtimeEnv: {} })\n"
+    const file = path.join(here, 'fixtures', 'env-next.ts')
+    const page = await run(env, file, { ataPage: true }, 'web')
+    assert.doesNotMatch(page, /SECRET|from 'zod'/)
+    for (const [options, target] of [[{}, 'web'], [{ zodEnv: true }, 'web'], [{ ataPage: true }, 'node'], [{}, 'node']]) assert.match(await run(env, file, options, target), /SECRET/, `${JSON.stringify(options)} ${target}`)
   })
   it('leaves node_modules and files without ata-validator alone', async () => {
     assert.equal(await run(FORM, path.join(here, 'node_modules', 'x', 'form.js')), FORM)

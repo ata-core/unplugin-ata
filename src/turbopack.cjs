@@ -24,12 +24,13 @@ function sessionFor (options, root) {
 
 module.exports = function ataTurbopackLoader (source) {
   const done = this.async();
-  const options = (this.getOptions && this.getOptions()) || {};
+  // `ataPage` is withAta's: this rule sees only what a page runs.
+  const { ataPage, ...options } = (this.getOptions && this.getOptions()) || {};
   const file = this.resourcePath;
   sessionFor(options, this.rootContext || process.cwd()).then(async (hooks) => {
     if (!hooks.transformInclude(file)) return done(null, source);
     // Turbopack runs the loader once for the browser and once for the server.
-    const out = await hooks.transform.call({ addWatchFile: (f) => this.addDependency(f) }, source, file, { target: this.target });
+    const out = await hooks.transform.call({ addWatchFile: (f) => this.addDependency(f) }, source, file, { target: this.target, page: ataPage === true });
     done(null, out ? out.code : source, out && out.map ? out.map : undefined);
   }, done).catch(done);
 };

@@ -136,10 +136,15 @@ export interface Options {
    * and leave its `server` schemas out, so the env module does not keep zod
    * on every page. By default under Vite's client build and a webpack or
    * Rspack compiler for the web that is not Next's for the edge. `true` also
-   * does it under esbuild, Rollup and Rolldown, `false` never. Not under
-   * Turbopack.
+   * does it under esbuild, Rollup and Rolldown, `false` never. Under
+   * Turbopack it needs `withAta` and Next.js 16.
    */
   zodEnv?: boolean
+  /**
+   * A folder the build writes to, from the project's root, which is not read
+   * as source. Bundlers and `withAta` (Next's `distDir`) say it themselves.
+   */
+  outDir?: string
   /**
    * OpenAPI documents (3.0 or 3.1; JSON, or YAML with the `yaml` package) to
    * write request body validators for: `openapi.json` gives
