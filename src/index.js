@@ -256,7 +256,9 @@ export const unpluginFactory = (userOptions = {}) => {
   // compiled only where the build reads every page the file is on, which is
   // Next.js's production build (pageForms), and none of them says its name.
   const throwsOn = (hook) => {
-    if (userOptions.zodSafeParse === false || !pageOnly(hook) || session.zodConfigured !== false) return false
+    // `ataDir` says that withAta runs it: folders named as Next.js's prove
+    // nothing under a bundler of its own, whose entry is not read.
+    if (typeof userOptions.ataDir !== 'string' || userOptions.zodSafeParse === false || !pageOnly(hook) || session.zodConfigured !== false) return false
     if (hook && typeof hook.target === 'string' ? hook.production !== true : !(session.compiler && session.compiler.options.mode === 'production')) return false
     return pagesOf().length > 0
   }
@@ -707,10 +709,12 @@ export const unpluginFactory = (userOptions = {}) => {
         }
       }
       const mayParse = userOptions.zodSafeParse !== false && code.includes('.safeParse(')
-      const mayThrow = pageOnly(hook) && mayCallParse(code)
+      const mayThrow = typeof userOptions.ataDir === 'string' && mayCallParse(code)
       if (!mayRewrite(code) && !mayThrow) return pureOf(code, hook)
+      // Whether zod is configured as a whole is known once this is over.
       if (session.ready) await session.ready
       const throws = mayThrow && throwsOn(hook)
+      if (!mayRewrite(code) && !throws) return pureOf(code, hook)
       // A module a schema's parts were read from is a dependency of this
       // file the bundler no longer sees once the import has left it: it is
       // named to the bundler, so a change to it rebuilds this file in a

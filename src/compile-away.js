@@ -2070,10 +2070,10 @@ function rewrite(code, id, ata, options) {
       for (const f of take) {
         if (f.throws) {
           const local = `__ataZP${zodSchemas.length}`
-          const { values, issue } = f.plan
+          const { values, issue, read } = f.plan
           // The issue names the values again: written once.
           const body = Object.entries(issue).map(([k, v]) => `${JSON.stringify(k)}: ${k === 'values' && lit(v) === lit(values) ? `${local}V.slice()` : lit(v)}`).join(', ')
-          zodSchemas.push(`const ${local}V = ${lit(values)};\nconst ${local} = /*#__PURE__*/ __ataZThrower(${local}V, () => ({ ${body} }));\n`)
+          zodSchemas.push(`const ${local}V = ${lit(values)};\nconst ${local} = /*#__PURE__*/ __ataZThrower(${local}V, () => ({ ${body} })${read ? ', true' : ''});\n`)
           for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
           if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: true, label: `${f.name}.parse()` })
           zodThrows = true

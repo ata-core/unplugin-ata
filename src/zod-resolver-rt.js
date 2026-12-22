@@ -285,14 +285,16 @@ const __ataZSchema = (compiled, T, P, R, F) => ({ safeParse: (values) => { const
 // zod throws. Who catches it is not known, so what can be read of it is zod's:
 // its name, its class's name, its issues whole, its message (the issues as
 // text) and how it prints. It is not an instance of zod's class and has none
-// of its methods.
-const __ataZThrower = (values, issue) => {
+// of its methods. `read`: zod's message is a getter (4.6.7), which a browser
+// does not call for the first line of the stack.
+const __ataZThrower = (values, issue, read) => {
   const Thrown = Object.defineProperty(class extends Error {}, 'name', { value: 'ZodError' })
   const parse = (v) => {
     if (values.includes(v)) return v
     const e = new Thrown(); const issues = [issue()]
     const own = (k, value, shown) => Object.defineProperty(e, k, { value, writable: shown, enumerable: shown, configurable: shown })
-    own('name', 'ZodError', true); own('issues', issues, false); own('message', JSON.stringify(issues, null, 2), true); own('toString', () => e.message, false)
+    own('name', 'ZodError', true); own('issues', issues, false); const m = JSON.stringify(issues, null, 2)
+    read ? Object.defineProperty(e, 'message', { get: () => m, enumerable: true, configurable: true }) : own('message', m, true); own('toString', () => e.message, false)
     if (Error.captureStackTrace) Error.captureStackTrace(e, parse)
     throw e
   }

@@ -409,7 +409,7 @@ export function parseRefusal (plan) {
   return null
 }
 
-// What schema.parse(value) needs on the page, { values, issue }, for a schema
+// What schema.parse(value) needs on the page, { values, issue, read }, for a schema
 // whose whole error is one constant: an enum or a literal. It is held to
 // zod's own parse here, on the values, on what is near them and on what is
 // not a value at all: what comes back, and everything of the error a catch
@@ -426,21 +426,23 @@ export function planThrow (schema, make = thrower) {
   const issue = said.error.issues[0]
   if (JSON.stringify(JSON.parse(JSON.stringify(issue))) !== JSON.stringify(issue) || Object.values(issue).some((v) => v === undefined || typeof v === 'function')) no('an issue that cannot be written down')
   const text = JSON.stringify(issue)
-  const mine = make(values, () => JSON.parse(text))
+  let read = false
+  try { schema.parse('\u0000 not a member') } catch (e) { read = typeof (Object.getOwnPropertyDescriptor(e, 'message') || {}).get === 'function' }
+  const mine = make(values, () => JSON.parse(text), read)
   // Where zod keeps its methods, on the error or on its class, changed between
   // versions; what toString gives is compared on its own.
   const HIDDEN = new Set(['_zod', 'toString', 'format', 'flatten', 'addIssue', 'addIssues', 'isEmpty', 'stack', 'cause'])
   const seen = (s, v) => {
     let out
     try { out = s.parse(v) } catch (e) {
-      const own = Object.getOwnPropertyNames(e).filter((k) => !HIDDEN.has(k)).sort().map((k) => [k, Object.prototype.propertyIsEnumerable.call(e, k)])
+      const own = Object.getOwnPropertyNames(e).filter((k) => !HIDDEN.has(k)).sort().map((k) => { const d = Object.getOwnPropertyDescriptor(e, k); return [k, d.enumerable, d.configurable, 'value' in d] })
       return JSON.stringify([e instanceof Error, e.constructor.name, Object.prototype.toString.call(e), e.name, e.message, String(e), e.issues, JSON.stringify(e), Object.keys(e), own, String(e.stack).startsWith('ZodError: ' + e.message)])
     }
     return Object.is(out, v) ? 'the value' : 'another value'
   }
   const near = values.flatMap((v) => [v, String(v), Number(v), [v], v + ' ', ' ' + v, String(v).toUpperCase(), String(v).toLowerCase(), Object(v)])
   for (const v of [...near, undefined, null, '', 0, -0, 1, NaN, Infinity, true, false, {}, [], Symbol('x'), () => 1, 1n, new Date(0), 'constructor', '__proto__', 'toString']) if (seen(schema, v) !== seen(mine, v)) no('zod throws an error here that the build does not make')
-  return { values, issue }
+  return { values, issue, read }
 }
 
 // The zod a file imports, as that file resolves it: the value its local name

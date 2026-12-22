@@ -34,7 +34,7 @@ export default function withAta (nextConfig = {}, options = {}) {
     ...nextConfig,
     turbopack: { ...turbopack, rules },
     webpack (config, ctx) {
-      config.plugins.unshift(unplugin.webpack(options))
+      config.plugins.unshift(unplugin.webpack({ ...options, ataDir: loader.options.ataDir }))
       return typeof nextConfig.webpack === 'function' ? nextConfig.webpack(config, ctx) : config
     },
   }

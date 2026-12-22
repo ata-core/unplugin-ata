@@ -724,9 +724,6 @@ catches it, so the call is left as written
 - where zod leaves none of its pages. Where it leaves some and stays on others,
   it is compiled, and the others carry the few hundred bytes of the check too.
 
-With zod 4.6.7 the first line of `error.stack` differs in a browser: zod's says
-`ZodError`, this one also the message.
-
 Measured on a six-field signup form read as above (esbuild, minified,
 gzipped, zod 4.6.7): 93,079 B as written, 3,329 B through the plugin. The
 example above comes to 3,048 B with esbuild, 3,370 B with Vite, 3,047 B with
