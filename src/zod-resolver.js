@@ -32,7 +32,8 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { parseExpression } from '@babel/parser'
-import { closesOver, GLOBALS } from './zod.js'
+import { closesOver, countsCharacters, GLOBALS, unitsPattern } from './zod.js'
+export { countsCharacters }
 import { patternRefusal, urlCheckText, urlValueText } from './zod-exact.js'
 
 export const ZOD_RESOLVERS = '@hookform/resolvers/zod'
@@ -280,11 +281,8 @@ export function planZod (schema, opts = {}) {
     } else if (def.type === 'string') {
       const len = []
       if (def.coerce) no('coerce on a string is not carried')
-      // The JSON Schema keywords count characters. Where this zod counts code
-      // units the bound is a pattern: `\\_` is not allowed under the u flag, so
-      // the check runs it without, and there a character is a code unit.
-      const atLeast = (c, n, entry) => countsCharacters(c) ? put('minLength', n, entry) : put('pattern', `^[\\s\\S\\_]{${n}}`, entry)
-      const atMost = (c, n, entry) => countsCharacters(c) ? put('maxLength', n, entry) : put('pattern', `^[\\s\\S\\_]{0,${n}}$`, entry)
+      const atLeast = (c, n, entry) => countsCharacters(c) ? put('minLength', n, entry) : put('pattern', unitsPattern(n), entry)
+      const atMost = (c, n, entry) => countsCharacters(c) ? put('maxLength', n, entry) : put('pattern', unitsPattern(0, n), entry)
       out.type = 'string'; table[`${sp}/type`] = { t: typeEntry(node, 'string', [null, 1, true, {}]), l: before ? undefined : len }
       // zod runs a length check on anything that has a length, a string or
       // not, and words the default message by what it was given.
@@ -539,16 +537,6 @@ export function zodFor (file, source, kind) {
 export const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', '@ab', 'A!1', 'Ab!1x', 'abc123', 'user_name', 'Abcdef1!', 'Passw0rd!', '123456', '1234567890', '42', ' 7 ', '1e3', '2024-01-01', 'https://example.com', '+15555550100', '  ab ', ' A@B.CO ', 'ABC', 'Stra\u00dfe', 'abcdefghijklmnopqrstuvwxyz0123456789', 'a@b.co', 'A1b2c3d4', '12345', '123e4567-e89b-42d3-a456-426614174000', 0, 1, -1, 0.5, 17, 18, 100, 1e9, 2 ** 60, NaN, Infinity, true, false, [], ['a'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], {}, { length: 1 }, { length: 99 }, new Date(0), '\u{1f600}', '\u{1f600}\u{1f600}', '\u{1f600}\u{1f600}\u{1f600}', 'a\u{1f600}', '\ud83d', 'a\ude00b']
 // Texts about as long as a bound, in characters and in code units: an emoji is
 // one character and two units, and zod counted units before it counted characters.
-// Whether this zod counts characters where the check sets a length, or code
-// units, as it did up to 4.4: asked of the check itself, with emoji. A bound
-// both count alike answers true.
-export const countsCharacters = (c) => {
-  const d = c._zod.def
-  if (d.check === 'min_length' ? d.minimum < 2 : (d.check === 'max_length' ? d.maximum : d.length) < 1) return true
-  const asked = { value: '\u{1f600}'.repeat(d.check === 'min_length' ? d.minimum - 1 : d.check === 'max_length' ? d.maximum : d.length), issues: [] }
-  c._zod.check(asked)
-  return (asked.issues.length === 0) === (d.check !== 'min_length')
-}
 export const longAs = (n) => !Number.isInteger(n) || n < 0 || n > 10000 ? [] : [...new Set([n - 1, n, n + 1].filter((k) => k >= 0).flatMap((k) => ['a'.repeat(k), '\u{1f600}'.repeat(k), '\u{1f600}'.repeat(k >> 1) + 'a'.repeat(k & 1)]))]
 // Strings a regex() of a field may match, for a field no value of the pool
 // passes: the pattern read as literal characters, single-character atoms
