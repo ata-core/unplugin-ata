@@ -846,8 +846,8 @@ const RESOLVERS = '@hookform/resolvers/ata-validator'
 // and reads instancePath and schemaPath of each error, and of a `required` one
 // the name of the missing property. An ata-validator whose ata-validator/ir
 // has no field for that name is asked for keyword and params, which hold it.
-const ZOD_USE = { fields: ['instancePath', 'schemaPath', 'missingProperty'], named: true }
-const ZOD_USE_WHOLE = { fields: ['keyword', 'instancePath', 'schemaPath', 'params'] }
+const ZOD_USE = { fields: ['instancePath', 'schemaPath', 'missingProperty'], named: true, alone: true }
+const ZOD_USE_WHOLE = { fields: ['keyword', 'instancePath', 'schemaPath', 'params'], alone: true }
 // rjsf's form packages: core and the themes.
 const RJSF_FORMS = /^@rjsf\/(core|mui|antd|chakra-ui|fluentui-rc|semantic-ui|daisyui|shadcn|primereact|react-bootstrap|mantine)$/
 
@@ -1638,17 +1638,18 @@ function rewrite(code, id, ata, options) {
   // and what is written onto the document are what validate() gave.
   // `only`: 'isValid' where the module was written with the verdict alone
   // (irFor), which may be exported as another procedure's name
-  // (`export{v17 as isValid}`).
+  // (`export{v17 as isValid}`). 'validate' where nothing calls the verdict,
+  // which then is not named either.
   const placeIR = (index, src, verdictOnly, validOnly, holes = false, only = null) => {
     const m = /^import \{([^}]*)\} from "ata-validator\/kernels"\n/.exec(src)
     const text = (m ? src.slice(m[0].length) : src).replace(/^export\s*\{\s*([\w$]+)\s+as\s+isValid\s*\};?[ \t]*$/m, 'const isValid = $1;').replace(/^export (function|const) /gm, '$1 ')
-    const body = pruneModule(text, (verdictOnly || only === 'isValid' ? ['isValid'] : ['validate', 'isValid']).concat(holes ? ['setFormats'] : []))
+    const body = pruneModule(text, (verdictOnly || only === 'isValid' ? ['isValid'] : only === 'validate' ? ['validate'] : ['validate', 'isValid']).concat(holes ? ['setFormats'] : []))
     // The helpers the pruned body still names (a verdict module drops the
     // error constructor with the error procedures).
     const names = (m ? m[1].split(',').filter(Boolean) : []).filter((n) => new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(body))
     for (const n of names) irKernels.add(n)
     const alias = names.length ? `const ${names.map((n) => `${n} = __ataK_${n}`).join(', ')};\n` : ''
-    const ret = validOnly ? '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }' : verdictOnly ? '{ isValidObject: isValid }' : '{ validate, isValidObject: isValid }'
+    const ret = validOnly ? '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }' : verdictOnly ? '{ isValidObject: isValid }' : only === 'validate' ? '{ validate }' : '{ validate, isValidObject: isValid }'
     if (holes) { placeOnce(index, `const __ataCompiled${index} = (F) => {\n${alias}${body}\nsetFormats(F);\nreturn ${ret};\n};\n`); return }
     placeOnce(index, `const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${ret};\n})();\n`)
   }
@@ -1796,7 +1797,7 @@ function rewrite(code, id, ata, options) {
       try { tab = ata.ir.tableModule(schema, opts) } catch { tab = null }
       if (tab) return { src: tab, place: placeTable }
     }
-    return { src: irSrc, only, named, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only) }
+    return { src: irSrc, only, named, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only || (use && use.alone ? 'validate' : null)) }
   }
   // Names a format function written in the options must not use (buildOptionsOf).
   const buildConsumers = new Set([validatorName, resolverName, defineSchema, schemaOfName].filter(Boolean))

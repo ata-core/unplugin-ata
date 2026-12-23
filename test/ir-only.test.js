@@ -96,7 +96,7 @@ describe('one export where the page calls one method', { skip }, () => {
   it('zodResolver: without the error messages zod words itself', async () => {
     const { out, page } = await both(`import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nconst schema = z.object({ name: z.string().min(2), email: z.email() })\nexport const r = zodResolver(schema)\n`)
     assert.equal(out.zod, 1)
-    assert.deepEqual(returns(out.code), ['{ validate, isValidObject: isValid }'])
+    assert.deepEqual(returns(out.code), ['{ validate }'])
     assert.doesNotMatch(out.code.slice(out.code.indexOf('const __ataCompiled0'), out.code.indexOf('})();')), /message:/, 'the module writes no message, which the zod runtime does not read')
     const { zodResolver } = await import('@hookform/resolvers/zod')
     const { z } = await import('zod')

@@ -19,7 +19,7 @@ const own = createRequire(import.meta.url)('ata-validator/package.json')
 const { specialize } = await import('ata-validator/ir')
 let NAMED = false
 try { NAMED = /missingProperty:"a"/.test(specialize({ type: 'object', required: ['a'] }, { richErrors: false, fields: ['missingProperty'] })) } catch {}
-const CEILING = 2772
+const CEILING = 2745
 let dir
 before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-page-')) })
 after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
@@ -66,7 +66,7 @@ it('the account form', async () => {
   const docs = [good, {}, null, undefined, [], 'x', { ...good, extra: 1 }]
   for (const k of Object.keys(good)) { docs.push(Object.fromEntries(Object.entries(good).filter(([q]) => q !== k))); for (const v of ['', ' ', 'x', 'FREE', 5, null, undefined, {}, 'x'.repeat(201), '\u{1f600}'.repeat(200), '\u{1f600}'.repeat(201), '\u{1f600}'.repeat(4), 'a@b..co']) docs.push({ ...good, [k]: v }, { [k]: v }) }
   await same(p, docs)
-  if (NAMED) for (const gone of ['keyword:', 'params:', 'allowedValues', '.keyword']) assert.ok(!p.text.includes(gone), `the page holds ${gone}`)
+  if (NAMED) for (const gone of ['keyword:', 'params:', 'allowedValues', '.keyword', 'isValidObject']) assert.ok(!p.text.includes(gone), `the page holds ${gone}`)
   const size = zlib.gzipSync(p.text, { level: 9 }).length
   if (process.env.SHOW) { console.log(own.version, p.text.length, size, zlib.brotliCompressSync(p.text).length); await fs.writeFile(process.env.SHOW, p.text) }
   if (NAMED) assert.ok(size <= CEILING, `${size} bytes gzipped`)
