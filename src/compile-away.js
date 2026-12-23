@@ -70,7 +70,7 @@ import { needsIdna, IDNA_SPECIFIER, ataSpecifier } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
-import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
+import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1866,6 +1866,7 @@ function rewrite(code, id, ata, options) {
   let parseRuntime = false
   let zodFlat = false
   let zodThrows = false
+  let zodTake = false
   // The pieces of the objects this file parses, where it does.
   let zodObjects = null; let zodEarly = false
   // A compiled refine calls zod: the file imports it once more for that.
@@ -2142,7 +2143,9 @@ function rewrite(code, id, ata, options) {
         if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: !!f.parse, label: f.parse ? `${f.name}.safeParse()` : `zodResolver(${f.call.arguments[0] && f.call.arguments[0].type === 'Identifier' ? f.call.arguments[0].name : '...'})` })
         if (f.successOnly) {
           const local = `__ataZS${index}`
-          zodSchemas.push(`const ${local} = { safeParse: (v) => ({ success: __ataCompiled${index}.isValidObject(v) }) };\n`)
+          const shape = takeShape(f.plan.paths)
+          if (shape) zodTake = true
+          zodSchemas.push(`const ${local} = { safeParse: (v) => ({ success: __ataCompiled${index}.isValidObject(${shape ? `__ataZTake(${lit(shape)}, v)` : 'v'}) }) };\n`)
           for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
           parseDone++
           continue
@@ -2561,6 +2564,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
+  if (zodTake) addImport(ZOD_TAKE)
   if (zodThrows) addImport(ZOD_THROWS + (zodObjects ? zodObjectFor(!(zodDone || parseRuntime), zodEarly) + piecesText(zodObjects) : ''))
   const ataFrom = (spec) => { const at = ataSpecifier(spec, id); return at === spec ? `'${spec}'` : JSON.stringify(at) }
   if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from ${ataFrom('ata-validator/compiled-verdict')};\n`)

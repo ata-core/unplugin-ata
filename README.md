@@ -760,10 +760,10 @@ with a mapper, `z.treeifyError(error)`, `z.prettifyError(error)`,
 schema that is exported or used as a value. The report names each schema left
 as written and why, and `unplugin-ata scan` lists them without building.
 
-Three things differ from zod and are not looked for by the build. A field a
-value only inherits is read as missing where the schema has no trim, default
-or other rewrite: `schema.safeParse(error)` on an `Error` does not find its
-`name`. A `refine` that changes the value it is given changes a copy. And a
+Three things differ from zod and are not looked for by the build. A `Proxy`
+that answers a read of a field and has no `has` trap holds no such field for
+the page: a required one is refused, as zod refuses it, in the words for a
+missing field, and an optional one, which zod reads, is left out. A `refine` that changes the value it is given changes a copy. And a
 file that hands what `parse()` throws to a function that reads it by a name
 only zod's error has is found by that name (`ZodError`, `flatten()`,
 `_errors`, and `format()` in a `catch`), so a helper
@@ -787,17 +787,15 @@ sets zod's messages as a whole gets nothing replaced.
 
 Before a schema is replaced the build holds it to zod's `safeParse` on the
 documents it makes for a resolver and on values that are not objects at all,
-comparing the verdict, the data and every issue with its path. A schema with a
-field named like something every object inherits (`toString`, `constructor`)
-fails that check, since zod reads such a field from the prototype, and is kept.
+comparing the verdict, the data and every issue with its path.
 `test/zod-safe-parse.test.js` does the same on generated schemas and through
 real builds.
 
-One difference is known. A field must be the object's own: zod also takes a
-field the object inherits, such as a getter of a class, and the compiled check
-reports it as missing. Form values, `JSON.parse` output and object literals have
-only fields of their own. Where you pass class instances with getters, turn the
-rewrite off with `zodSafeParse: false`.
+The page copies the fields the schema names before it checks them, reading each
+once, and hands back that copy. A field the value inherits is read as zod reads
+it: the `name` of a `DOMException`, a getter of a class.
+`test/zod-odd-values.test.js` compares such values, proxies, getters and texts of
+every kind with zod's answers.
 
 `schema.parse(value)` is compiled for a page of a Next.js production build where
 the schema is an enum, a literal, or an object of simple fields such as the search

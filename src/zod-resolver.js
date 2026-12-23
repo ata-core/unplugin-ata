@@ -39,7 +39,6 @@ import { patternRefusal, urlCheckText, urlValueText } from './zod-exact.js'
 export const ZOD_RESOLVERS = '@hookform/resolvers/zod'
 const RT_TEXT = fs.readFileSync(new URL('./zod-resolver-rt.js', import.meta.url), 'utf8')
 const bare = (text) => text.replace(/^\/\/[^\n]*\n/gm, '')
-export const ZOD_RUNTIME = bare(RT_TEXT)
 // A value a default can be on the page: text, a number, a boolean, null, or
 // an array or a plain object of those (one level, which is as deep as zod
 // copies a default before it hands it back).
@@ -49,6 +48,7 @@ const constant = (v) => flatValue(v) || (Array.isArray(v) ? v.every(flatValue) :
 // a trim or a case rewrite: the rest only reaches it through a plan that
 // says so (plan.rewrites).
 const without = (text, part) => text.replace(new RegExp(`//<${part}>\\n[\\s\\S]*?//</${part}>\\n`, 'g'), '')
+export const ZOD_RUNTIME = bare(without(RT_TEXT, 'plain'))
 // The run-time text for a file: the part that rewrites strings and the part
 // that runs refine functions only where a plan of the file needs them. The
 // rest reaches them only through a plan that says so.
@@ -65,11 +65,20 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   // field issues the order in which the plan visited the fields suffices.
   // Strict objects and refinements can also issue after their children.
   const arrays = kinds.arrays !== false
-  const parts = { rewrites, refines, strict, resolver, parse, flat, throws: false, objects: false, received: true, arrays, tree: arrays || strict || refines }
+  const parts = { rewrites, plain: !rewrites, take: false, refines, strict, resolver, parse, flat, throws: false, objects: false, received: true, arrays, tree: arrays || strict || refines }
   for (const k of ['nulls', 'defaults', 'missing', 'loose', 'unions', 'holes']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
   return earlier(bare(text), !!kinds.number)
+}
+// The fields a file that reads only `success` copies before its check: null
+// where the schema holds no object, and its value goes to the check as it is.
+export const ZOD_TAKE = bare(/\/\/<take>\n([\s\S]*?)\/\/<\/take>\n/.exec(RT_TEXT)[1])
+export const takeShape = (paths) => {
+  let object = false
+  const go = (at) => { const n = paths[at]; if (n.a) { const item = go(`${at}/*`); return item ? [item] : 0 } if (!n.k) return 0; object = true; return Object.fromEntries(n.k.map((k) => [k, go(`${at}/${esc(k)}`)])) }
+  const shape = go('')
+  return object ? shape : null
 }
 // The part that answers parse(), which needs nothing of the rest.
 export const ZOD_THROWS = bare(/\/\/<throws>\n([\s\S]*?)\/\/<\/throws>\n/.exec(RT_TEXT)[1])
@@ -90,9 +99,9 @@ export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validat
 // The same text as functions of this process: selfCheck uses the issue list
 // and the returned data, and a test builds the whole resolver from it with
 // the real toNestErrors, validateFieldsNatively and appendErrors.
-export const zodRuntime = (nest, native, append, kinds = {}) => new Function('__ataZNest', '__ataZNative', '__ataZAppend', earlier(ZOD_RUNTIME, !!kinds.number) + '\nreturn { run: __ataZRun, resolver: __ataZodResolver, schema: __ataZSchema, flat: __ataZFlat }')(nest, native, append)
-const RT = zodRuntime(null, null, null)
-const RT_EARLIER = zodRuntime(null, null, null, { number: true })
+export const zodRuntime = (nest, native, append, kinds = {}, rewrites = true) => new Function('__ataZNest', '__ataZNative', '__ataZAppend', earlier(rewrites ? ZOD_RUNTIME : bare(RT_TEXT.replace(/^\/\/<rewrites>\n(?=  \/\/ In a file)[\s\S]*?\/\/<\/rewrites>\n/m, '')), !!kinds.number) + '\nreturn { run: __ataZRun, resolver: __ataZodResolver, schema: __ataZSchema, flat: __ataZFlat }')(nest, native, append)
+// By whether the schema rewrites, and by how a number is named.
+const RT = [false, true].map((rewrites) => [{}, { number: true }].map((kinds) => zodRuntime(null, null, null, kinds, rewrites)))
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER
 // What a refusal says for the kinds of schema that are not carried.
@@ -245,7 +254,7 @@ export function planZod (schema, opts = {}) {
       if (!constant(d) || show(outer.safeParse(undefined).data) !== show(d)) no('a default that is not text, a number, a boolean, null, or a list or an object of those is not carried')
       const back = outer.safeParse(d)
       if (!back.success || show(back.data) !== show(d)) no('a default the field itself would refuse or rewrite is not carried')
-      here.d = d; paths[''].p = 1; rewrites = true; kinds.defaults = true
+      here.d = d; rewrites = true; kinds.defaults = true
     } else if (optional) here.q = 1
     // any() and unknown() take undefined; whether the key may also be absent
     // is asked of zod by the object that holds the field.
@@ -271,7 +280,7 @@ export function planZod (schema, opts = {}) {
       const u = node.safeParse(undefined)
       if (u.success || u.error.issues.length !== 1 || u.error.issues[0].code !== 'invalid_union') no('a union that says something else of a missing value is not carried')
       // The document of the check has the value once under each option.
-      here.g = u.error.issues[0].message; paths[''].p = 1; paths[''].v = 1; rewrites = true; kinds.unions = true
+      here.g = u.error.issues[0].message; paths[''].v = 1; rewrites = true; kinds.unions = true
       out.type = 'object'; out.properties = {}; here.k = def.options.map((_, i) => String(i)); out.required = here.k.slice()
       options++
       here.k.forEach((k, i) => { out.properties[k] = walk(def.options[i], `${sp}/properties/${k}`, `${ip}/${k}`) })
@@ -301,7 +310,7 @@ export function planZod (schema, opts = {}) {
       kinds.forEach((k, i) => { if (k === 'w' && any && i > firstCheck && i < lastCheck) no('a rewrite between two checks') })
       const pre = (before || []).map((c) => { const op = opOf(c._zod.def); return op === -1 ? no('a rewrite other than trim, toLowerCase and toUpperCase') : op }); const post = []
       checks.forEach((c, i) => { if (kinds[i] === 'w') (!any || (!head && i < firstCheck) ? pre : post).push(opOf(c._zod.def)) })
-      if (pre.length) { here.w = pre; paths[''].p = 1; rewrites = true }
+      if (pre.length) { here.w = pre; rewrites = true }
       if (post.length) { here.x = post; rewrites = true }
       // z.email() and the like: the format is the schema itself and is
       // checked before its checks.
@@ -343,7 +352,7 @@ export function planZod (schema, opts = {}) {
       // z.coerce.number(): zod takes Number(value) first, of whatever came,
       // so the only wrong type left is NaN. The same is done to a copy of the
       // document before the check.
-      if (def.coerce) { here.w = [3]; paths[''].p = 1; rewrites = true }
+      if (def.coerce) { here.w = [3]; rewrites = true }
       const t = { t: typeEntry(node, 'number', def.coerce ? ['a', {}, 'x y'] : [null, 'a', true, {}]) }
       if (fmt.length || head) t.i = [head ? -0.5 : checks.indexOf(fmt[0]), ...one(node, 0.5, (i) => i.code === 'invalid_type' && i.expected === 'int', 'int')]
       table[`${sp}/type`] = t
@@ -624,7 +633,7 @@ const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefin
 // the pool, and on documents with several fields wrong. `validate` is the
 // check compiled from plan.json with plain errors.
 export function selfCheck (schema, plan, validate, parse = false) {
-  const rt = plan.kinds && plan.kinds.number ? RT_EARLIER : RT
+  const rt = RT[+!!plan.rewrites][+!!(plan.kinds && plan.kinds.number)]
   const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) { if (k === '__proto__') Object.defineProperty(o, k, { value: copyOf(d[k]), enumerable: true, writable: true, configurable: true }); else o[k] = copyOf(d[k]) } return o }
   // Each option of a union is the sample in turn.
   let unions = 1; const docs = []

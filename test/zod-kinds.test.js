@@ -133,7 +133,7 @@ describe('zod kinds compiled away: the plan against zod', () => {
       for (const breakIt of [
         () => { plan.json.properties.n.type = 'string' }, () => { plan.json.properties.o.type = 'object' }, () => { plan.json.required.push('q') }, () => { plan.json.required = [] },
         () => { plan.paths['/d'].d = 'y' }, () => { delete plan.paths['/d'].d }, () => { plan.paths['/dl'].d = [] }, () => { delete plan.paths['/any'].m }, () => { plan.paths['/any'].m[1] = 'gone' }, () => { delete plan.paths[''].y },
-        () => { plan.json.properties.q.type = ['number', 'null', 'string'] }, () => { plan.json.properties.any = { type: 'string' } }, () => { plan.json.required.push('any') }, () => { delete plan.paths[''].p },
+        () => { plan.json.properties.q.type = ['number', 'null', 'string'] }, () => { plan.json.properties.any = { type: 'string' } }, () => { plan.json.required.push('any') }, () => { plan.rewrites = false },
       ]) {
         const keep = JSON.stringify(plan)
         breakIt()
@@ -183,7 +183,8 @@ describe('zod kinds compiled away: the plan against zod', () => {
     assert.doesNotMatch(base, /n\.l\b|'d' in |n\.n\b|__ataZMissing|c\.m\b|v === null\) return v/)
     const sizes = {}
     for (const k of ['nulls', 'defaults', 'missing', 'loose']) { const text = zodRuntimeFor(true, true, true, true, true, true, { [k]: true }); assert.ok(text.length > base.length, k); sizes[k] = text.length - base.length }
-    assert.match(zodRuntimeFor(false, false, false, true, false, false, { nulls: true }), /v === null\) return v/)
+    // The copy takes a null as it takes any value that is not an object.
+    assert.equal(zodRuntimeFor(false, false, false, true, false, false, { nulls: true }), zodRuntimeFor(false, false, false, true, false, false))
     assert.doesNotMatch(zodRuntimeFor(false, false, false, true, false, false, { nulls: true }), /const __ataZPrep|const __ataZRefine/)
     assert.match(zodRuntimeFor(true, false, false, true, false, false, { defaults: true }), /'d' in n/)
     assert.match(zodRuntimeFor(false, false, false, true, false, false, { missing: true }), /__ataZMissing/)
@@ -247,7 +248,7 @@ describe('zod kinds compiled away: a build', () => {
     assert.doesNotMatch(plain, KIND)
     const nulls = (await build(page('z.string().min(2).nullable()'))).text
     assert.doesNotMatch(nulls, HAS_ZOD)
-    assert.match(nulls, /v === null\) return v/); assert.doesNotMatch(nulls, /__ataZMissing|"d" in |__ataZPrep = /)
+    assert.doesNotMatch(nulls, /__ataZMissing|"d" in |__ataZPrep = /)
     const filled = (await build(page("z.string().default('x')"))).text
     assert.match(filled, /"d" in /); assert.doesNotMatch(filled, /__ataZMissing|v === null\) return v/)
     // zod 4.6.7 reports the key of an unknown() where it is absent; 4.2.1

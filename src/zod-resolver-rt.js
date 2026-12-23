@@ -13,7 +13,7 @@ const __ataZReceived = (v) => {
 }
 //</received>
 const __ataZSeg = (s) => s.replace(/~1/g, '/').replace(/~0/g, '~')
-const __ataZEsc = (k) => k.replace(/~/g, '~0').replace(/\//g, '~1')
+const __ataZEsc = (k) => /[~/]/.test(k) ? k.replace(/~/g, '~0').replace(/\//g, '~1') : k
 const __ataZAt = (root, ip) => { let v = root; if (ip) for (const seg of ip.slice(1).split('/')) v = v == null ? undefined : v[__ataZSeg(seg)]; return v }
 // A place in the tables is a path with `*` for an item of an array: the
 // pattern of an instance path, and its place in zod's order (the order of
@@ -38,21 +38,24 @@ const __ataZKey = (P, ip) => {
   return [P[ip].o]
 }
 // What zod hands back: the declared keys, a key present with undefined kept,
-// an array item by item.
+// an array item by item. It is made before the check, which then reads this
+// copy: each field is read once and as zod reads it, an inherited one too
+// (the name of a DOMException, a getter of a class), and what is handed back
+// is what was checked. A value of the wrong type is left for the check to refuse.
 const __ataZStrip = (P, pat, v) => {
   const n = P[pat]
-//<nulls>
-  if (v === null) return v
-//</nulls>
 //<arrays>
-  if (n.a) return Array.isArray(v) ? Array.from(v, (x) => x === undefined ? x : __ataZStrip(P, pat + '/*', x)) : v
+  if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZStrip(P, pat + '/*', x)) : v
 //</arrays>
 //<unions>
-  if (n.g) { const k = v.is || 0; return v[k] === undefined ? v[k] : __ataZStrip(P, pat + '/' + k, v[k]) }
+  if (n.g) { if (v == null) return v; const k = v.is || 0; return v[k] === undefined ? v[k] : __ataZStrip(P, pat + '/' + k, v[k]) }
 //</unions>
-  if (!n.k) return n.x && typeof v === 'string' ? __ataZOps(n.x, v) : v
+//<rewrites>
+  if (n.x && typeof v === 'string') return __ataZOps(n.x, v)
+//</rewrites>
+  if (!n.k || v === null || typeof v !== 'object' || Array.isArray(v)) return v
   const out = {}
-  for (const key of n.k) if (key in v) { const c = v[key]; out[key] = c === undefined ? c : __ataZStrip(P, pat + '/' + __ataZEsc(key), c) }
+  for (const key of n.k) if (key in v) out[key] = __ataZStrip(P, pat + '/' + __ataZEsc(key), v[key])
 //<loose>
   // A loose object: the keys the schema does not name, after its fields, as
   // they came (an inherited one too, and never one named __proto__).
@@ -97,7 +100,7 @@ const __ataZPrep = (P, pat, v) => {
   // and must not become the copy's prototype, where the fields would then be
   // read from it.
   const out = {}
-  for (const key in v) if (key !== '__proto__') out[key] = v[key]
+  for (const key in v) if (key !== '__proto__' && !n.k.includes(key)) out[key] = v[key]
   for (const key of n.k) if (key in v) out[key] = __ataZPrep(P, pat + '/' + __ataZEsc(key), v[key])
 //<defaults>
   for (const key of n.k) if (!(key in v) && 'd' in P[pat + '/' + __ataZEsc(key)]) out[key] = __ataZPrep(P, pat + '/' + __ataZEsc(key))
@@ -276,20 +279,28 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
 // One document: { data } as zod returns it, or { issues } as zod reports them.
 // A schema with refine() runs its functions on a document the check passed too.
 const __ataZRun = (validate, T, P, values, R, F) => {
-  const doc = P[''].p ? __ataZPrep(P, '', values) : values
+//<plain>
+  const doc = __ataZStrip(P, '', values)
+  const data = () => doc
+//</plain>
+//<rewrites>
+  // In a file with a rewrite the copy is made with it.
+  const doc = __ataZPrep(P, '', values)
+  const data = () => __ataZStrip(P, '', doc)
+//</rewrites>
   const r = validate(doc)
 //<strict>
   // A document the check passed can still hold a key a strict object does
   // not name.
-  if (P[''].z) { __ataZGiven = values; const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); __ataZGiven = undefined; return found.length ? { issues: found } : { data: __ataZStrip(P, '', doc) } }
+  if (P[''].z) { __ataZGiven = values; const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); __ataZGiven = undefined; return found.length ? { issues: found } : { data: data() } }
 //</strict>
 //<missing>
   // A document the check passed can still lack the key of such a field.
-  if (P[''].y) { const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); return found.length ? { issues: found } : { data: __ataZStrip(P, '', doc) } }
+  if (P[''].y) { const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); return found.length ? { issues: found } : { data: data() } }
 //</missing>
-  if (r.valid && !R) return { data: __ataZStrip(P, '', doc) }
+  if (r.valid && !R) return { data: data() }
   const issues = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F)
-  return issues.length ? { issues } : { data: __ataZStrip(P, '', doc) }
+  return issues.length ? { issues } : { data: data() }
 }
 //<resolver>
 const __ataZodResolver = (compiled, T, P, ro, R, F) => async (values, _, options) => {
@@ -320,6 +331,18 @@ const __ataZodResolver = (compiled, T, P, ro, R, F) => async (values, _, options
   return { values: {}, errors: __ataZNest(errors, options) }
 }
 //</resolver>
+//<take>
+// For a file that reads `success` alone, which carries none of the above: the
+// fields a check reads, copied as __ataZStrip copies them. `s` is the shape,
+// an object by its keys, an array by its item, 0 for any other value.
+const __ataZTake = (s, v) => {
+  if (!s || v === null || typeof v !== 'object' || Array.isArray(s) !== Array.isArray(v)) return v
+  if (Array.isArray(s)) return Array.from(v, (x) => __ataZTake(s[0], x))
+  const out = {}
+  for (const k in s) if (k in v) out[k] = __ataZTake(s[k], v[k])
+  return out
+}
+//</take>
 //<parse>
 // schema.safeParse(value), for a file that reads what it returns through
 // success, data, and the code, path and message of each issue, and through
@@ -373,7 +396,7 @@ const __ataZObject = (fields, read) => {
     for (const [k, f, miss] of fields) {
       const had = k in v
       if (!had && !miss) continue
-      const r = f(v[k])
+      const r = f(had ? v[k] : undefined)
       if (r instanceof __ataZNo) issues.push(r.i); else if (r !== undefined || had || miss === 2) out[k] = r
     }
     return issues.length ? __ataZThrow(issues, read, parse) : out
