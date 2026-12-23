@@ -615,12 +615,21 @@ words for a missing field, and an optional one, which zod reads, is left out.
 `test/zod-odd-values.test.js` compares such values, getters and texts of every
 kind with zod's answers.
 
-Measured on a six-field signup form read as above (esbuild, minified,
-gzipped, zod 4.6.7): 93,079 B as written, 3,329 B through the plugin. The
-example above comes to 3,048 B with esbuild, 3,370 B with Vite, 3,047 B with
-webpack and 3,109 B with Rspack, each without zod in the bundle.
+Measured on the example above, minified and gzipped, zod 4.6.7 and
+ata-validator 1.66.3. The files written through the plugin hold no zod:
 
-In a Next.js 16.4.6 application with two client pages, one with that schema
+| | as written | through the plugin |
+|---|---|---|
+| Vite | 28,999 B | 7,220 B |
+| webpack | 24,395 B | 5,963 B |
+| Rspack | 23,810 B | 6,002 B |
+| esbuild | 93,061 B | 6,269 B |
+
+More than half of that is `z.email()`, whose pattern runs through ata's own
+matcher. With `z.string()` in its place the example comes to 2,899 B with
+esbuild.
+
+Measured with version 0.17.0, in a Next.js 16.4.6 application with two client pages, one with that schema
 and one that imports its schema from `lib/` and reads
 `error.flatten().fieldErrors`, the chunk that held zod (30,489 B under
 Turbopack, 24,430 B under webpack) is gone, and all the client JavaScript of
