@@ -79,4 +79,40 @@ describe('compileAway: its own compiled resolver', () => {
     assert.equal((await built.resolve(doc, undefined, OPTIONS[0])).values, doc)
     assert.notEqual((await built.resolveRaw(doc, undefined, OPTIONS[0])).values, doc)
   })
+
+  // A field name is any key: the ones a JSON Pointer escapes, dots and
+  // brackets, an empty one, and a name that reads as an escape itself. With
+  // the browser's own validation on, the element is told once, of its error.
+  for (const settings of [{}, { ir: true }, { ir: false }, { sharedErrors: true }]) {
+    it(`names every field and tells the browser as the package does, ${JSON.stringify(settings)}`, async () => {
+      const names = ['unit/no', 'a~b', 'c~1d', 'e~0f', 'g.h', 'i[0]', 'plain']
+      const text = (n) => `${JSON.stringify(n)}: { type: 'string', minLength: 3 }`
+      const file = path.join(dir, 'names.js')
+      await fs.writeFile(file, `import { ataResolver } from '@hookform/resolvers/ata-validator'
+export const S = { type: 'object', properties: { ${names.map(text).join(', ')}, rows: { type: 'array', items: { type: 'object', properties: { ${text('x/y')}, ${text('p~q')} }, required: ['x/y', 'p~q'] } } }, required: ${JSON.stringify(names)} }
+export const resolve = ataResolver(S)
+export const resolveRaw = ataResolver(S, undefined, { raw: true })
+`)
+      const { build } = await import('esbuild')
+      const out = path.join(dir, `names-${Object.entries(settings).flat().join('-') || 'plain'}.mjs`)
+      await build({ absWorkingDir: dir, entryPoints: [file], bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'silent', plugins: [esbuildPlugin({ verify: false, report: false, ...settings })] })
+      assert.doesNotMatch(await fs.readFile(out, 'utf8'), /class Validator\b/)
+      const built = await import(pathToFileURL(out).href)
+      const full = Object.fromEntries(names.map((n) => [n, 'long enough']))
+      const docs = [full, {}, Object.fromEntries(names.map((n) => [n, 'x'])), { ...full, rows: [{}, { 'x/y': 'x', 'p~q': 'x' }, { 'x/y': 'abc', 'p~q': 'abc' }] }]
+      for (const n of names) { const less = { ...full }; delete less[n]; docs.push(less, { ...full, [n]: 'x' }) }
+      const paths = [...names, 'rows.0.x/y', 'rows.1.p~q']
+      const run = async (resolver, doc, native, criteriaMode) => {
+        const told = []; const fields = {}
+        for (const n of paths) fields[n] = { name: n, ref: { name: n, setCustomValidity: (m) => told.push([n, m]), reportValidity: () => told.push([n]) } }
+        const r = await resolver(structuredClone(doc), undefined, { fields, names: paths, criteriaMode, shouldUseNativeValidation: native })
+        return JSON.stringify([r, told], (k, v) => k === 'ref' ? v && v.name : v)
+      }
+      for (const [name, runtime] of [['resolve', ataResolver(built.S)], ['resolveRaw', ataResolver(built.S, undefined, { raw: true })]]) {
+        for (const doc of docs) for (const native of [false, true]) for (const mode of ['firstError', 'all']) {
+          assert.equal(await run(built[name], doc, native, mode), await run(runtime, doc, native, mode), `${name} ${JSON.stringify(doc)} native ${native} ${mode}`)
+        }
+      }
+    })
+  }
 })
