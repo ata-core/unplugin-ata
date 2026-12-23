@@ -26,6 +26,8 @@ const USE = {
   safe: U + 'export const f = (v: unknown) => { const r = s.safeParse(v); return r.success ? { data: r.data } : r.error.issues.map((i) => [i.code, i.path, i.message]) }\n',
   flat: U + 'export const f = (v: unknown) => { const r = s.safeParse(v); return r.success ? { data: r.data } : r.error.flatten() }\n',
   success: U + 'export const f = (v: unknown) => s.safeParse(v).success\n',
+  // A file with a schema that rewrites carries the lines for it, and its other schemas run them too.
+  mixed: U.replace("import { s } from '../schema'", "import { z } from 'zod'\nimport { s } from '../schema'") + 'const t = z.object({ q: z.string().trim() })\nexport const g = (v: unknown) => t.safeParse(v).success\nexport const f = (v: unknown) => { const r = s.safeParse(v); return r.success ? { data: r.data } : r.error.issues.map((i) => [i.code, i.path, i.message]) }\n',
   parse: U + 'export const f = (v: unknown) => s.parse(v)\n',
 }
 const B = { a: 'abc', b: 2 }
@@ -62,7 +64,7 @@ const make = async (surface, schema) => {
   await fs.mkdir(root + '/node_modules'); for (const d of ['zod', '@hookform', 'react-hook-form', 'ata-validator']) await fs.symlink(dep(d), path.join(root, 'node_modules', d))
   const load = (file, query, text) => new Promise((resolve, reject) => loader.call({ async: () => (e, c) => e ? reject(e) : resolve(c), getOptions: () => ({ report: false, verify: false, ataDir: root, ataPage: true }), resourcePath: file, resourceQuery: query, rootContext: root, mode: 'production', target: 'web', context: path.dirname(file), addDependency () {}, addContextDependency () {}, addMissingDependency () {}, emitWarning () {}, emitError () {}, cacheable () {} }, text))
   const plugin = { name: 'ata', setup (b) { b.onResolve({ filter: /\?ata-clean$/ }, (a) => ({ path: path.resolve(a.resolveDir, a.path.replace('?ata-clean', '')), suffix: '?ata-clean' })); b.onLoad({ filter: /\.tsx?$/ }, async (a) => a.path.includes('node_modules') ? undefined : { contents: await load(a.path, a.suffix, await fs.readFile(a.path, 'utf8')), loader: 'tsx' }) } }
-  const one = async (out, plugins) => { const r = await build({ entryPoints: [root + '/app/use.tsx'], bundle: true, format: 'esm', platform: 'node', outfile: path.join(root, out), plugins, metafile: true, logLevel: 'silent', absWorkingDir: root, banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } }); return { f: (await import(pathToFileURL(path.join(root, out)).href)).f, zod: Object.entries(Object.values(r.metafile.outputs)[0].inputs).some(([k, v]) => /[\\/]zod[\\/]/.test(k) && v.bytesInOutput > 50) } }
+  const one = async (out, plugins) => { const r = await build({ entryPoints: [root + '/app/use.tsx'], bundle: true, format: 'esm', platform: 'node', outfile: path.join(root + '-out', out), plugins, metafile: true, logLevel: 'silent', absWorkingDir: root, banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" } }); return { f: (await import(pathToFileURL(path.join(root + '-out', out)).href)).f, zod: Object.entries(Object.values(r.metafile.outputs)[0].inputs).some(([k, v]) => /[\\/]zod[\\/]/.test(k) && v.bytesInOutput > 50) } }
   return [await one('zod.mjs', []), await one('ata.mjs', [plugin])]
 }
 // What a caller can see: keys in order, prototypes, undefined, -0.
@@ -70,7 +72,7 @@ const show = (x, d = 0) => { if (d > 6) return '…'; if (typeof x === 'string')
 const says = async (f, d) => { try { return 'gave ' + show(await f(d)) } catch (e) { return 'threw ' + (e && e.name) + ' ' + (e && e.message) + (e && e.issues ? show(e.issues) : '') } }
 
 // A page keeps zod for these: the build says why, and there is nothing to compare.
-const KEPT = { form: ['catch', 'search', 'scalar', 'rows'], safe: ['union', 'catch', 'search'], flat: ['union', 'catch', 'search'], success: ['union', 'catch', 'search'] }
+const KEPT = { form: ['catch', 'search', 'scalar', 'rows'], safe: ['union', 'catch', 'search'], flat: ['union', 'catch', 'search'], success: ['union', 'catch', 'search'], mixed: ['union', 'catch', 'search'] }
 // A Proxy that answers a read and has no `has` trap holds, for the page, no
 // such field: a required one is refused, as zod refuses it (in other words),
 // and an optional one, which zod reads, is absent. A revoked one is never
