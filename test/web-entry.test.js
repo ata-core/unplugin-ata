@@ -232,7 +232,7 @@ async function esbuildPage(root, entries, every, extra = {}) {
   const { build } = await import('esbuild')
   const outdir = `${root}-${every ? 'every' : 'plugin'}`
   await fsp.rm(outdir, { recursive: true, force: true })
-  await build({ entryPoints: entries.map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', external: ['react'], ...extra, plugins: every ? [asEvery(), esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, compileAway: false })] : [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })] })
+  await build({ entryPoints: entries.map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', external: ['react'], ...extra, plugins: every ? [asEvery(), esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, compileAway: false, features: false })] : [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })] })
   return (e) => path.join(outdir, e)
 }
 const IDNA = Symbol.for('ata-validator.idna')
@@ -249,6 +249,13 @@ const PAGES = {
   'pattern.js': [KEPT({ type: 'object', properties: { a: { type: 'string', pattern: '(a+)+$' }, b: { type: 'string', pattern: '^[0-9]{3}$' } } }, '{ abortEarly: false }'), [{ a: 'aaa', b: '123' }, { a: 'b', b: '12' }]],
   'draft7.js': [KEPT({ $schema: D7, type: 'array', items: [{ type: 'string', default: 'x' }, { type: 'string', format: 'email' }] }, '{ useDefaults: true, abortEarly: false }'), [[], ['a', 'a@b.co'], ['a', 'nope']]],
   'idn.js': [KEPT(fm(['idn-hostname']), '{ abortEarly: false }'), [{ 'idn-hostname': 'münchen.de' }, { 'idn-hostname': '-x.de' }]],
+  // The rich errors of an older spelling need a piece its verdict does not.
+  'draft7-plain.js': [KEPT({ $schema: D7, type: 'object', properties: { a: { $ref: '#/definitions/x' } }, definitions: { x: { enum: [1, 'x'] } } }, '{ abortEarly: false }'), [{ a: 1 }, { a: 2 }]],
+  // An A-label is checked where the entry has IDNA2008 and rejected without it.
+  'hostname.js': [KEPT(fm(['hostname']), '{ abortEarly: false }'), [{ hostname: 'xn--mnchen-3ya.de' }, { hostname: 'xn--a' }, { hostname: 'e.com' }, { hostname: '-' }]],
+  // A reference that names nothing fails where it stands, and nothing refuses the page.
+  'no-target.js': [KEPT({ type: 'object', properties: { a: { $ref: 'https://e.com/none.json' }, b: { type: 'string' } } }, '{ abortEarly: false }'), [{ b: 'x' }, { a: 1 }, { b: 1 }]],
+  'branches.js': [KEPT({ properties: { b: { anyOf: [{ type: 'string' }, { type: 'number', minimum: 5 }] }, a: { oneOf: [{ type: 'number' }, { minimum: 1 }] } }, required: ['c'] }, '{ abortEarly: false }'), [{ b: 3, a: 2 }, { b: 6, a: 0, c: 1 }]],
   // An instance that leaves the module: the core path took no such file.
   'exported.js': [`import { Validator } from 'ata-validator'\nexport const v = new Validator(${JSON.stringify(fm(['email', 'duration']))}, { abortEarly: false })\nexport const check = (d) => v.validate(d)\n`, [{ email: 'a@b.co', duration: 'P1D' }, { email: 'x', duration: 'x' }]],
 }

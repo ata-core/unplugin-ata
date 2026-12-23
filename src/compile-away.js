@@ -1164,7 +1164,10 @@ function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
       }
       if (!all) { unread.push({ line, reason: 'a document given to addSchema() is not a value the build reads' }); continue }
     }
-    const got = web.needs(schema, opts, docs)
+    // An entry with every piece gives the rich errors unless told not to, and
+    // they can need a piece the verdict does not (draft7, for an older spelling).
+    const asked = web.whole && (!opts || opts.richErrors === undefined) ? { ...opts, richErrors: true } : opts
+    const got = web.needs(schema, asked, docs)
     if (got.refused !== undefined) { refused.push({ line, reason: got.refused }); continue }
     for (const n of got.names) need.add(n)
     for (const n of got.idna) idna.add(n)
@@ -2526,6 +2529,9 @@ function rewrite(code, id, ata, options) {
       if (webSmall) {
         webPlan.names = [...new Set([...webPlan.names, 'order', 'richErrors', ...(webPlan.branches ? ['branches'] : [])])].sort()
         webPlan.resolvers = webPlan.all
+        // An A-label (`xn--`) in a hostname is checked by IDNA2008, which that
+        // entry has, and rejected where it is missing.
+        if (webPlan.names.some((n) => n === 'formatHostname' || n === 'formats')) webPlan.idna = true
       } else webPlan.names = webPlan.names.filter((n) => n !== 'richErrors')
       webPlan.unread = []
     }
