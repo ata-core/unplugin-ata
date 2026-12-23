@@ -24,7 +24,7 @@ function keywordsBuild (id) {
   return loaded.get(at)
 }
 
-// { none } | { constructors, check, errors, types } | null where
+// { none } | { constructors, types, check, checkDefs, errors, errorsDefs } | null where
 // withKeywords() has to stay. `declared`: the names the file declares; one of
 // a constructor's would be read in its place.
 export function keywordsFor (schema, id, declared) {
@@ -34,7 +34,7 @@ export function keywordsFor (schema, id, declared) {
   try { src = build.keywordSource(schema) } catch { return null }
   if (!src || src.refused) return null
   if (src.none) return src
-  if (typeof src.check !== 'string' || typeof src.errors !== 'string' || !Array.isArray(src.constructors) || !Array.isArray(src.types)) return null
+  if (![src.check, src.checkDefs, src.errors, src.errorsDefs].every((x) => typeof x === 'string') || !Array.isArray(src.constructors) || !Array.isArray(src.types)) return null
   if (src.constructors.some((n) => declared.has(n))) return null
   return src
 }
@@ -52,10 +52,12 @@ export function keywordsModule (name, inner, src, use) {
     lines.push("const mk = (keyword, instancePath, expected) => ({ keyword, instancePath, schemaPath: '', params: { expected }, message: 'expected ' + keyword + ' ' + expected });")
   }
   if (heads.length) lines.unshift(`const ${heads.join(', ')};`)
-  lines.push(`const check = (d) => {\n${src.check}};`)
+  // Each body beside the functions it calls, in a scope of its own.
+  const scoped = (name, defs, body) => defs === '' ? `const ${name} = (d) => {\n${body}};` : `const ${name} = (() => {\n${defs}return (d) => {\n${body}};\n})();`
+  lines.push(scoped('check', src.checkDefs, src.check))
   lines.push(`const isValidObject = (d) => ${inner}.isValidObject(d) && check(d);`)
   if (use === 'errors') {
-    lines.push(`const errors = (d) => {\n${src.errors}};`)
+    lines.push(scoped('errors', src.errorsDefs, src.errors))
     lines.push(`const validate = (d) => {
 const r = ${inner}.validate(d);
 if (r.valid && check(d)) return r;

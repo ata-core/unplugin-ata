@@ -155,6 +155,27 @@ describe('withKeywords written into the page', { skip: !written && 'this @ata-pr
     }
   })
 
+  it('a keyword behind a $ref, in allOf, on other keys, in a tree', async () => {
+    const schema = { type: 'object', allOf: [{ properties: { at: { $ref: '#/$defs/date' } } }], properties: { tree: { $ref: '#/$defs/node' }, at: {} }, additionalProperties: { typeof: 'string' }, $defs: { date: { instanceof: 'Date' }, node: { properties: { when: { $ref: '#/$defs/date' }, kids: { items: { $ref: '#/$defs/node' } } } } } }
+    const { text: out, mod } = await build(`${HEAD}const v = withKeywords(new Validator(${JSON.stringify(schema)}))\nexport const f = (d) => { const r = v.validate(d); return { valid: r.valid, errors: r.errors } }\n`)
+    assert.doesNotMatch(out, KEYWORDS)
+    const v = withKeywords(new Validator(schema))
+    const at = new Date(0)
+    let refused = 0
+    for (const d of [{}, { at }, { at: {} }, { 'x/y': 1 }, { x: 'a' }, { tree: { when: at, kids: [{ when: at }, { kids: [{ when: 1 }, {}] }] } }, { tree: { kids: [{ when: at }] } }, 5]) {
+      const a = v.validate(d); const b = mod.f(d)
+      assert.equal(b.valid, a.valid)
+      assert.equal(text(b.errors), text(a.errors))
+      if (!a.valid) refused++
+    }
+    assert.equal(refused, 4)
+  })
+
+  it('a keyword the package refuses throws in the page as at run time', async () => {
+    const { mod } = await build(`${HEAD}const v = withKeywords(new Validator({ anyOf: [{ instanceof: 'Date' }, { type: 'object' }] }))\nexport const f = (d) => v.isValidObject(d)\n`)
+    for (let i = 0; i < 2; i++) assert.throws(() => mod.f({}), /not checked under "anyOf"/)
+  })
+
   it('a schema the IR does not write keeps withKeywords, whatever the page reads', async () => {
     const schema = { $schema: 'https://json-schema.org/v1', type: 'object', properties: { at: { instanceof: 'Date' }, t: { type: 'string', format: 'time' } } }
     const v = withKeywords(new Validator(schema))
