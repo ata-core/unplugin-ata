@@ -42,4 +42,8 @@ jobs:
             exit 1
           fi
       - run: npm install
-      - run: npm publish
+      # A prerelease (0.21.0-rc.0) goes out under `next`, so `latest` stays on
+      # the last release; npm refuses a prerelease without a tag.
+      - run: |
+          case "$(node -p "require('./package.json').version")" in *-*) TAG=next ;; *) TAG=latest ;; esac
+          npm publish --tag "$TAG"
