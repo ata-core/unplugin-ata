@@ -19,7 +19,7 @@ const own = createRequire(import.meta.url)('ata-validator/package.json')
 const { specialize } = await import('ata-validator/ir')
 let NAMED = false
 try { NAMED = /missingProperty:"a"/.test(specialize({ type: 'object', required: ['a'] }, { richErrors: false, fields: ['missingProperty'] })) } catch {}
-const CEILING = 2745
+const CEILING = 2664
 let dir
 before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-page-')) })
 after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
@@ -66,7 +66,7 @@ it('the account form', async () => {
   const docs = [good, {}, null, undefined, [], 'x', { ...good, extra: 1 }]
   for (const k of Object.keys(good)) { docs.push(Object.fromEntries(Object.entries(good).filter(([q]) => q !== k))); for (const v of ['', ' ', 'x', 'FREE', 5, null, undefined, {}, 'x'.repeat(201), '\u{1f600}'.repeat(200), '\u{1f600}'.repeat(201), '\u{1f600}'.repeat(4), 'a@b..co']) docs.push({ ...good, [k]: v }, { [k]: v }) }
   await same(p, docs)
-  if (NAMED) for (const gone of ['keyword:', 'params:', 'allowedValues', '.keyword', 'isValidObject']) assert.ok(!p.text.includes(gone), `the page holds ${gone}`)
+  if (NAMED) for (const gone of ['keyword:', 'params:', 'allowedValues', '.keyword', 'isValidObject', '#/']) assert.ok(!p.text.includes(gone), `the page holds ${gone}`)
   const size = zlib.gzipSync(p.text, { level: 9 }).length
   if (process.env.SHOW) { console.log(own.version, p.text.length, size, zlib.brotliCompressSync(p.text).length); await fs.writeFile(process.env.SHOW, p.text) }
   if (NAMED) assert.ok(size <= CEILING, `${size} bytes gzipped`)
@@ -113,4 +113,13 @@ it('forms that rewrite nothing but carry a default or a union', async () => {
   const p = await page({ 'form.js': FORM("const s = z.object({ a: z.string().default('dd'), b: z.string().optional() })\nconst u = z.object({ a: z.union([z.string().min(2), z.number()]), b: z.string() })\nexport const f = [zodResolver(s), zodResolver(u)]\n") })
   assert.deepEqual(Object.entries(OPS).filter(([, [, mark]]) => has(p.text, mark)).map(([k]) => k), [])
   await same(p, rows)
+})
+
+// A check that puts its errors in order by their paths keeps the paths, and
+// its table is by path. One file can hold both kinds.
+it('forms whose checks number their paths beside ones that cannot', async () => {
+  const rowsOf = "z.array(z.object({ q: z.string().min(2, 'q short'), n: z.number('n?').max(3, 'n high') })).min(1, 'none')"
+  const p = await page({ 'form.js': FORM(`const s = z.object({ a: z.string('a?').min(2, 'a short').max(4, 'a long'), b: z.string('b?') })\nconst u = z.object({ a: ${rowsOf}, b: z.string('b?').min(2, 'b short') })\nconst w = z.object({ a: z.string('a?'), b: z.string('b?').min(2, 'b short'), ${Array.from({ length: 20 }, (_, i) => `f${i}: z.string('f${i}?').min(2, 'f${i} short').optional()`).join(', ')} })\nexport const f = [zodResolver(s), zodResolver(u), zodResolver(w)]\n`) })
+  if (NAMED) assert.ok(/schemaPath:\d/.test(p.text) && /schemaPath:"#\//.test(p.text))
+  await same(p, [...rows, { a: [], b: 'xx' }, { a: [{ q: 'x', n: 4 }, { q: 1 }, null, { q: 'xx', n: 1 }], b: 'x' }, { a: [{ q: 'xx', n: 1 }], b: 'xx' }, { a: 'xx', b: 'xx', f3: 'x', f11: 1, f19: 'x', f0: 'x' }])
 })

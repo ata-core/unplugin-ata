@@ -263,6 +263,7 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
     // An item that may be missing: the check cannot be told so.
     if (P[__ataZPat(P, e.instancePath)].h && __ataZAt(values, e.instancePath) === undefined) continue
 //</holes>
+    // T is by the text of the path, or a list where the check numbers its paths.
     const entry = T[e.schemaPath]; const ip = e.instancePath; const key = __ataZKey(P, ip)
     if (Array.isArray(entry)) {
       // A check of an array itself comes after its items; one that caps its

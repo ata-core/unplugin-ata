@@ -733,13 +733,14 @@ function irWritesOnly(ir) {
   }
   return ok
 }
-// Whether its modules can give the name of a missing property as a field, asked
-// once of each copy: one without the field refuses it by an error.
+// Whether its modules can give the name of a missing property as a field, and
+// the path of an error as a number (`schemaPaths`), asked once of each copy:
+// one without the field refuses it by an error.
 const irNamed = new WeakMap()
 function irNamesMissing(ir) {
   let ok = irNamed.get(ir)
   if (ok === undefined) {
-    try { ok = /\bmissingProperty:"a"/.test(ir.specialize({ type: 'object', required: ['a'] }, { richErrors: false, fields: ['missingProperty'] })) } catch { ok = false }
+    try { ok = /\{schemaPath:1,missingProperty:"a"\}/.test(ir.specialize({ type: 'object', required: ['a'] }, { richErrors: false, fields: ['schemaPath', 'missingProperty'], schemaPaths: ['#/type', '#/required'] })) } catch { ok = false }
     irNamed.set(ir, ok)
   }
   return ok
@@ -1783,7 +1784,11 @@ function rewrite(code, id, ata, options) {
     const fields = one && one.fields && opts && opts.richErrors === false ? { fields: one.fields } : {}
     const shape = one && one.only === 'isValid' ? { only: 'isValid' } : { verdict: true, ...fields }
     let irSrc = null; let named = !!fields.fields && one.named === true
-    try { irSrc = ata.ir.specialize(schema, { ...opts, ...shape, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null }
+    // The paths the caller has a table for, as numbers; refused for a schema
+    // whose errors the module orders by their paths, which keeps them.
+    if (named && one.schemaPaths) { try { irSrc = ata.ir.specialize(schema, { ...opts, ...shape, schemaPaths: one.schemaPaths, fillSource: ata.defaultsSource || undefined, smallFormats }) } catch { irSrc = null } }
+    const numbered = irSrc !== null
+    if (!irSrc) { try { irSrc = ata.ir.specialize(schema, { ...opts, ...shape, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null } }
     // Where the one-export form is refused, the module both pages took before.
     if (!irSrc && one) { named = false; try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null } }
     // The verdict alone only where the text is that form: no validate().
@@ -1797,7 +1802,7 @@ function rewrite(code, id, ata, options) {
       try { tab = ata.ir.tableModule(schema, opts) } catch { tab = null }
       if (tab) return { src: tab, place: placeTable }
     }
-    return { src: irSrc, only, named, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only || (use && use.alone ? 'validate' : null)) }
+    return { src: irSrc, only, named, numbered, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only || (use && use.alone ? 'validate' : null)) }
   }
   // Names a format function written in the options must not use (buildOptionsOf).
   const buildConsumers = new Set([validatorName, resolverName, defineSchema, schemaOfName].filter(Boolean))
@@ -1878,7 +1883,11 @@ function rewrite(code, id, ata, options) {
   // The kinds of field only some plans have (a nullable one, a default):
   // the run-time text carries their lines only for a file that has one.
   const zodKinds = { arrays: false, ops: new Set() }
-  const zodUse = ata.ir && irNamesMissing(ata.ir) ? ZOD_USE : ZOD_USE_WHOLE
+  // A plan's table of messages by path is written as a list where the module
+  // numbers the paths (`numbered`). Not one whose messages a call gives: that
+  // table is written apart (liveText).
+  const zodUse = (plan, live) => ata.ir && irNamesMissing(ata.ir) ? { ...ZOD_USE, schemaPaths: live ? null : Object.keys(plan.table) } : ZOD_USE_WHOLE
+  const tableOf = (f) => f.ir.numbered ? Object.values(f.plan.table) : f.plan.table
   // Schemas whose safeParse the build answers, and the constants that stand
   // for them in the file, written after the compiled modules.
   let parseDone = 0
@@ -2010,7 +2019,7 @@ function rewrite(code, id, ata, options) {
         if (plans.length > 1 && differs === null) text = liveText(live.length, (say) => planned(build(from, say)))
         plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
-        ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse)
+        ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse(plan, made))
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
       found.push({ call, names: from.names, imp: from.imp, parts: from.parts, plan, ir, made, live, text })
@@ -2058,7 +2067,7 @@ function rewrite(code, id, ata, options) {
           // that passed the JSON Schema. Rewrites can change the input.
           successOnly = !plan.strict && !plan.kinds.missing && !plan.refines && !plan.rewrites &&
             readsOnlySuccess(uses.map((u) => u.call), scan)
-          ir = irFor(plan.json, { richErrors: false }, successOnly, undefined, null, undefined, successOnly ? { only: 'isValid' } : zodUse)
+          ir = irFor(plan.json, { richErrors: false }, successOnly, undefined, null, undefined, successOnly ? { only: 'isValid' } : zodUse(plan))
         } catch (e) { parseKeep(first, name, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
         if (!ir) { parseKeep(first, name, 'ata-validator wrote no module for the schema'); continue }
         found.push({ parse: true, name, uses, flat, successOnly, call: first, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
@@ -2181,7 +2190,7 @@ function rewrite(code, id, ata, options) {
           // The schema becomes a constant that answers safeParse, and each
           // use names it; a schema nothing calls any more leaves the bundle.
           const local = `__ataZS${index}`
-          zodSchemas.push(`const ${local} = /*#__PURE__*/ __ataZSchema(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, ${lit(f.plan.refines)}, ${fnsOf(f.plan.fns)}` : ''});\n`)
+          zodSchemas.push(`const ${local} = /*#__PURE__*/ __ataZSchema(__ataCompiled${index}, ${lit(tableOf(f))}, ${lit(f.plan.paths)}${f.plan.refines ? `, ${lit(f.plan.refines)}, ${fnsOf(f.plan.fns)}` : ''});\n`)
           for (const u of f.uses) s.overwrite(u.ref.start, u.ref.end, local)
           // error.flatten() and z.flattenError(error) become one call on the error.
           for (const x of f.flat) {
@@ -2194,7 +2203,7 @@ function rewrite(code, id, ata, options) {
         }
         // A refine's function goes into the file as it is written.
         if (f.made) {
-          const t = f.text || { table: lit(f.plan.table), paths: lit(f.plan.paths), refines: f.plan.refines ? lit(f.plan.refines) : null }
+          const t = f.text || { table: lit(tableOf(f)), paths: lit(f.plan.paths), refines: f.plan.refines ? lit(f.plan.refines) : null }
           const arg = f.call.arguments[0]
           s.overwrite(f.made.start, f.made.end, `[${f.live.map((n) => code.slice(n.start, n.end)).join(', ')}]`)
           const head = `((__ataM) => __ataZodResolver(__ataCompiled${index}, ${t.table}, ${t.paths}${t.refines ? `, undefined, ${t.refines}, ${fnsOf(f.plan.fns)}` : ''}))(`
@@ -2204,7 +2213,7 @@ function rewrite(code, id, ata, options) {
           zodDone++
           continue
         }
-        s.overwrite(f.call.start, f.call.end, `__ataZodResolver(__ataCompiled${index}, ${lit(f.plan.table)}, ${lit(f.plan.paths)}${f.plan.refines ? `, undefined, ${lit(f.plan.refines)}, ${fnsOf(f.plan.fns)}` : ''})`)
+        s.overwrite(f.call.start, f.call.end, `__ataZodResolver(__ataCompiled${index}, ${lit(tableOf(f))}, ${lit(f.plan.paths)}${f.plan.refines ? `, undefined, ${lit(f.plan.refines)}, ${fnsOf(f.plan.fns)}` : ''})`)
         done.add(f.call)
         zodDone++
       }
