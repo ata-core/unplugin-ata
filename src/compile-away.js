@@ -70,7 +70,7 @@ import { needsIdna, IDNA_SPECIFIER, ataSpecifier } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
-import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
+import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1876,7 +1876,7 @@ function rewrite(code, id, ata, options) {
   let zodStrict = false
   // The kinds of field only some plans have (a nullable one, a default):
   // the run-time text carries their lines only for a file that has one.
-  const zodKinds = { arrays: false }
+  const zodKinds = { arrays: false, ops: new Set() }
   const zodUse = ata.ir && irNamesMissing(ata.ir) ? ZOD_USE : ZOD_USE_WHOLE
   // Schemas whose safeParse the build answers, and the constants that stand
   // for them in the file, written after the compiled modules.
@@ -2173,6 +2173,7 @@ function rewrite(code, id, ata, options) {
         if (f.plan.strict) zodStrict = true
         Object.assign(zodKinds, f.plan.kinds)
         if (!f.ir.named) zodKinds.whole = true
+        for (const op of opsOf(f.plan)) zodKinds.ops.add(op)
         if (Object.values(f.plan.paths).some((n) => n.a)) zodKinds.arrays = true
         if (f.parse) {
           parseRuntime = true

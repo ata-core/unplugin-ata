@@ -50,9 +50,9 @@ const __ataZStrip = (P, pat, v) => {
 //<unions>
   if (n.g) { if (v == null) return v; const k = v.is || 0; return v[k] === undefined ? v[k] : __ataZStrip(P, pat + '/' + k, v[k]) }
 //</unions>
-//<rewrites>
+//<ops>
   if (n.x && typeof v === 'string') return __ataZOps(n.x, v)
-//</rewrites>
+//</ops>
   if (!n.k || v === null || typeof v !== 'object' || Array.isArray(v)) return v
   const out = {}
   for (const key of n.k) if (key in v) out[key] = __ataZStrip(P, pat + '/' + __ataZEsc(key), v[key])
@@ -69,9 +69,36 @@ const __ataZStrip = (P, pat, v) => {
 // as it came where it is not a URL.
 // What Number() throws on (a symbol, an object with no primitive value) is
 // left as it came, and the check refuses it.
+//<coerce>
 const __ataZNum = (v) => { try { return Number(v) } catch { return v } }
+//</coerce>
+//<url>
 const __ataZUrl = (v) => { const t = v.trim(); try { new URL(t); return t.replace(/[\t\n\r]/g, '') } catch { return v } }
-const __ataZOps = (ops, v) => { for (const op of ops) v = op === 0 ? v.trim() : op === 1 ? v.toLowerCase() : op === 2 ? v.toUpperCase() : op === 3 ? __ataZNum(v) : __ataZUrl(v); return v }
+//</url>
+// The rewrites the file's schemas make and no other: zodRuntimeFor keeps those
+// lines, and writes the last of them without its question.
+//<ops>
+const __ataZOps = (ops, v) => {
+  for (const op of ops) v =
+//<trim>
+    op === 0 ? v.trim() :
+//</trim>
+//<lower>
+    op === 1 ? v.toLowerCase() :
+//</lower>
+//<upper>
+    op === 2 ? v.toUpperCase() :
+//</upper>
+//<coerce>
+    op === 3 ? __ataZNum(v) :
+//</coerce>
+//<url>
+    op === 4 ? __ataZUrl(v) :
+//</url>
+    v
+  return v
+}
+//</ops>
 // A value zod rewrites before it checks it (trim, toLowerCase, toUpperCase,
 // a coercion to a number) is rewritten in a copy of the document, which is
 // what the check then reads.
@@ -93,8 +120,16 @@ const __ataZPrep = (P, pat, v) => {
 //<arrays>
   if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZPrep(P, pat + '/*', x)) : v
 //</arrays>
+//<coerce>
   // A coercion (3) takes whatever came, except nothing where nothing is allowed.
-  if (!n.k) return n.w && (n.w[0] === 3 ? !(n.q && v === undefined) : typeof v === 'string') ? __ataZOps(n.w, v) : v
+  if (n.w && n.w[0] === 3) return n.q && v === undefined ? v : __ataZOps(n.w, v)
+//</coerce>
+//<ops>
+  if (!n.k) return n.w && typeof v === 'string' ? __ataZOps(n.w, v) : v
+//</ops>
+//<asis>
+  if (!n.k) return v
+//</asis>
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return v
   // Key by key: a key named __proto__ (JSON.parse makes one) is not a field
   // and must not become the copy's prototype, where the fields would then be

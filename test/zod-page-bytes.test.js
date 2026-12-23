@@ -19,7 +19,7 @@ const own = createRequire(import.meta.url)('ata-validator/package.json')
 const { specialize } = await import('ata-validator/ir')
 let NAMED = false
 try { NAMED = /missingProperty:"a"/.test(specialize({ type: 'object', required: ['a'] }, { richErrors: false, fields: ['missingProperty'] })) } catch {}
-const CEILING = 2878
+const CEILING = 2772
 let dir
 before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-page-')) })
 after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
@@ -83,4 +83,34 @@ it('a missing field, in files whose checks carry different errors', async () => 
     'two forms': "const s = z.object({ a: z.string().min(2), b: z.string() })\nconst u = z.object({ a: z.string(), b: z.string().min(1) })\nexport const f = [zodResolver(s), zodResolver(u)]\n",
     'names of every kind': "const s = z.object({ '': z.string(), 'a/b': z.string(), 'c~d': z.string().optional(), a: z.string(), b: z.string() }).partial({ '': true, 'a/b': true })\nexport const f = [zodResolver(s)]\n",
   })) { await same(await page({ 'form.js': FORM(text) }), docs).catch((e) => { e.message = `${name}: ${e.message}`; throw e }) }
+})
+
+// Each rewrite zod makes is on a page that has a field for it, and on no other.
+const OPS = {
+  trim: ['z.string().trim().min(2)', '.trim()'],
+  lower: ['z.string().toLowerCase().min(2)', '.toLowerCase()'],
+  upper: ['z.string().toUpperCase().max(4)', '.toUpperCase()'],
+  number: ['z.coerce.number().min(2)', 'Number('],
+  url: ['z.url()', /replace\(\/\[\\t\\n\\r\]\/g/],
+}
+const has = (text, mark) => typeof mark === 'string' ? text.includes(mark) : mark.test(text)
+const VALUES = ['ab', ' ab ', ' a ', 'AB', 'aB ', '7', ' 7', '', '1', 7, 1, null, undefined, true, [], {}, ' https://a.b/c ', 'https://A.b/\tc', 'https://a.b', 'not a url', 'x'.repeat(9), '  A  ', '\u0130', 'stra\u00dfe']
+const rows = VALUES.flatMap((a) => [{ a, b: 'xx' }, { a, b: 1 }]).concat([{}, { b: 'xx' }, null])
+for (const [name, [field]] of Object.entries(OPS)) {
+  it(`a form with ${name} alone`, async () => {
+    const p = await page({ 'form.js': FORM(one(field)) })
+    // url() asks the platform's parser too, whose text trims.
+    for (const [k, [, mark]] of Object.entries(OPS)) if (k === name || !(name === 'url' && k === 'trim')) assert.equal(has(p.text, mark), k === name, `${k} on the page of ${name}`)
+    await same(p, rows)
+  })
+}
+it('forms of one file with different rewrites', async () => {
+  const p = await page({ 'form.js': FORM("const s = z.object({ a: z.string().min(1).toLowerCase(), b: z.string() })\nconst u = z.object({ a: z.string().trim().toUpperCase().min(2), b: z.string().optional() })\nconst w = z.object({ a: z.coerce.number().max(9), b: z.url().or(z.string()).optional() }).pick({ a: true })\nexport const f = [zodResolver(s), zodResolver(u), zodResolver(w)]\n") })
+  assert.deepEqual(Object.entries(OPS).filter(([, [, mark]]) => has(p.text, mark)).map(([k]) => k), ['trim', 'lower', 'upper', 'number'])
+  await same(p, rows)
+})
+it('forms that rewrite nothing but carry a default or a union', async () => {
+  const p = await page({ 'form.js': FORM("const s = z.object({ a: z.string().default('dd'), b: z.string().optional() })\nconst u = z.object({ a: z.union([z.string().min(2), z.number()]), b: z.string() })\nexport const f = [zodResolver(s), zodResolver(u)]\n") })
+  assert.deepEqual(Object.entries(OPS).filter(([, [, mark]]) => has(p.text, mark)).map(([k]) => k), [])
+  await same(p, rows)
 })
