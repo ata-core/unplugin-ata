@@ -53,7 +53,8 @@ export function resolverFor(all, root, aliases) {
     const ext = path.extname(base)
     const alt = WRITTEN_AS[ext]
     if (alt) for (const e of alt) { const p = base.slice(0, -ext.length) + e; if (all.has(p)) return p }
-    for (const e of EXT) { const p = path.join(base, 'index' + e); if (all.has(p)) return p }
+    const index = (base.endsWith(path.sep) ? base : base + path.sep) + 'index'
+    for (const e of EXT) if (all.has(index + e)) return index + e
     return null
   }
   return (spec, from) => {

@@ -160,9 +160,19 @@ export function usedOf (m, name) {
 export function zodReach (from, own, facts, resolve, quiet) {
   return reach(from, own, [], facts, resolve, quiet)
 }
-// The same for one name of a module, `null` for running it.
-export function nameNeedsZod (file, name, facts, resolve, quiet) {
-  return reach(null, null, [[file, name]], facts, resolve, quiet) !== null
+// The same for one name of a module, `null` for running it. `told` keeps what
+// earlier questions over the same facts settled: all that was walked under a
+// name without meeting zod needs none either, and a name that led to zod ends
+// the walk of whatever leads to it.
+export function nameNeedsZod (file, name, facts, resolve, quiet, told = { free: new Set(), zod: new Set() }) {
+  const key = file + '\0' + name
+  if (told.zod.has(key)) return true
+  if (told.free.has(key)) return false
+  const seen = new Set()
+  const out = reach(null, null, [[file, name]], facts, resolve, quiet, told, seen) !== null
+  if (out) told.zod.add(key)
+  else for (const k of seen) told.free.add(k)
+  return out
 }
 // Whether loading a module does nothing a page could see: no module of the
 // project under it runs anything, and no package is loaded that may.
@@ -184,13 +194,15 @@ export function loadsNothing (file, facts, resolve, quiet) {
   }
   return true
 }
-function reach (from, own, start, facts, resolve, quiet) {
-  const seen = new Set(); const queue = []
+function reach (from, own, start, facts, resolve, quiet, told, seen = new Set()) {
+  const queue = []
   const ask = (spec, name, file) => {
     if (ZOD_SPEC.test(spec)) return name !== null
     const to = resolve(spec, file)
     if (!to || to === from) return false
     const key = to + '\0' + name
+    if (told && told.free.has(key)) return false
+    if (told && told.zod.has(key)) return true
     if (!seen.has(key)) { seen.add(key); queue.push([to, name]) }
     return false
   }
@@ -200,7 +212,7 @@ function reach (from, own, start, facts, resolve, quiet) {
     const loaded = new Set(f.s)
     let zod = false
     for (const [spec, n] of usedOf(f.parts, name)) if (ZOD_SPEC.test(spec) || loaded.has(spec)) zod = ask(spec, n, file) || zod
-    for (const spec of loaded) ask(spec, null, file)
+    for (const spec of loaded) if (!ZOD_SPEC.test(spec)) zod = ask(spec, null, file) || zod
     return zod
   }
   if (own) follow(own, '*', from)

@@ -219,16 +219,23 @@ export const unpluginFactory = (userOptions = {}) => {
   // What the compile follows a schema's import with: the build's own paths,
   // then the application's.
   const byPaths = () => session.resolveImport ? (spec, from) => session.resolveImport(spec, from) || ofApp(spec, from) : undefined
-  // While the pages are read (pageForms) each import is looked for once.
+  // While the pages are read (pageForms) each import is looked for once, and
+  // so it is all through Turbopack's production build, whose files stay as
+  // they are: there a module is read, and asked about, once as well. Every
+  // file of a page asks again for all that lies under it.
   let looked = null
+  let still = false
+  const stands = () => { if (!still) { still = true; looked = new Map() } }
   const resolveFrom = (spec, from) => {
     if (looked === null) return resolveNow(spec, from)
-    const key = path.dirname(from) + '\0' + spec
-    if (!looked.has(key)) looked.set(key, resolveNow(spec, from))
-    return looked.get(key)
+    let at = looked.get(from)
+    if (at === undefined) { const dir = path.dirname(from); at = looked.get(dir + path.sep); if (at === undefined) looked.set(dir + path.sep, at = new Map()); looked.set(from, at) }
+    let to = at.get(spec)
+    if (to === undefined) { to = resolveNow(spec, from); if (to) to = path.resolve(to); at.set(spec, to) }
+    return to
   }
   const resolveNow = (spec, from) => (session.resolveImport ? session.resolveImport(spec, from) : null) || relativeResolve(spec, from) || workspaceResolve(spec, from) || ofApp(spec, from)
-  const filesOf = (r, from) => { const out = []; for (const spec of r.s) { const t = resolveFrom(spec, from); if (t && t !== from) out.push(path.resolve(t)) } return out }
+  const filesOf = (r, from) => { const out = []; for (const spec of r.s) { const t = resolveFrom(spec, from); if (t && t !== from) out.push(looked === null ? path.resolve(t) : t) } return out }
   // A build that is certainly for a page: Vite's client build, and a webpack
   // or Rspack compiler for the web that is not Next's for the edge, which
   // calls itself one. esbuild's browser platform is also what a Worker is
@@ -286,9 +293,10 @@ export const unpluginFactory = (userOptions = {}) => {
     if (!session.zodFacts.has(key)) session.zodFacts.set(key, new Map())
     const known = session.zodFacts.get(key)
     return (f) => {
+      const had = known.get(f)
+      if (still && had) return had.out
       let stat
       try { stat = fs.statSync(f) } catch { return null }
-      const had = known.get(f)
       if (had && had.mtime === stat.mtimeMs) return had.out
       let out = null
       known.set(f, { mtime: stat.mtimeMs, out })
@@ -320,10 +328,10 @@ export const unpluginFactory = (userOptions = {}) => {
     const to = fileOf(spec, from); const key = to + '\0' + name
     if (!to || !SOURCE.test(to) || seen.has(key) || to.split(/[\\/]/).includes('node_modules')) return false
     seen.add(key)
-    let stat; try { stat = fs.statSync(to) } catch { return false }
     if (!session.schemaFiles) session.schemaFiles = new Map()
-    let had = session.schemaFiles.get(to)
-    if (!had || had.mtime !== stat.mtimeMs) {
+    let had = session.schemaFiles.get(to); let stat
+    if (!had || !still) try { stat = fs.statSync(to) } catch { return false }
+    if (!had || (stat && had.mtime !== stat.mtimeMs)) {
       let code = ''; try { if (stat.size <= 1 << 20) code = fs.readFileSync(to, 'utf8') } catch {}
       had = { mtime: stat.mtimeMs, ...schemaExports(code, (s, n) => isSchema(s, n, to, seen)) }
       // An answer cut short by a cycle is not kept.
@@ -335,9 +343,10 @@ export const unpluginFactory = (userOptions = {}) => {
   // A module as it is written, read for whether loading it does anything:
   // the same answer in every process of a build, whatever was read before.
   const asWritten = (f) => {
-    let stat; try { stat = fs.statSync(f) } catch { return null }
     if (!session.written) session.written = new Map()
     const had = session.written.get(f)
+    if (still && had) return had.out
+    let stat; try { stat = fs.statSync(f) } catch { return null }
     if (had && had.mtime === stat.mtimeMs) return had.out
     let out = null
     try {
@@ -399,7 +408,7 @@ export const unpluginFactory = (userOptions = {}) => {
   // Whether transform may write a file again beyond marking its schemas; such
   // a file is never written in two as well.
   const mayRewrite = (code) => code.includes('ata-validator') || code.includes('@rjsf/validator-ata') || code.includes('@hookform/resolvers/zod') || (userOptions.zodSafeParse !== false && code.includes('.safeParse('))
-  const fileOf = (s, f) => { const to = resolveFrom(s, f); return to ? path.resolve(to) : null }
+  const fileOf = (s, f) => { const to = resolveFrom(s, f); return to ? looked === null ? path.resolve(to) : to : null }
 
   // Turbopack's build for a page, where a module that needs zod for a part of
   // itself is written in two (src/zod-split.js).
@@ -407,10 +416,10 @@ export const unpluginFactory = (userOptions = {}) => {
   const pageParts = (facts) => {
     if (!session.pageSplits) session.pageSplits = new Map()
     const known = session.pageSplits
-    const needed = new Map()
+    const needed = new Map(); const told = { free: new Set(), zod: new Set() }
     const needs = (to, name) => {
       const key = to + '\0' + name
-      if (!needed.has(key)) needed.set(key, nameNeedsZod(to, name, facts, fileOf, withoutEffects))
+      if (!needed.has(key)) needed.set(key, nameNeedsZod(to, name, facts, fileOf, withoutEffects, told))
       return needed.get(key)
     }
     const split = (f) => {
@@ -573,9 +582,9 @@ export const unpluginFactory = (userOptions = {}) => {
       if (!x) return out
       return { ...out, light: x.text.includes('__ataZThrower') && !x.text.includes('__ataCompiled'), names: readsZodError(x.source) ? node.split('\0')[0].replace(CLEAN, '') : null }
     }
-    looked = new Map()
+    if (!still) looked = new Map()
     let answer
-    try { answer = formsByPage(pages, { server, client, start: split ? (f) => f : (f) => f + '\0*' }) } finally { looked = null }
+    try { answer = formsByPage(pages, { server, client, start: split ? (f) => f : (f) => f + '\0*' }) } finally { if (!still) looked = null }
     const { forms, loads } = answer
     // What a form's answer was read from: a change there asks it again.
     const read = new Map()
@@ -626,6 +635,12 @@ export const unpluginFactory = (userOptions = {}) => {
     session.outDirs.add(abs)
   }
 
+  const packagesOf = (file) => {
+    const dir = path.dirname(file)
+    if (!session.packageFiles) session.packageFiles = new Map()
+    if (!session.packageFiles.has(dir)) session.packageFiles.set(dir, packageFiles(file))
+    return session.packageFiles.get(dir)
+  }
   // For src/turbopack.cjs alone, in a build for a page: a module, or the first
   // part of one, with its imports pointed at the parts they read. null where
   // nothing of it changes. `depend` is called with each file the answer was
@@ -634,8 +649,9 @@ export const unpluginFactory = (userOptions = {}) => {
     const hook = { target: 'web', page: true, production: true }
     if (!splitsPages(hook)) return null
     if (session.ready) await session.ready
+    stands()
     const facts = factsFor(hook, cachedApi(session, await session.api()), zodOptionsFor(await session.api()))
-    const pages = pageParts(facts)
+    const pages = session.pageParts || (session.pageParts = pageParts(facts))
     const at = path.resolve(file)
     const plain = rewritten ? null : plainOf(at, code, hook)
     if (plain) { code = plain.code; for (const f of plain.files) depend(f) }
@@ -658,7 +674,7 @@ export const unpluginFactory = (userOptions = {}) => {
     const seen = new Set([at]); const queue = [at]
     for (let i = 0; i < queue.length; i++) for (const f of (facts(queue[i]) || { files: [] }).files) if (!seen.has(f)) { seen.add(f); queue.push(f) }
     const told = new Set()
-    for (const f of queue) { if (f !== at) depend(f); for (const p of packageFiles(f)) if (!told.has(p)) { told.add(p); depend(p) } }
+    for (const f of queue) { if (f !== at) depend(f); for (const p of packagesOf(f)) if (!told.has(p)) { told.add(p); depend(p) } }
     return { code: out ? out.code : text, map: from ? from.map : null, split: from !== null, same: !out && !from }
   }
   // The transform, once the plain reads of a file are written.
@@ -780,6 +796,7 @@ export const unpluginFactory = (userOptions = {}) => {
       session.loads = null
       session.zodFacts = null
       session.pageSplits = null
+      session.pageParts = null
       session.pageForms = null
       session.importers = null
       session.plainReads = null

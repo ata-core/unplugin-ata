@@ -49,7 +49,14 @@ describe('withAta', () => {
     }
     try {
       const [page, rest] = at('16.0.0')
-      assert.equal(page.condition, 'browser'); assert.deepEqual(rest.condition, { not: 'browser' })
+      const [browser, own] = page.condition.all; const [server, same, { content }] = rest.condition.all
+      assert.equal(browser, 'browser'); assert.deepEqual(server, { not: 'browser' }); assert.deepEqual(own, same)
+      const installed = own.not.path
+      for (const f of ['node_modules/zod/index.js', 'apps/web/node_modules/a/b.ts', 'a\\node_modules\\b.js']) assert.ok(installed.test(f), f)
+      for (const f of ['src/form.tsx', 'packages/node_modules_like/a.ts']) assert.ok(!installed.test(f), f)
+      // What the transform may change in code no page runs, and nothing else.
+      for (const text of ["import { Validator } from 'ata-validator'", "from '@rjsf/validator-ata'", "from '@hookform/resolvers/zod'", 'x.safeParse(y)']) assert.ok(content.test(text), text)
+      for (const text of ["import { z } from 'zod'\nz.string().parse(x)", 'export const a = 1']) assert.ok(!content.test(text), text)
       assert.deepEqual(page.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root), ataPlugin: VERSION, ataPage: true })
       assert.deepEqual(rest.loaders[0].options, { report: false, outDir: 'out-x', ataDir: fs.realpathSync(root), ataPlugin: VERSION })
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
