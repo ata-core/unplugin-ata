@@ -733,6 +733,17 @@ function irWritesOnly(ir) {
   }
   return ok
 }
+// Whether its modules can give the name of a missing property as a field, asked
+// once of each copy: one without the field refuses it by an error.
+const irNamed = new WeakMap()
+function irNamesMissing(ir) {
+  let ok = irNamed.get(ir)
+  if (ok === undefined) {
+    try { ok = /\bmissingProperty:"a"/.test(ir.specialize({ type: 'object', required: ['a'] }, { richErrors: false, fields: ['missingProperty'] })) } catch { ok = false }
+    irNamed.set(ir, ok)
+  }
+  return ok
+}
 // Whether a call fills its defaults: `useDefaults` as the call wrote it
 // (undefined where it did not), read the way the installed Validator reads it.
 const fillsFor = (unasked, useDefaults) => unasked ? useDefaults !== false : useDefaults === true
@@ -832,8 +843,11 @@ function pruneModule(body, keep) {
 
 const RESOLVERS = '@hookform/resolvers/ata-validator'
 // The zod runtime (src/zod-resolver-rt.js __ataZRun) calls validate() alone
-// and reads keyword, instancePath, schemaPath and params of each error.
-const ZOD_USE = { fields: ['keyword', 'instancePath', 'schemaPath', 'params'] }
+// and reads instancePath and schemaPath of each error, and of a `required` one
+// the name of the missing property. An ata-validator whose ata-validator/ir
+// has no field for that name is asked for keyword and params, which hold it.
+const ZOD_USE = { fields: ['instancePath', 'schemaPath', 'missingProperty'], named: true }
+const ZOD_USE_WHOLE = { fields: ['keyword', 'instancePath', 'schemaPath', 'params'] }
 // rjsf's form packages: core and the themes.
 const RJSF_FORMS = /^@rjsf\/(core|mui|antd|chakra-ui|fluentui-rc|semantic-ui|daisyui|shadcn|primereact|react-bootstrap|mantine)$/
 
@@ -1767,10 +1781,10 @@ function rewrite(code, id, ata, options) {
     const one = use && !built && irWritesOnly(ata.ir) && siteCount(schema) <= 1 ? use : null
     const fields = one && one.fields && opts && opts.richErrors === false ? { fields: one.fields } : {}
     const shape = one && one.only === 'isValid' ? { only: 'isValid' } : { verdict: true, ...fields }
-    let irSrc = null
+    let irSrc = null; let named = !!fields.fields && one.named === true
     try { irSrc = ata.ir.specialize(schema, { ...opts, ...shape, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null }
     // Where the one-export form is refused, the module both pages took before.
-    if (!irSrc && one) { try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null } }
+    if (!irSrc && one) { named = false; try { irSrc = ata.ir.specialize(schema, { ...opts, verdict: true, fillSource: ata.defaultsSource || undefined, smallFormats, ...buildIR(built) }) } catch { irSrc = null } }
     // The verdict alone only where the text is that form: no validate().
     const only = one && one.only === 'isValid' && irSrc && !/function validate\(/.test(irSrc) ? 'isValid' : null
     if (!irSrc) return null
@@ -1782,7 +1796,7 @@ function rewrite(code, id, ata, options) {
       try { tab = ata.ir.tableModule(schema, opts) } catch { tab = null }
       if (tab) return { src: tab, place: placeTable }
     }
-    return { src: irSrc, only, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only) }
+    return { src: irSrc, only, named, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only) }
   }
   // Names a format function written in the options must not use (buildOptionsOf).
   const buildConsumers = new Set([validatorName, resolverName, defineSchema, schemaOfName].filter(Boolean))
@@ -1863,6 +1877,7 @@ function rewrite(code, id, ata, options) {
   // The kinds of field only some plans have (a nullable one, a default):
   // the run-time text carries their lines only for a file that has one.
   const zodKinds = { arrays: false }
+  const zodUse = ata.ir && irNamesMissing(ata.ir) ? ZOD_USE : ZOD_USE_WHOLE
   // Schemas whose safeParse the build answers, and the constants that stand
   // for them in the file, written after the compiled modules.
   let parseDone = 0
@@ -1994,7 +2009,7 @@ function rewrite(code, id, ata, options) {
         if (plans.length > 1 && differs === null) text = liveText(live.length, (say) => planned(build(from, say)))
         plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
-        ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, ZOD_USE)
+        ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse)
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
       found.push({ call, names: from.names, imp: from.imp, parts: from.parts, plan, ir, made, live, text })
@@ -2042,7 +2057,7 @@ function rewrite(code, id, ata, options) {
           // that passed the JSON Schema. Rewrites can change the input.
           successOnly = !plan.strict && !plan.kinds.missing && !plan.refines && !plan.rewrites &&
             readsOnlySuccess(uses.map((u) => u.call), scan)
-          ir = irFor(plan.json, { richErrors: false }, successOnly, undefined, null, undefined, successOnly ? { only: 'isValid' } : ZOD_USE)
+          ir = irFor(plan.json, { richErrors: false }, successOnly, undefined, null, undefined, successOnly ? { only: 'isValid' } : zodUse)
         } catch (e) { parseKeep(first, name, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
         if (!ir) { parseKeep(first, name, 'ata-validator wrote no module for the schema'); continue }
         found.push({ parse: true, name, uses, flat, successOnly, call: first, names: from.names, imp: from.imp, parts: from.parts, plan, ir })
@@ -2157,6 +2172,7 @@ function rewrite(code, id, ata, options) {
         if (f.plan.refines) zodRefines = true
         if (f.plan.strict) zodStrict = true
         Object.assign(zodKinds, f.plan.kinds)
+        if (!f.ir.named) zodKinds.whole = true
         if (Object.values(f.plan.paths).some((n) => n.a)) zodKinds.arrays = true
         if (f.parse) {
           parseRuntime = true

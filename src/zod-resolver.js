@@ -48,13 +48,14 @@ const constant = (v) => flatValue(v) || (Array.isArray(v) ? v.every(flatValue) :
 // a trim or a case rewrite: the rest only reaches it through a plan that
 // says so (plan.rewrites).
 const without = (text, part) => text.replace(new RegExp(`//<${part}>\\n[\\s\\S]*?//</${part}>\\n`, 'g'), '')
-export const ZOD_RUNTIME = bare(without(RT_TEXT, 'plain'))
+export const ZOD_RUNTIME = bare(without(without(RT_TEXT, 'plain'), 'named'))
 // The run-time text for a file: the part that rewrites strings and the part
 // that runs refine functions only where a plan of the file needs them. The
 // rest reaches them only through a plan that says so.
 // `kinds`: the parts only a plan with that kind of field reaches, { nulls,
 // defaults, missing, loose }: a nullable field, a default, a field of any()
-// or unknown() whose key has to be there, a loose object.
+// or unknown() whose key has to be there, a loose object; `whole` where a
+// check of the file gives whole errors and not the name of a missing field.
 // zod 4.2.1 and 4.3.6 say `received number` for Infinity, where 4.6.7 names
 // it: `kinds.number` writes the earlier wording, learned from the
 // application's own zod like every other message.
@@ -65,7 +66,7 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   // field issues the order in which the plan visited the fields suffices.
   // Strict objects and refinements can also issue after their children.
   const arrays = kinds.arrays !== false
-  const parts = { rewrites, plain: !rewrites, take: false, refines, strict, resolver, parse, flat, throws: false, objects: false, received: true, arrays, tree: arrays || strict || refines }
+  const parts = { rewrites, plain: !rewrites, take: false, refines, strict, resolver, parse, flat, throws: false, objects: false, received: true, whole: !!kinds.whole, named: !kinds.whole, arrays, tree: arrays || strict || refines }
   for (const k of ['nulls', 'defaults', 'missing', 'loose', 'unions', 'holes']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
@@ -99,7 +100,7 @@ export const ZOD_RUNTIME_IMPORTS = "import { toNestErrors as __ataZNest, validat
 // The same text as functions of this process: selfCheck uses the issue list
 // and the returned data, and a test builds the whole resolver from it with
 // the real toNestErrors, validateFieldsNatively and appendErrors.
-export const zodRuntime = (nest, native, append, kinds = {}, rewrites = true) => new Function('__ataZNest', '__ataZNative', '__ataZAppend', earlier(rewrites ? ZOD_RUNTIME : bare(RT_TEXT.replace(/^\/\/<rewrites>\n(?=  \/\/ In a file)[\s\S]*?\/\/<\/rewrites>\n/m, '')), !!kinds.number) + '\nreturn { run: __ataZRun, resolver: __ataZodResolver, schema: __ataZSchema, flat: __ataZFlat }')(nest, native, append)
+export const zodRuntime = (nest, native, append, kinds = {}, rewrites = true) => new Function('__ataZNest', '__ataZNative', '__ataZAppend', earlier(rewrites ? ZOD_RUNTIME : bare(without(RT_TEXT, 'named').replace(/^\/\/<rewrites>\n(?=  \/\/ In a file)[\s\S]*?\/\/<\/rewrites>\n/m, '')), !!kinds.number) + '\nreturn { run: __ataZRun, resolver: __ataZodResolver, schema: __ataZSchema, flat: __ataZFlat }')(nest, native, append)
 // By whether the schema rewrites, and by how a number is named.
 const RT = [false, true].map((rewrites) => [{}, { number: true }].map((kinds) => zodRuntime(null, null, null, kinds, rewrites)))
 

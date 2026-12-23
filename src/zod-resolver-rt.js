@@ -216,7 +216,14 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
   const capped = []
 //</arrays>
   for (const e of errors) {
-    if (e.keyword === 'required') { const ip = e.instancePath + '/' + __ataZEsc(e.params.missingProperty); const u = P[__ataZPat(P, ip)].u; issues.push([__ataZKey(P, ip), -1, ip, u[0], u[1], 1, ip]); continue }
+//<named>
+    const name = e.missingProperty
+//</named>
+//<whole>
+    // Only a required error has the name: in its params, or as a field.
+    const name = (e.params || e).missingProperty
+//</whole>
+    if (name !== undefined) { const ip = e.instancePath + '/' + __ataZEsc(name); const u = P[__ataZPat(P, ip)].u; issues.push([__ataZKey(P, ip), -1, ip, u[0], u[1], 1, ip]); continue }
 //<holes>
     // An item that may be missing: the check cannot be told so.
     if (P[__ataZPat(P, e.instancePath)].h && __ataZAt(values, e.instancePath) === undefined) continue
