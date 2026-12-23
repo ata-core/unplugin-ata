@@ -11,7 +11,7 @@ const __ataZReceived = (v) => {
   return t
 }
 const __ataZSeg = (s) => s.replace(/~1/g, '/').replace(/~0/g, '~')
-const __ataZEsc = (k) => k.replace(/~/g, '~0').replace(/\//g, '~1')
+const __ataZEsc = (k) => /[~/]/.test(k) ? k.replace(/~/g, '~0').replace(/\//g, '~1') : k
 const __ataZAt = (root, ip) => { let v = root; if (ip) for (const seg of ip.slice(1).split('/')) v = v == null ? undefined : v[__ataZSeg(seg)]; return v }
 // A place in the tables is a path with `*` for an item of an array: the
 // pattern of an instance path, and its place in zod's order (the order of
@@ -19,16 +19,19 @@ const __ataZAt = (root, ip) => { let v = root; if (ip) for (const seg of ip.slic
 const __ataZPat = (P, ip) => { let pat = ''; if (ip) for (const seg of ip.slice(1).split('/')) pat += P[pat].a ? '/*' : '/' + seg; return pat }
 const __ataZKey = (P, ip) => { const key = []; let pat = ''; if (ip) for (const seg of ip.slice(1).split('/')) { if (P[pat].a) { key.push(+seg); pat += '/*' } else { pat += '/' + seg; key.push(P[pat].o) } } return key }
 // What zod hands back: the declared keys, a key present with undefined kept,
-// an array item by item.
+// an array item by item. It is made before the check, which then reads this
+// copy: each field is read once and as zod reads it, an inherited one too
+// (the name of a DOMException, a getter of a class), and what is handed back
+// is what was checked. A value of the wrong type is left for the check to refuse.
 const __ataZStrip = (P, pat, v) => {
   const n = P[pat]
-//<nulls>
-  if (v === null) return v
-//</nulls>
   if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZStrip(P, pat + '/*', x)) : v
-  if (!n.k) return n.x && typeof v === 'string' ? __ataZOps(n.x, v) : v
+//<rewrites>
+  if (n.x && typeof v === 'string') return __ataZOps(n.x, v)
+//</rewrites>
+  if (!n.k || v === null || typeof v !== 'object' || Array.isArray(v)) return v
   const out = {}
-  for (const key of n.k) if (key in v) { const c = v[key]; out[key] = c === undefined ? c : __ataZStrip(P, pat + '/' + __ataZEsc(key), c) }
+  for (const key of n.k) if (key in v) out[key] = __ataZStrip(P, pat + '/' + __ataZEsc(key), v[key])
 //<loose>
   // A loose object: the keys the schema does not name, after its fields, as
   // they came (an inherited one too, and never one named __proto__).
@@ -39,7 +42,10 @@ const __ataZStrip = (P, pat, v) => {
 //<rewrites>
 // 0 trim, 1 toLowerCase, 2 toUpperCase, 3 a coercion to a number, 4 what
 // url() hands back: the value trimmed, without ASCII tabs and line breaks.
-const __ataZOps = (ops, v) => { for (const op of ops) v = op === 0 ? v.trim() : op === 1 ? v.toLowerCase() : op === 2 ? v.toUpperCase() : op === 3 ? Number(v) : v.trim().replace(/[\t\n\r]/g, ''); return v }
+// What Number() throws on (a symbol, an object with no primitive value) is
+// left as it came, and the check refuses it.
+const __ataZNum = (v) => { try { return Number(v) } catch { return v } }
+const __ataZOps = (ops, v) => { for (const op of ops) v = op === 0 ? v.trim() : op === 1 ? v.toLowerCase() : op === 2 ? v.toUpperCase() : op === 3 ? __ataZNum(v) : v.trim().replace(/[\t\n\r]/g, ''); return v }
 // A value zod rewrites before it checks it (trim, toLowerCase, toUpperCase,
 // a coercion to a number) is rewritten in a copy of the document, which is
 // what the check then reads.
@@ -61,7 +67,7 @@ const __ataZPrep = (P, pat, v) => {
   // and must not become the copy's prototype, where the fields would then be
   // read from it.
   const out = {}
-  for (const key in v) if (key !== '__proto__') out[key] = v[key]
+  for (const key in v) if (key !== '__proto__' && !n.k.includes(key)) out[key] = v[key]
   for (const key of n.k) if (key in v) out[key] = __ataZPrep(P, pat + '/' + __ataZEsc(key), v[key])
 //<defaults>
   for (const key of n.k) if (!(key in v) && 'd' in P[pat + '/' + __ataZEsc(key)]) out[key] = __ataZPrep(P, pat + '/' + __ataZEsc(key))
@@ -183,20 +189,28 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
 // One document: { data } as zod returns it, or { issues } as zod reports them.
 // A schema with refine() runs its functions on a document the check passed too.
 const __ataZRun = (validate, T, P, values, R, F) => {
-  const doc = P[''].p ? __ataZPrep(P, '', values) : values
+//<plain>
+  const doc = __ataZStrip(P, '', values)
+  const data = () => doc
+//</plain>
+//<rewrites>
+  // In a file with a rewrite the copy is made with it.
+  const doc = __ataZPrep(P, '', values)
+  const data = () => __ataZStrip(P, '', doc)
+//</rewrites>
   const r = validate(doc)
 //<strict>
   // A document the check passed can still hold a key a strict object does
   // not name.
-  if (P[''].z) { __ataZGiven = values; const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); __ataZGiven = undefined; return found.length ? { issues: found } : { data: __ataZStrip(P, '', doc) } }
+  if (P[''].z) { __ataZGiven = values; const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); __ataZGiven = undefined; return found.length ? { issues: found } : { data: data() } }
 //</strict>
 //<missing>
   // A document the check passed can still lack the key of such a field.
-  if (P[''].y) { const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); return found.length ? { issues: found } : { data: __ataZStrip(P, '', doc) } }
+  if (P[''].y) { const found = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F); return found.length ? { issues: found } : { data: data() } }
 //</missing>
-  if (r.valid && !R) return { data: __ataZStrip(P, '', doc) }
+  if (r.valid && !R) return { data: data() }
   const issues = __ataZIssues(r.valid ? [] : r.errors, T, P, doc, R, F)
-  return issues.length ? { issues } : { data: __ataZStrip(P, '', doc) }
+  return issues.length ? { issues } : { data: data() }
 }
 //<resolver>
 const __ataZodResolver = (compiled, T, P, ro, R, F) => async (values, _, options) => {
