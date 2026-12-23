@@ -130,7 +130,8 @@ describe('needs(): what the web entry asks for', { skip }, () => {
 
   it('a piece the copy does not export is reported, not dropped without a word', () => {
     const coreOut = {}
-    const fake = { ...web, files: { has: (n) => n !== 'formatDuration' && web.files.has(n) } }
+    // As on an entry with nothing registered, where the page needs them.
+    const fake = { ...web, whole: false, files: { has: (n) => n !== 'formatDuration' && web.files.has(n) } }
     const out = compileAway(KEPT({ type: 'object', properties: { d: { type: 'string', format: 'duration' }, t: { type: 'array', uniqueItems: true } } }, '{ abortEarly: false }'), path.join(dir, 'm.js'), ata, { webEntry: fake, coreOut })
     assert.doesNotMatch(out.code, /features\/formatDuration/)
     assert.match(out.code, /features\/uniqueItems/)
@@ -278,7 +279,7 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
   })
 
   it('writes the pieces of a rare format by name, and nothing for a schema that needs none', () => {
-    const out = compileAway(KEPT(fm(['duration']), '{ abortEarly: false }'), path.join(dir, 'a.js'), ata, { webEntry: web })
+    const out = compileAway(KEPT(fm(['duration']), '{ abortEarly: false }'), path.join(dir, 'a.js'), ata, { webEntry: { ...web, whole: false } })
     assert.match(out.code, /^import \{ Validator as __ataWeb \} from 'ata-validator';$/m)
     assert.match(out.code, /^import \{ formatDuration as __ataP0 \} from 'ata-validator\/features\/formatDuration';$/m)
     assert.match(out.code, /^__ataWeb\.use\(__ataP0\);$/m)
@@ -297,6 +298,14 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     for (const n of ['formatDuration', 'order', 'richErrors']) assert.match(code, new RegExp(`features/${n}'`))
     assert.doesNotMatch(code, /features\/branches|from 'ata-validator'/)
     assert.match(small(KEPT({ anyOf: [{ type: 'string' }, { type: 'number' }] }, '{ abortEarly: false }')), /features\/branches'/)
+  })
+  it('a file that keeps the entry gets no second copy of a piece it has', onWhole, () => {
+    const schema = JSON.stringify(fm(COMMON))
+    const code = `import { Validator } from 'ata-validator'\nexport const v = new Validator(${schema}, { abortEarly: false })\n`
+    assert.equal(small(code), code)
+    // The one piece it has not is still written.
+    const lax = `import { Validator } from 'ata-validator'\nexport const v = new Validator({ type: 'string', pattern: '^a' }, { patternFallback: true })\n`
+    assert.match(small(lax), /features\/patternFallback'/)
   })
   it('a file it does not read whole, or whose validator leaves it, keeps the entry', onWhole, () => {
     const s = JSON.stringify(fm(['duration']))
@@ -368,8 +377,11 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
   it('richErrors is not registered: it would give every validator of the bundle the rich fields', () => {
     const coreOut = {}
     const out = compileAway(KEPT(fm(['duration']), '{ richErrors: true }'), path.join(dir, 'd.js'), ata, { webEntry: web, coreOut })
-    assert.doesNotMatch(out.code, /features\/richErrors/)
-    assert.match(out.code, /features\/formatDuration/)
+    if (web.whole) assert.equal(out, null, 'the entry has every piece: the file is left as written')
+    else {
+      assert.doesNotMatch(out.code, /features\/richErrors/)
+      assert.match(out.code, /features\/formatDuration/)
+    }
     assert.equal((coreOut.refused || []).some((r) => /richErrors/.test(r.reason)), !web.whole)
   })
 
@@ -417,7 +429,8 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     const coreOut = {}
     const out = compileAway(src, path.join(root, 'form.js'), ata, { webEntry: webEntryFor(path.join(root, 'form.js')), coreOut })
     assert.match(out.code, /__ataCoreResolver\(new __ataWeb\(/)
-    assert.deepEqual(coreOut.names, ['defaults', 'formatDuration', 'uniqueItems'])
+    // An entry with every piece has these already.
+    assert.deepEqual(coreOut.names, web.whole ? [] : ['defaults', 'formatDuration', 'uniqueItems'])
     const every = await esbuildPage(same, ['form.js'], true)
     const plugin = await esbuildPage(root, ['form.js'], false)
     const a = await fresh(every('form.js'))

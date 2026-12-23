@@ -370,6 +370,12 @@ function moduleExport(file, name, seen) {
   return NOT_STATIC
 }
 
+// The one piece the entry with every piece registered leaves to the page: an
+// option asks for it, no schema does. The rest are on it, and a second copy of
+// one, from a file of its own, only adds to the page (about 2 KB gzipped for
+// the eight common formats).
+const WHOLE_LACKS = new Set(['patternFallback'])
+
 // `const name = new Validator(...)`, declared once, not exported, and used only
 // as `name.<method>(...)` with a supported method.
 function replaceableBinding(newExpr, ctx) {
@@ -2578,7 +2584,7 @@ function rewrite(code, id, ata, options) {
         // An A-label (`xn--`) in a hostname is checked by IDNA2008, which that
         // entry has, and rejected where it is missing.
         if (webPlan.names.some((n) => n === 'formatHostname' || n === 'formats')) webPlan.idna = true
-      } else webPlan.names = webPlan.names.filter((n) => n !== 'richErrors')
+      } else webPlan.names = webPlan.names.filter((n) => WHOLE_LACKS.has(n))
       webPlan.unread = []
     }
     // richErrors registered would give every validator of the bundle the

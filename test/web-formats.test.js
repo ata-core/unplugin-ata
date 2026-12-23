@@ -53,6 +53,7 @@ if (V2 && rootIsV2(V2)) {
 const asked = web ? web.needs(fm(['email']), undefined, []) : null
 const skip = !V2 ? 'set ATA_V2_TEST to an ata-validator checkout whose browser entry leaves the common formats to pieces'
   : !web ? 'the ATA_V2_TEST checkout has no 2.0 browser entry'
+    : web.whole ? 'the ATA_V2_TEST entry has every piece registered (test/web-entry.test.js covers it)'
     : !(asked.names && asked.names.join() === 'formatEmail') ? `the ATA_V2_TEST entry carries email itself (${JSON.stringify(asked)})` : false
 after(async () => { if (dir) await fsp.rm(dir, { recursive: true, force: true }) })
 
