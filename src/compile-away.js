@@ -1321,17 +1321,20 @@ const ERROR_METHODS = new Set(['format', 'flatten', 'addIssue', 'addIssues', 'is
 // written again without the zod rewrites, and each call the first pass
 // took is reported as kept, with that module.
 export function compileAway(code, id, ata, options) {
+  const skipped = !!(options && typeof options.zodSkip === 'function' && options.zodSkip(id))
   const stays = options && typeof options.zodStays === 'function' ? options.zodStays : null
-  if (!stays) return rewrite(code, id, ata, options)
+  if (!stays && !skipped) return rewrite(code, id, ata, options)
   const kept = Array.isArray(options.kept) ? options.kept : null
   const keptAt = kept ? kept.length : 0
   const verifying = options.verifying instanceof Map ? options.verifying : null
   const verified = verifying ? new Set(verifying.keys()) : null
   const sites = []
   const out = rewrite(code, id, ata, { ...options, zodSites: sites })
-  if (!out || sites.length === 0) return out
-  const through = stays(out.code)
-  if (!through) return out
+  if (!out || (sites.length === 0 && !skipped)) return out
+  // A file `zodSkip` names is written without the zod rewrites whatever else
+  // the page loads, and read that way where another file of the page asks.
+  const through = skipped ? null : stays(out.code)
+  if (!through && !skipped) return out
   // Nothing of the first pass is left: its report lines and what it handed
   // to `verify`.
   const zodKept = kept ? kept.slice(keptAt).filter((k) => k.zod) : []
@@ -1340,7 +1343,7 @@ export function compileAway(code, id, ata, options) {
   const again = rewrite(code, id, ata, { ...options, zodResolver: false, zodSafeParse: false, zodParse: false })
   if (kept) {
     for (const k of zodKept) kept.push(k)
-    for (const site of sites) kept.push({ line: site.line, reason: `${site.label}: compiled form would add bytes: zod stays through ${through}`, zod: true, ...(site.parse ? { parse: true } : {}), stays: true })
+    for (const site of sites) kept.push({ line: site.line, reason: `${site.label}: ${skipped ? 'zodSkip names this file' : `compiled form would add bytes: zod stays through ${through}`}`, zod: true, ...(site.parse ? { parse: true } : {}), stays: true })
   }
   return again
 }

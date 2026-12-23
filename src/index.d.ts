@@ -126,6 +126,14 @@ export interface Options {
    */
   zodAlways?: boolean
   /**
+   * Files whose `zodResolver`, `safeParse` and `parse` calls are left as
+   * written, by path or glob from the project's root: `'app/signup/form.tsx'`,
+   * `['app/admin/**']`. zod stays on the pages those files are on, so the
+   * other calls of such a page are left as written too, unless `zodAlways` is
+   * set.
+   */
+  zodSkip?: string | string[]
+  /**
    * Mark a top-level constant that only builds a zod schema as free of side
    * effects, so a page that reads another export of its module does not load
    * zod for a schema nothing reads. Not done in a build for a server.
