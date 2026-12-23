@@ -16,8 +16,6 @@ import { compileAway } from '../src/compile-away.js'
 const require = createRequire(import.meta.url)
 const { Validator } = require('ata-validator')
 const { withKeywords } = require('@ata-project/keywords')
-let written = true
-try { require.resolve('@ata-project/keywords/build') } catch { written = false }
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const HEAD = "import { Validator } from 'ata-validator'\nimport { withKeywords } from '@ata-project/keywords'\n"
@@ -81,7 +79,7 @@ async function build (code, options = {}) {
 const schemaText = JSON.stringify(Product)
 const runtime = (options) => withKeywords(new Validator(Product, options))
 
-describe('withKeywords written into the page', { skip: !written && 'this @ata-project/keywords has no build entry' }, () => {
+describe('withKeywords written into the page', () => {
   it('validate() with its errors', async () => {
     const { text: out, mod } = await build(`${HEAD}const v = withKeywords(new Validator(${schemaText}))\nexport const f = (d) => { const r = v.validate(d); return { valid: r.valid, errors: r.errors } }\nexport const g = (d) => v.isValidObject(d)\n`)
     assert.doesNotMatch(out, KEYWORDS)

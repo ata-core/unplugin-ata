@@ -92,14 +92,14 @@
     "unplugin": "^3.4.0"
   },
   "devDependencies": {
-    "@ata-project/keywords": "^0.3.3",
+    "@ata-project/keywords": "^0.3.5",
     "@hookform/resolvers": "^7.0.6",
     "@t3-oss/env-core": "^0.13.11",
     "@t3-oss/env-nextjs": "^0.13.11",
     "@rspack/core": "^1.7.0",
     "@sinclair/typebox": "^0.34.52",
     "@valibot/to-json-schema": "^1.8.0",
-    "ata-validator": "2.0.0-rc.2",
+    "ata-validator": "2.0.0-rc.3",
     "esbuild": "^0.28.0",
     "react": "^19.3.1",
     "react-hook-form": "^7.92.0",
