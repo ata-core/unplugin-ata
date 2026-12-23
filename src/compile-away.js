@@ -62,6 +62,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { parse } from '@babel/parser'
+import { ataSpecifier } from './ata-specifier.js'
 import MagicString from 'magic-string'
 import { readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyValid } from './error-use.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
@@ -1626,17 +1627,18 @@ function rewrite(code, id, ata, options) {
   for (const call of ctx.tCalls) s.appendLeft(call.start, '/*#__PURE__*/ ')
   if (resolverCalls.size) addImport(resolverKind === 'own' ? OWN_RESOLVER : `import { ataCompiledResolver as __ataCompiledResolver } from '${RESOLVERS}';\n`)
   if (zodDone || parseDone) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseDone > 0, zodFlat, zodKinds))
-  if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from 'ata-validator/compiled-verdict';\n`)
-  if (wrappers.full) addImport(`import { fromCompiled as __ataFromCompiled } from 'ata-validator/compiled';\n`)
-  if (wrappers.object) addImport(`import { fromCompiledObject as __ataFromCompiledObject } from 'ata-validator/compiled-object';\n`)
-  if (wrappers.plain) addImport(`import { fromCompiledPlain as __ataFromCompiledPlain } from 'ata-validator/compiled-plain';\n`)
-  if (wrappers.standard) addImport(`import { bareStandard as __ataBareStandard } from 'ata-validator/compiled-standard';\n`)
-  if (wrappers.bareRich) addImport(`import { bareRich as __ataBareRich } from 'ata-validator/compiled-bare-rich';\n`)
-  if (wrappers.bare) addImport(`import { bareVerdict as __ataBareVerdict, barePlain as __ataBarePlain } from 'ata-validator/compiled-bare';\n`)
+  const ataFrom = (spec) => { const at = ataSpecifier(spec, id); return at === spec ? `'${spec}'` : JSON.stringify(at) }
+  if (wrappers.verdict) addImport(`import { fromCompiledVerdict as __ataFromCompiledVerdict } from ${ataFrom('ata-validator/compiled-verdict')};\n`)
+  if (wrappers.full) addImport(`import { fromCompiled as __ataFromCompiled } from ${ataFrom('ata-validator/compiled')};\n`)
+  if (wrappers.object) addImport(`import { fromCompiledObject as __ataFromCompiledObject } from ${ataFrom('ata-validator/compiled-object')};\n`)
+  if (wrappers.plain) addImport(`import { fromCompiledPlain as __ataFromCompiledPlain } from ${ataFrom('ata-validator/compiled-plain')};\n`)
+  if (wrappers.standard) addImport(`import { bareStandard as __ataBareStandard } from ${ataFrom('ata-validator/compiled-standard')};\n`)
+  if (wrappers.bareRich) addImport(`import { bareRich as __ataBareRich } from ${ataFrom('ata-validator/compiled-bare-rich')};\n`)
+  if (wrappers.bare) addImport(`import { bareVerdict as __ataBareVerdict, barePlain as __ataBarePlain } from ${ataFrom('ata-validator/compiled-bare')};\n`)
   // compileSafe is the pattern engine a compact module with a pattern the
   // platform RegExp does not run takes from the runtime instead of embedding.
-  if (irKernels.size) addImport(`import { ${[...irKernels].sort().map((n) => `${n} as __ataK_${n}`).join(', ')} } from 'ata-validator/kernels';\n`)
-  if (usesRuntime) addImport(`import { createErrors as _ataCreateErrors${usesSafeRe ? ', compileSafe as _ataCompileSafe' : ''} } from '${ERROR_RUNTIME}';\n`)
+  if (irKernels.size) addImport(`import { ${[...irKernels].sort().map((n) => `${n} as __ataK_${n}`).join(', ')} } from ${ataFrom('ata-validator/kernels')};\n`)
+  if (usesRuntime) addImport(`import { createErrors as _ataCreateErrors${usesSafeRe ? ', compileSafe as _ataCompileSafe' : ''} } from ${ataFrom(ERROR_RUNTIME)};\n`)
   if (virtualImports.length) addImport(virtualImports.join(''))
   s.appendLeft(lastImportEnd, '\n' + modules.join('') + zodSchemas.join(''))
   return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone }
