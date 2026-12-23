@@ -737,12 +737,14 @@ const RJSF_FORMS = /^@rjsf\/(core|mui|antd|chakra-ui|fluentui-rc|semantic-ui|dai
 // none. It is ataResolver of @hookform/resolvers/ata-validator with the
 // Validator taken out: the same field errors from the same error list (the
 // first error of a field, every one under criteriaMode 'all', a missing
-// property reported at the property), through the resolvers' own
+// property reported at the property, its name as it is while the rest of the
+// path is a JSON Pointer), the browser told of no error only where there is
+// none, through the resolvers' own
 // toNestErrors, and defaults filled first as the Validator fills them.
 const OWN_RESOLVER = `import { toNestErrors as __ataNest, validateFieldsNatively as __ataNative } from '@hookform/resolvers';
 import { appendErrors as __ataAppend } from 'react-hook-form';
-const __ataFieldErrors = (errs, all) => { const out = Object.create(null); for (let i = 0; i < errs.length; i += 1) { const e = errs[i]; const p = (e.keyword === 'required' ? e.instancePath + '/' + e.params.missingProperty : e.instancePath).substring(1).replace(/\\//g, '.'); if (!out[p]) out[p] = { message: e.message, type: e.keyword }; if (all) { const t = out[p].types; const m = t && t[e.keyword]; out[p] = __ataAppend(p, all, out, e.keyword, m ? [].concat(m, e.message || '') : e.message) } } return out };
-const __ataCompiledResolver = (c, ro = {}) => async (values, _, o) => { if (c.applyDefaults) c.applyDefaults(values); const r = c.validate(values); o.shouldUseNativeValidation && __ataNative({}, o); return r.valid ? { values: ro.raw ? Object.assign({}, values) : values, errors: {} } : { values: {}, errors: __ataNest(__ataFieldErrors(r.errors, !o.shouldUseNativeValidation && o.criteriaMode === 'all'), o) } };
+const __ataFieldErrors = (errs, all) => { const out = Object.create(null); for (let i = 0; i < errs.length; i += 1) { const e = errs[i]; const s = e.instancePath.split('/').slice(1).map((x) => x.replace(/~1/g, '/').replace(/~0/g, '~')); if (e.keyword === 'required') s.push(e.params.missingProperty); const p = s.join('.'); if (!out[p]) out[p] = { message: e.message, type: e.keyword }; if (all) { const t = out[p].types; const m = t && t[e.keyword]; out[p] = __ataAppend(p, all, out, e.keyword, m ? [].concat(m, e.message || '') : e.message) } } return out };
+const __ataCompiledResolver = (c, ro = {}) => async (values, _, o) => { if (c.applyDefaults) c.applyDefaults(values); const r = c.validate(values); r.valid && o.shouldUseNativeValidation && __ataNative({}, o); return r.valid ? { values: ro.raw ? Object.assign({}, values) : values, errors: {} } : { values: {}, errors: __ataNest(__ataFieldErrors(r.errors, !o.shouldUseNativeValidation && o.criteriaMode === 'all'), o) } };
 `
 
 // The resolver's options as source for ataCompiledResolver's second argument:
