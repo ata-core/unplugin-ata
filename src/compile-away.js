@@ -68,6 +68,7 @@ import MagicString from 'magic-string'
 import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlySuccess, readsOnlyValid, readsOnlyNodeFields } from './error-use.js'
 import { needsIdna, IDNA_SPECIFIER, ataSpecifier } from './feature-core.js'
 import { closesOver } from './zod.js'
+import { keywordsFor, keywordsModule } from './keywords.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
 import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
@@ -414,7 +415,12 @@ function replaceableBinding(newExpr, ctx) {
   }
   // Through withKeywords the wrapper is handed over too: the keywords register
   // their check on it with _extendChecks, which only the full wrappers have.
-  if (decl.init !== newExpr) handed = true
+  const wrapped = decl.init !== newExpr
+  // What the file's own code does with a wrapped one, before the handover
+  // below: where it only calls it, the keywords can be written in with the
+  // module (src/keywords.js).
+  const calls = wrapped && !handed && !handedStandard ? new Set(methods) : null
+  if (wrapped) handed = true
   // A validator handed over needs the full wrapper: the consumer reads
   // `~standard`, which gives errors. One handed only to known Standard Schema
   // consumers, and never called by its own code, can take the wrapper that
@@ -422,7 +428,7 @@ function replaceableBinding(newExpr, ctx) {
   // such a consumer counts like any other.
   const standardOnly = handedStandard && !handed && methods.size === 0 && ctx.standardWrapper === true
   if (handed || (handedStandard && !standardOnly)) { handed = true; methods.add('validate') }
-  return { name, methods, handed, standardOnly, validateCalls }
+  return { name, methods, handed, standardOnly, validateCalls, calls }
 }
 
 // Whether a callee belongs to a package that takes a Standard Schema and reads
@@ -1555,12 +1561,17 @@ function rewrite(code, id, ata, options) {
     }
   }
   let withKeywords = null
+  // The import withKeywords comes from, and whether the file takes anything
+  // else of the package: CONSTRUCTORS can change what a name stands for.
+  let keywordsImport = null
+  let keywordsOnly = true
   for (const stmt of ast.program.body) {
     if (stmt.type !== 'ImportDeclaration' || stmt.source.value !== '@ata-project/keywords' || stmt.importKind === 'type') continue
     for (const sp of stmt.specifiers) {
-      if (sp.type !== 'ImportSpecifier' || sp.importKind === 'type') continue
+      if (sp.importKind === 'type') continue
+      if (sp.type !== 'ImportSpecifier') { keywordsOnly = false; continue }
       const imported = sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value
-      if (imported === 'withKeywords') withKeywords = sp.local.name
+      if (imported === 'withKeywords') { withKeywords = sp.local.name; keywordsImport = stmt } else keywordsOnly = false
     }
   }
 
@@ -2329,7 +2340,17 @@ function rewrite(code, id, ata, options) {
     }
     return null
   }
-  for (const r of refs) {
+  // Whether the file uses withKeywords as a call and nothing else of the
+  // package: `withKeywords.CONSTRUCTORS`, or the export of that name, can
+  // change what a constructor's name stands for.
+  let keywordsWritten = false
+  const keywordsPlain = () => keywordsOnly && keywordsImport !== null && refs.every((r) => r.node.name !== withKeywords || (r.parent && ((r.parent.type === 'CallExpression' && r.key === 'callee') || r.parent.type === 'ImportSpecifier')))
+  // A wrapped call whose module the IR does not write is taken again from the
+  // start with withKeywords left in place: which wrapper it gets follows from
+  // the handover, and one without _extendChecks would drop the keywords.
+  const keywordsLeft = new Set()
+  const calls = refs.slice()
+  for (const r of calls) {
     if (registerOnly || !validatorName || r.node.name !== validatorName) continue
     const expr = r.parent
     if (!expr || expr.type !== 'NewExpression' || r.key !== 'callee') continue
@@ -2348,10 +2369,20 @@ function rewrite(code, id, ata, options) {
         if (optionsArg === NOT_STATIC) { keep(expr, 'the options are not a literal the build can read, or name an option a compiled module cannot reproduce'); continue }
       }
     }
-    const binding = replaceableBinding(expr, ctx)
+    let binding = replaceableBinding(expr, ctx)
     if (!binding) { keep(expr, 'the validator is not a const used only through validate(), isValidObject(), validateJSON(), isValidJSON() or handed over as a value; a property read, an export, a return or a reassignment keeps the runtime'); continue }
     const schema = staticValue(expr.arguments[0], ctx)
     if (schema === NOT_STATIC || schema === null || typeof schema !== 'object' || Array.isArray(schema)) { keep(expr, 'the schema is not a value the build can read: an object literal, a const bound to one, the default import of a relative .json file, or defineSchema(...) around one'); continue }
+    // withKeywords(new Validator(schema)), only called, and only through the
+    // two methods the module has: the keywords' check goes into the page with
+    // it, and the call to withKeywords with the one inside it. A schema the IR
+    // does not write takes the wrappers below, as before.
+    let keywords = null
+    if (binding.calls && !keywordsLeft.has(expr) && !built && options && options.ir && ata.ir && !virtual && keywordsPlain() &&
+        [...binding.calls].every((m) => m === 'validate' || m === 'isValidObject')) {
+      keywords = keywordsFor(schema, id, declared)
+      if (keywords) binding = { ...binding, handed: false, methods: binding.calls }
+    }
     // Handed only to Standard Schema consumers: a module with plain errors and
     // the wrapper that carries `~standard` alone (ata.compiledStandardWrapper, 1.61.3 on).
     const standardOnly = binding.standardOnly === true
@@ -2408,6 +2439,20 @@ function rewrite(code, id, ata, options) {
           // A table plan runs on one interpreter that has its errors anyway.
           const verdictOnly = !ir.nodes && (callsOnly || (validOnly && ir.place !== placeTable))
           ir.place(index, ir.src, verdictOnly, validOnly && !callsOnly)
+          if (keywords) {
+            const outer = expr.__parent
+            let name = `__ataCompiled${index}`
+            if (!keywords.none) {
+              name = `__ataCompiled${modules.length}`
+              modules.push(keywordsModule(name, `__ataCompiled${index}`, keywords, callsOnly ? 'verdict' : validOnly ? 'valid' : 'errors'))
+            }
+            if (verdictOnly) kinds.verdict++; else if (opts.richErrors === false) kinds.plain++; else kinds.errors++
+            s.overwrite(outer.start, outer.end, name)
+            keywordsWritten = true
+            done.add(expr)
+            done.add(outer)
+            continue
+          }
           if (verdictOnly) kinds.verdict++; else if (opts.richErrors === false) kinds.plain++; else kinds.errors++
           if (ir.holes) {
             s.overwrite(expr.start, built.formats.start, `__ataCompiled${index}(`)
@@ -2418,6 +2463,7 @@ function rewrite(code, id, ata, options) {
         }
       }
     }
+    if (keywords) { keywordsLeft.add(expr); calls.push(r); continue }
     // formats, schemas and assertFormat are written into a module of
     // ata-validator/ir only: the standalone module below is written without
     // them, so a call that did not take the path above keeps the runtime.
@@ -2615,6 +2661,7 @@ function rewrite(code, id, ata, options) {
     } else if (webSmall && decl === importDecl) s.overwrite(decl.source.start, decl.source.end, from)
   }
   if (importDecl) prune(importDecl, [validatorName, defineSchema, schemaOfName].filter(Boolean))
+  if (keywordsWritten) prune(keywordsImport, [withKeywords])
   // The resolvers' own import goes once no call is left on it: rewritten
   // around a Validator of the file, a package that resolves another
   // ata-validator would still bring that copy to the page.

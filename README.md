@@ -347,7 +347,16 @@ otherwise:
   `name.validate(...)`, `name.isValidObject(...)`, `name.validateJSON(...)` or
   `name.isValidJSON(...)`; the call may be wrapped in `withKeywords(...)` from
   `@ata-project/keywords`, which then registers its keywords on the compiled
-  validator as it does on a `Validator` (needs ata-validator 1.40.0);
+  validator as it does on a `Validator` (needs ata-validator 1.40.0).
+  Where the file only calls such a validator, through `validate()` and
+  `isValidObject()`, the `instanceof` and `typeof` checks are written into the
+  page as well and `@ata-project/keywords` leaves it. The text comes from the
+  copy of the package the application installed, so it needs a version with
+  the `@ata-project/keywords/build` entry. The package stays for a constructor
+  not every platform has (`Buffer`), one the application added, and a file
+  that takes `CONSTRUCTORS`. A built-in name given another constructor in
+  another file is not seen by the build. `verify` holds the schema's part to
+  the runtime, not the keywords';
 - ata-validator can compile the schema to the same results. It declines custom
   `errorMessage`s and shapes its code generator cannot express, which the
   runtime answers with its interpreted engine.

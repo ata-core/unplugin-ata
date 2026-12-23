@@ -1,0 +1,68 @@
+// `withKeywords(new Validator(schema))` written into the page: the check that
+// @ata-project/keywords runs for `instanceof` and `typeof`, as text beside the
+// compiled module, so neither the package nor its schema walk is in the bundle.
+//
+// The text comes from the copy of the package the application installed
+// (`@ata-project/keywords/build`), from the emitters its runtime uses. This
+// plugin has no reading of the keywords of its own. A package without that
+// entry keeps withKeywords() on the page, as does a schema the entry refuses:
+// a constructor not every platform has, or one the application added.
+
+import { createRequire } from 'node:module'
+
+const loaded = new Map()
+function keywordsBuild (id) {
+  const file = id.split('?')[0]
+  let at = null
+  let req = null
+  try { req = createRequire(file); at = req.resolve('@ata-project/keywords/build') } catch { return null }
+  if (!loaded.has(at)) {
+    let mod = null
+    try { mod = req(at) } catch { mod = null }
+    loaded.set(at, mod && typeof mod.keywordSource === 'function' ? mod : null)
+  }
+  return loaded.get(at)
+}
+
+// { none } | { constructors, check, errors, types } | null where
+// withKeywords() has to stay. `declared`: the names the file declares; one of
+// a constructor's would be read in its place.
+export function keywordsFor (schema, id, declared) {
+  const build = keywordsBuild(id)
+  if (build === null) return null
+  let src = null
+  try { src = build.keywordSource(schema) } catch { return null }
+  if (!src || src.refused) return null
+  if (src.none) return src
+  if (typeof src.check !== 'string' || typeof src.errors !== 'string' || !Array.isArray(src.constructors) || !Array.isArray(src.types)) return null
+  if (src.constructors.some((n) => declared.has(n))) return null
+  return src
+}
+
+// The object the page calls: the compiled module's answers under the check.
+// The schema's errors come first, then the keywords', as at run time.
+//   'verdict'  isValidObject() alone
+//   'valid'    validate() too, read through `valid`
+//   'errors'   validate() with its errors
+export function keywordsModule (name, inner, src, use) {
+  const heads = src.constructors.map((n, i) => `c${i} = ${n}`)
+  const lines = []
+  if (use === 'errors') {
+    heads.push(...src.types.map((t, i) => `t${i} = ${JSON.stringify(t.join(' | '))}`))
+    lines.push("const mk = (keyword, instancePath, expected) => ({ keyword, instancePath, schemaPath: '', params: { expected }, message: 'expected ' + keyword + ' ' + expected });")
+  }
+  if (heads.length) lines.unshift(`const ${heads.join(', ')};`)
+  lines.push(`const check = (d) => {\n${src.check}};`)
+  lines.push(`const isValidObject = (d) => ${inner}.isValidObject(d) && check(d);`)
+  if (use === 'errors') {
+    lines.push(`const errors = (d) => {\n${src.errors}};`)
+    lines.push(`const validate = (d) => {
+const r = ${inner}.validate(d);
+if (r.valid && check(d)) return r;
+const more = errors(d);
+return r.valid ? { valid: false, errors: more || [{ keyword: 'validation', instancePath: '', schemaPath: '#', params: {}, message: 'schema validation failed' }] } : more ? { valid: false, errors: r.errors.concat(more) } : r;
+};`)
+  }
+  const ret = use === 'verdict' ? '{ isValidObject }' : use === 'valid' ? '{ validate: (d) => ({ valid: isValidObject(d) }), isValidObject }' : '{ validate, isValidObject }'
+  return `const ${name} = /*#__PURE__*/ (() => {\n${lines.join('\n')}\nreturn ${ret};\n})();\n`
+}
