@@ -307,6 +307,19 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     const lax = `import { Validator } from 'ata-validator'\nexport const v = new Validator({ type: 'string', pattern: '^a' }, { patternFallback: true })\n`
     assert.match(small(lax), /features\/patternFallback'/)
   })
+  // The plugin leaves a piece out of such a file by name (WHOLE_LACKS), so what
+  // the entry does not carry is held here: a piece a later ata-validator leaves
+  // off it fails this test, not a page.
+  it('what the entry with every piece does not carry is what the plugin knows of', onWhole, async () => {
+    const { build } = await import('esbuild')
+    const r = await build({ stdin: { contents: "export { Validator } from 'ata-validator'", resolveDir: dir }, bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser', logLevel: 'silent' })
+    const on = new Set(Object.keys(r.metafile.inputs).map((f) => path.basename(f, '.mjs')))
+    const names = fs.readdirSync(path.join(web.dir, 'features')).filter((f) => f.endsWith('.d.ts')).map((f) => f.slice(0, -5)).filter((n) => n !== 'index')
+    assert.ok(on.has('formats') && on.has('uri'), 'every format is on it by its group')
+    const lacks = names.filter((n) => !on.has(n) && !/^format[A-Z]/.test(n))
+    // No schema or option is answered with codegen or standardSchema.
+    assert.deepEqual(lacks.sort(), ['codegen', 'patternFallback', 'standardSchema'])
+  })
   it('a file it does not read whole, or whose validator leaves it, keeps the entry', onWhole, () => {
     const s = JSON.stringify(fm(['duration']))
     const o = '{ abortEarly: false }'
