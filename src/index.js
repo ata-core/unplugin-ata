@@ -613,7 +613,7 @@ export const unpluginFactory = (userOptions = {}) => {
     if (!webEntry && !idna) return null
     const api = await session.api()
     const coreOut = {}
-    const out = compileAway(code, file, cachedApi(session, api), { registerOnly: true, webEntry, coreOut, idna })
+    const out = compileAway(code, file, cachedApi(session, api), { registerOnly: true, webEntry, webSmall: targetsBrowser(hook), coreOut, idna })
     const rel = path.relative(session.root || process.cwd(), file)
     for (const u of coreOut.unread || []) session.logger?.warn?.(`[unplugin-ata] pieces not known: ${rel}:${u.line ?? '?'} ${u.reason}; register them with Validator.use(), or build the validator with load() from ata-validator/load`)
     for (const u of coreOut.refused || []) session.logger?.warn?.(`[unplugin-ata] pieces not registered: ${rel}:${u.line ?? '?'} ${u.reason}; register them with Validator.use(), or build the validator with load() from ata-validator/load`)
@@ -749,7 +749,7 @@ export const unpluginFactory = (userOptions = {}) => {
     const zodOptions = zodOptionsFor(api)
     const zodStays = SITE_FILE(code, parseOn, throws) && (zodOptions.zodResolver || parseOn || throws) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
     const standalone = !!session.standalone && session.standalone === realFile(file)
-    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodSkip, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, importers: importersOf, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodSkip, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, importers: importersOf, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, webSmall: targetsBrowser(hook), coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
     if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
     // A file the build rewrote runs what the plugin's ata-validator wrote on
     // the ata-validator the file resolves: the build stops where their

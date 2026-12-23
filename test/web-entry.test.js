@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import vm from 'node:vm'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
@@ -30,6 +31,9 @@ const ATA_PKG = JSON.parse(fs.readFileSync(path.join(ATA, 'package.json'), 'utf8
 const rootBrowser = ((n) => { while (n && typeof n === 'object') n = n.browser ?? n.import ?? n.default; return n })(ATA_PKG.exports && ATA_PKG.exports['.'])
 const skip = rootBrowser === './index.v2.browser.mjs' ? false : `the installed ata-validator ${ATA_PKG.version} has no 2.0 browser entry at its root`
 const web = webEntryFor(path.join(here, 'probe.js'))
+// Where the engine is with nothing registered: `ata-validator/v2`, or the root
+// of a copy from before the root had every piece.
+const ALONE = web && web.whole ? 'ata-validator/v2' : 'ata-validator'
 const V2 = process.env.ATA_V2_TEST || null
 
 const D7 = 'http://json-schema.org/draft-07/schema#'
@@ -43,7 +47,7 @@ const fm = (names) => ({ type: 'object', properties: Object.fromEntries(names.ma
 // bundled page does. True where the validator builds, else the message.
 // `idn` names idn formats IDNA2008 stands in for, as a check of the caller's.
 const builds = (names, schema, options, docs = [], idn = []) => {
-  const src = `import { Validator } from 'ata-validator'\n${names.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}${names.length ? `Validator.use(${names.join(', ')})\n` : ''}const [schema, options, docs, idn] = JSON.parse(process.argv.at(-1))\nconst o = idn.length ? { ...options, formats: Object.fromEntries(idn.map((n) => [n, () => true])) } : options\ntry { const v = new Validator(schema, o); for (const d of docs) v.addSchema(d); v.validate(null); console.log('true') } catch (e) { console.log(JSON.stringify(String(e && e.message))) }\n`
+  const src = `import { Validator } from '${ALONE}'\n${names.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}${names.length ? `Validator.use(${names.join(', ')})\n` : ''}const [schema, options, docs, idn] = JSON.parse(process.argv.at(-1))\nconst o = idn.length ? { ...options, formats: Object.fromEntries(idn.map((n) => [n, () => true])) } : options\ntry { const v = new Validator(schema, o); for (const d of docs) v.addSchema(d); v.validate(null); console.log('true') } catch (e) { console.log(JSON.stringify(String(e && e.message))) }\n`
   const r = spawnSync(process.execPath, ['--conditions=browser', '--input-type=module', '-e', src, JSON.stringify([schema, options ?? null, docs, idn])], { cwd: here, encoding: 'utf8' })
   if (r.status !== 0) return 'the page did not run: ' + r.stderr
   return JSON.parse(r.stdout.trim().split('\n').at(-1))
@@ -222,6 +226,7 @@ const everyPiece = () => {
   if (!fs.existsSync(p)) fs.writeFileSync(p, `import 'ata-validator/idna'\nimport { Validator } from ${JSON.stringify(path.join(ATA, 'index.v2.browser.mjs'))}\n${ALL.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}Validator.use(${ALL.join(', ')})\nexport { Validator }\n`)
   return p
 }
+const run = (pack, entry, out) => new Promise((resolve, reject) => pack({ mode: 'production', entry, target: 'web', output: { path: out, filename: 'a.js' } }, (e, s) => e || s.hasErrors() ? reject(e || new Error(s.toString({ all: false, errors: true }))) : resolve()))
 const asEvery = () => ({ name: 'ata-every', setup(b) { b.onResolve({ filter: /^ata-validator$/ }, (a) => a.importer === everyPiece() ? undefined : { path: everyPiece() }) } })
 async function esbuildPage(root, entries, every, extra = {}) {
   const { build } = await import('esbuild')
@@ -232,7 +237,7 @@ async function esbuildPage(root, entries, every, extra = {}) {
 }
 const IDNA = Symbol.for('ata-validator.idna')
 const fresh = (file) => { delete globalThis[IDNA]; return import(pathToFileURL(file).href) }
-const rows = (check, docs) => docs.map((d) => { try { const r = check(structuredClone(d)); return [r.valid, r.valid ? null : r.errors.map((e) => [e.keyword, e.instancePath, e.message])] } catch (e) { return ['throw', String(e && e.message)] } })
+const rows = (check, docs) => docs.map((d) => { try { const r = check(structuredClone(d)); return [r.valid, r.valid ? null : JSON.parse(JSON.stringify(r.errors))] } catch (e) { return ['throw', String(e && e.message)] } })
 
 // Validators the build leaves on the runtime (an option compile-away does
 // not write into a module keeps one there), each in a file of its own.
@@ -274,11 +279,72 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     assert.equal(compileAway(KEPT({ type: 'string' }, '{ abortEarly: false }'), path.join(dir, 'b.js'), ata, { webEntry: web }), null)
   })
 
+  // On an entry with every piece registered, a browser build of a file it reads
+  // whole takes the engine alone and the pieces its own schemas name.
+  const small = (code, o = {}) => { const out = compileAway(code, path.join(dir, 's.js'), ata, { webEntry: web, webSmall: true, coreOut: {}, ...o }); return out ? out.code : code }
+  const onWhole = { skip: web && web.whole ? false : 'the installed entry has nothing registered' }
+  it('a file read whole takes ata-validator/v2 with its pieces, and the errors of the entry', onWhole, () => {
+    const code = small(KEPT(fm(['duration']), '{ abortEarly: false }'))
+    assert.match(code, /^import \{ Validator \} from 'ata-validator\/v2'$/m)
+    assert.match(code, /^import \{ Validator as __ataWeb \} from 'ata-validator\/v2';$/m)
+    for (const n of ['formatDuration', 'order', 'richErrors']) assert.match(code, new RegExp(`features/${n}'`))
+    assert.doesNotMatch(code, /features\/branches|from 'ata-validator'/)
+    assert.match(small(KEPT({ anyOf: [{ type: 'string' }, { type: 'number' }] }, '{ abortEarly: false }')), /features\/branches'/)
+  })
+  it('a file it does not read whole, or whose validator leaves it, keeps the entry', onWhole, () => {
+    const s = JSON.stringify(fm(['duration']))
+    const o = '{ abortEarly: false }'
+    const rows = {
+      'an exported instance': `import { Validator } from 'ata-validator'\nexport const v = new Validator(${s}, ${o})\n`,
+      'exported by name': `import { Validator } from 'ata-validator'\nconst v = new Validator(${s}, ${o})\nexport { v }\n`,
+      'the default export': `import { Validator } from 'ata-validator'\nexport default new Validator(${s}, ${o})\n`,
+      'in an exported object': `import { Validator } from 'ata-validator'\nexport const forms = { a: new Validator(${s}, ${o}) }\n`,
+      'one schema not known': `import { Validator } from 'ata-validator'\nconst v = new Validator(${s}, ${o})\nexport const mk = (x) => [v.isValidObject(x), new Validator(x, ${o})]\n`,
+      'a subclass': `import { Validator } from 'ata-validator'\nclass F extends Validator {}\nconst v = new Validator(${s}, ${o})\nexport const c = (d) => [v.validate(d), new F(d)]\n`,
+      'a document not known': `import { Validator } from 'ata-validator'\nconst v = new Validator(${s}, ${o})\nexport const add = (d) => v.addSchema(d)\n`,
+    }
+    for (const [label, code] of Object.entries(rows)) assert.doesNotMatch(small(code), /ata-validator\/v2/, label)
+    assert.doesNotMatch(small(KEPT(fm(['duration']), o), { webSmall: false }), /ata-validator\/v2/, 'a build not known to be a browser one')
+  })
+  // What is minified here is ata-validator's own source: a page with no plugin.
+  for (const [name, bundle] of Object.entries({
+    webpack: async (entry, out) => run((await import('webpack')).default, entry, out),
+    rspack: async (entry, out) => run((await import('@rspack/core')).rspack, entry, out),
+    vite: async (entry, out) => { const { build } = await import('vite'); await build({ root: out, configFile: false, logLevel: 'silent', build: { outDir: out, emptyOutDir: false, lib: { entry, formats: ['iife'], name: 'x', fileName: () => 'a.js' } } }) },
+  })) {
+    it(`${name}, minified, with no plugin: the root import answers with nothing registered, and is left out where only defineSchema is used`, onWhole, async () => {
+      const root = await fsp.mkdtemp(path.join(dir, name + '-'))
+      const page = async (label, code) => {
+        const out = path.join(root, label)
+        fs.mkdirSync(out)
+        fs.writeFileSync(path.join(out, 'in.mjs'), code)
+        await bundle(path.join(out, 'in.mjs'), out)
+        const text = fs.readFileSync(path.join(out, 'a.js'), 'utf8')
+        const context = vm.createContext({ TextDecoder, URL })
+        vm.runInContext(text, context)
+        return { text, answer: context.answer }
+      }
+      const asked = "globalThis.answer = JSON.stringify([new Validator({ format: 'email' }).validate('x').errors[0].code, new Validator({ format: 'idn-hostname' }).validate('a..b').valid, new Validator({ properties: { a: { type: 'string' } } }).validate({ a: 'b' }).valid])"
+      assert.equal((await page('import', "import { Validator } from 'ata-validator'\n" + asked)).answer, '["ATA3001",false,true]')
+      const { text } = await page('declared', "import { defineSchema } from 'ata-validator'\nglobalThis.answer = defineSchema({ type: 'string' }).type")
+      assert.ok(text.length < 2048, `${text.length} bytes for defineSchema alone`)
+    })
+  }
+  it('the page that takes it is smaller than the entry by most of the entry', onWhole, async () => {
+    const root = await fsp.mkdtemp(path.join(dir, 'small-'))
+    fs.writeFileSync(path.join(root, 'a.js'), KEPT(fm(['email']), '{ abortEarly: false }'))
+    const { build } = await import('esbuild')
+    const size = async (plugins) => (await build({ entryPoints: [path.join(root, 'a.js')], absWorkingDir: root, bundle: true, minify: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent', plugins })).outputFiles[0].contents.length
+    const [a, b] = [await size([]), await size([esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })])]
+    assert.ok(b * 2 < a, `${b} bytes with the plugin, ${a} without`)
+  })
+
   it('a schema the build cannot read is reported and gets nothing', () => {
     const coreOut = {}
     const out = compileAway("import { Validator } from 'ata-validator'\nexport const mk = (s) => new Validator(s, { abortEarly: false })\n", path.join(dir, 'c.js'), ata, { webEntry: web, coreOut })
     assert.equal(out, null)
-    assert.equal(coreOut.unread.length, 1)
+    // No gap where the entry has every piece: the file keeps that entry.
+    assert.equal((coreOut.unread || []).length, web.whole ? 0 : 1)
   })
 
   it('a validator the entry refuses for something no piece gives is reported with its line', async () => {
@@ -297,7 +363,7 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     const out = compileAway(KEPT(fm(['duration']), '{ richErrors: true }'), path.join(dir, 'd.js'), ata, { webEntry: web, coreOut })
     assert.doesNotMatch(out.code, /features\/richErrors/)
     assert.match(out.code, /features\/formatDuration/)
-    assert.ok(coreOut.refused.some((r) => /richErrors/.test(r.reason)))
+    assert.equal((coreOut.refused || []).some((r) => /richErrors/.test(r.reason)), !web.whole)
   })
 
   it('ataResolver: email, uniqueItems, a default under useDefaults and an idn format answer as on every piece', async () => {
@@ -444,7 +510,7 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     assert.match(main, /__ataWeb\.use\(/)
     // The optimized files, run here: the CommonJS pieces through the
     // optimizer's interop register on the entry the page imports.
-    const { Validator } = await import(pathToFileURL(path.join(deps, 'ata-validator.js')).href)
+    const { Validator } = await import(pathToFileURL(path.join(deps, web.whole ? 'ata-validator_v2.js' : 'ata-validator.js')).href)
     const cjs = async (n) => { const m = await import(pathToFileURL(path.join(deps, `ata-validator_features_${n}.js`)).href); return m[n] ?? m.default[n] }
     const refused = (() => { try { new Validator({ type: 'array', uniqueItems: true }).isValidObject([1, 1]); return null } catch (e) { return e.message } })()
     assert.match(refused, /^ata2: uniqueItems/)

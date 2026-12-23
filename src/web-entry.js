@@ -16,6 +16,13 @@
 // user as it is, and nothing is registered for that validator. Which file a
 // piece is, is read from the copy's package exports, never from a fixed path.
 //
+// From the first 2.0 release candidate on after rc.2 that entry has every piece
+// registered (the export map then names another file for `ata-validator/v2`),
+// and nothing has to be asked for a page to work. There the question makes a
+// page small: a file of a browser build whose validators the build reads all
+// of takes the Validator from `ata-validator/v2`, the same class with nothing
+// registered, and the pieces the answer names (`whole` below).
+//
 // A schema the build cannot read is not asked: such a page registers its
 // pieces itself, or builds its validator with `load()` from
 // `ata-validator/load`, which fetches them.
@@ -82,7 +89,7 @@ export function exportFile(dir, ex, sub) {
 
 const copies = new Map()
 
-// The web entry of the copy `file` resolves: { dir, version, files, needs }.
+// The web entry of the copy `file` resolves: { dir, version, files, needs, whole }.
 // Null where that copy has none: every 1.x release, a 2.0 copy whose root a
 // browser build takes is not the 2.0 browser entry, and one without
 // `ata-validator/features`. `files.has(name)` says whether the copy exports
@@ -103,7 +110,9 @@ export function webEntryFor(file) {
         if (!known.has(name)) known.set(name, exportFile(dir, ex, './features/' + name) !== null)
         return known.get(name)
       }
-      out = { dir, version: pkg.version || null, files: { has }, needs: asker(index), sameAta }
+      const alone = exportFile(dir, ex, './v2')
+      const whole = alone !== null && path.basename(alone) !== V2_BROWSER_ENTRY
+      out = { dir, version: pkg.version || null, files: { has }, needs: asker(index), sameAta, whole }
     }
   } catch { out = null }
   copies.set(dir, out)

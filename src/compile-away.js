@@ -1094,6 +1094,9 @@ function coreOptions(node, ctx) {
   return v === NOT_STATIC || v === null || typeof v !== 'object' || Array.isArray(v) ? NOT_STATIC : v
 }
 
+// Whether an expression builds a Validator outside a function of its own.
+const holdsNew = (n, name) => !!name && !/Function/.test(n.type) && ((n.type === 'NewExpression' && n.callee.type === 'Identifier' && n.callee.name === name) || children(n).some(([c]) => holdsNew(c, name)))
+
 // The pieces the validators a module leaves on the runtime need from the 2.0
 // browser and worker entry (src/web-entry.js), which a browser build resolves
 // `ata-validator` to: every `new Validator(schema, options?)` and
@@ -1106,7 +1109,10 @@ function coreOptions(node, ctx) {
 // cannot read is reported (`unread`) and left to the page.
 // { names, idna, resolvers, unread, refused }, with `resolvers` the
 // ataResolver calls whose package resolves another ata-validator than the
-// file (their Validator would not see what the file registers).
+// file (their Validator would not see what the file registers), `kept` every
+// ataResolver call read, `sites` how many validators were read, `open` whether
+// the file uses the Validator in another way or exports an instance, and `branches` whether a schema
+// has an anyOf or oneOf.
 function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
   let resolverName = null
   for (const stmt of ast.program.body) {
@@ -1124,11 +1130,16 @@ function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
   const unread = []
   const refused = []
   const resolvers = []
+  const all = []
+  let sites = 0
+  let open = false
+  let branches = false
   const foreign = resolverName ? !web.sameAta(id, RESOLVERS) : false
   for (const r of refs) {
     if (replaced(r.node)) continue
     const isValidator = validatorName && r.node.name === validatorName && r.parent && r.parent.type === 'NewExpression' && r.key === 'callee'
     const isResolver = resolverName && r.node.name === resolverName && r.parent && r.parent.type === 'CallExpression' && r.key === 'callee'
+    if (validatorName && r.node.name === validatorName && !isValidator) open = true
     if (!isValidator && !isResolver) continue
     const expr = r.parent
     const line = expr.loc ? expr.loc.start.line : null
@@ -1157,9 +1168,19 @@ function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
     if (got.refused !== undefined) { refused.push({ line, reason: got.refused }); continue }
     for (const n of got.names) need.add(n)
     for (const n of got.idna) idna.add(n)
+    sites++
+    if (!branches) { try { branches = /"(?:anyOf|oneOf)":/.test(JSON.stringify([schema, docs, opts && opts.schemas])) } catch { branches = true } }
+    if (isResolver) all.push(expr)
     if (isResolver && foreign) resolvers.push(expr)
   }
-  return { names: [...need].sort(), idna: idna.size > 0, resolvers, unread, refused }
+  // An instance another module holds may be given documents there.
+  for (const stmt of ast.program.body) {
+    if (stmt.type === 'ExportNamedDeclaration' && !stmt.source) {
+      for (const d of (stmt.declaration && stmt.declaration.declarations) || []) if (d.init && (holdsNew(d.init, validatorName) || (d.init.type === 'Identifier' && instances.has(d.init.name)))) open = true
+      for (const sp of stmt.specifiers || []) if (sp.local && instances.has(sp.local.name)) open = true
+    } else if (stmt.type === 'ExportDefaultDeclaration' && (holdsNew(stmt.declaration, validatorName) || (stmt.declaration.type === 'Identifier' && instances.has(stmt.declaration.name)))) open = true
+  }
+  return { names: [...need].sort(), idna: idna.size > 0, resolvers, all, sites, open, branches, unread, refused }
 }
 
 // Whether a validator the module keeps on the full entry asks for IDNA2008:
@@ -2487,12 +2508,30 @@ function rewrite(code, id, ata, options) {
   // and one Validator.use() (planWeb).
   const web = options && options.webEntry && !virtual ? options.webEntry : null
   let webPlan = null
+  let webSmall = false
   if (web) {
     const inDone = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
     webPlan = planWeb(ast, ctx, refs, validatorName, inDone, web, id)
+    // An entry with every piece registered (web.whole): a file that is read
+    // whole, in a browser build, takes `ata-validator/v2` and its own pieces.
+    // They are what its schemas name and what gives a rejection the errors
+    // that entry reports: the rich fields, their order and an anyOf's branches.
+    // Any other file keeps that entry, and a schema not read is no gap there.
+    const ready = !!(ata.zodResolverReady && ata.zodResolverReady(id))
+    if (web.whole) {
+      const NAMES = new Set(['Validator', 'defineSchema'])
+      webSmall = options.webSmall === true && webPlan.sites > 0 && !webPlan.open && !webPlan.unread.length && !webPlan.refused.length &&
+        (webPlan.all.length === 0 || ready) && [...webPlan.names, 'order', 'branches', 'richErrors'].every((n) => web.files.has(n)) &&
+        (!importDecl || importDecl.specifiers.every((sp) => sp.type === 'ImportSpecifier' && (sp.importKind === 'type' || NAMES.has(sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value))))
+      if (webSmall) {
+        webPlan.names = [...new Set([...webPlan.names, 'order', 'richErrors', ...(webPlan.branches ? ['branches'] : [])])].sort()
+        webPlan.resolvers = webPlan.all
+      } else webPlan.names = webPlan.names.filter((n) => n !== 'richErrors')
+      webPlan.unread = []
+    }
     // richErrors registered would give every validator of the bundle the
     // rich error fields: left to the page, which is refused where it asks.
-    if (webPlan.names.includes('richErrors')) { webPlan.names = webPlan.names.filter((n) => n !== 'richErrors'); webPlan.refused.push({ line: null, reason: 'richErrors, which registered would give every validator of the bundle the rich error fields' }) }
+    if (!webSmall && webPlan.names.includes('richErrors')) { webPlan.names = webPlan.names.filter((n) => n !== 'richErrors'); webPlan.refused.push({ line: null, reason: 'richErrors, which registered would give every validator of the bundle the rich error fields' }) }
     // A piece the copy does not export cannot be imported: named in the
     // report, never dropped without a word, since the page is refused where
     // it asks for it.
@@ -2504,7 +2543,7 @@ function rewrite(code, id, ata, options) {
     // ataResolver from a package that resolves another ata-validator: the
     // resolver around a Validator of the file's own, as ataResolver builds
     // it, where @hookform/resolvers and react-hook-form resolve from here.
-    if (webPlan.resolvers.length && !(ata.zodResolverReady && ata.zodResolverReady(id))) webPlan.resolvers = []
+    if (!ready) webPlan.resolvers = []
     if (options.coreOut && typeof options.coreOut === 'object') { options.coreOut.names = webPlan.names; options.coreOut.web = true; if (webPlan.unread.length) options.coreOut.unread = webPlan.unread; if (webPlan.refused.length) options.coreOut.refused = webPlan.refused }
   }
   // IDNA2008 for the validators left on the runtime: `import 'ata-validator/idna'` where one of them asserts
@@ -2558,6 +2597,7 @@ function rewrite(code, id, ata, options) {
       if (ctx.declared.get(name) !== 1) continue
       if (!refs.some((r) => r.node.name === name && !inReplaced(r.node))) unused.add(spec)
     }
+    const from = webSmall && decl === importDecl ? "'ata-validator/v2'" : code.slice(decl.source.start, decl.source.end)
     if (unused.size === decl.specifiers.length) s.remove(decl.start, decl.end)
     else if (unused.size) {
       const kept = decl.specifiers.filter((sp) => !unused.has(sp))
@@ -2565,8 +2605,8 @@ function rewrite(code, id, ata, options) {
       const def = kept.find((sp) => sp.type === 'ImportDefaultSpecifier')
       const named = kept.filter((sp) => sp.type === 'ImportSpecifier')
       const clause = [def ? text(def) : null, named.length ? `{ ${named.map(text).join(', ')} }` : null].filter(Boolean).join(', ')
-      s.overwrite(decl.start, decl.end, `import ${clause} from ${code.slice(decl.source.start, decl.source.end)}`)
-    }
+      s.overwrite(decl.start, decl.end, `import ${clause} from ${from}`)
+    } else if (webSmall && decl === importDecl) s.overwrite(decl.source.start, decl.source.end, from)
   }
   if (importDecl) prune(importDecl, [validatorName, defineSchema, schemaOfName].filter(Boolean))
   // The resolvers' own import goes once no call is left on it: rewritten
@@ -2615,7 +2655,7 @@ function rewrite(code, id, ata, options) {
     // The pieces first, before any code of the module runs, on the Validator
     // the file's own import names.
     if (webPlan.resolvers.length) addImport(CORE_RESOLVER)
-    const lines = [`import { Validator as __ataWeb } from 'ata-validator';`]
+    const lines = [`import { Validator as __ataWeb } from 'ata-validator${webSmall ? '/v2' : ''}';`]
     webPlan.names.forEach((n, i) => lines.push(`import { ${n} as __ataP${i} } from 'ata-validator/features/${n}';`))
     if (webPlan.names.length) lines.push(`__ataWeb.use(${webPlan.names.map((_, i) => `__ataP${i}`).join(', ')});`)
     addImport(lines.join('\n') + '\n')
