@@ -74,11 +74,11 @@ describe('safeParse compiled away: the plan against zod', () => {
     }
     assert.ok(seen >= 2)
   })
-  it('keeps a schema with a field every object inherits, which zod reads from the prototype', () => {
+  it('reads a field every object inherits from the prototype, as zod does', () => {
     for (const schema of [z.object({ toString: z.string() }), z.object({ constructor: z.number().optional(), a: z.string() })]) {
       const plan = planZod(schema)
       const v = new ata.Validator(plan.json, { richErrors: false })
-      assert.notEqual(selfCheck(schema, plan, (d) => v.validate(d)) || selfCheck(schema, plan, (d) => v.validate(d), true), null)
+      assert.equal(selfCheck(schema, plan, (d) => v.validate(d)) || selfCheck(schema, plan, (d) => v.validate(d), true), null)
     }
   })
   it('refuses a refine whose path the page could not write as zod does', () => {

@@ -14,7 +14,7 @@ import { toNestErrors, validateFieldsNatively } from '@hookform/resolvers'
 import { appendErrors } from 'react-hook-form'
 
 import esbuildPlugin from '../src/esbuild.js'
-import { planZod, selfCheck, zodRuntime, ZodRefused } from '../src/zod-resolver.js'
+import { planZod, selfCheck, zodRuntime, ZodRefused, ZOD_RUNTIME } from '../src/zod-resolver.js'
 import { __internal } from '../src/core.js'
 import { forms, show, clone } from './zod-forms.js'
 
@@ -115,7 +115,7 @@ describe('zodResolver compiled away: the plan against zod', () => {
     for (const d of [{ l: [0.5] }, { l: [1, 0.5] }, { l: ['x'] }, { l: [1] }, { l: [1, 2, 3], m: [{ n: 0.5, s: 'a' }] }, { l: [1, 2, 3], m: [{ n: 'x', s: 'a' }] }, { l: [1, 2, 3], m: [{ n: 1, s: 5 }] }, { l: [2 ** 60], m: [{ n: 2 ** 60, s: 'a' }] }]) for (const o of OPTS) assert.equal(show(await mine(clone(d), undefined, o)), show(await theirs(clone(d), undefined, o)), `on ${show(d)}`)
     // The check made at build time holds this: with the int issue no longer
     // stopping what is above it, it says so.
-    const loose = new Function('__ataZNest', '__ataZNative', '__ataZAppend', (await fs.readFile(path.join(here, '..', 'src', 'zod-resolver-rt.js'), 'utf8')).replace('entry.i[2], 1, ip, 2]', 'entry.i[2], 1, ip]') + '\nreturn __ataZRun')(null, null, null)
+    const loose = new Function('__ataZNest', '__ataZNative', '__ataZAppend', ZOD_RUNTIME.replace('entry.i[2], 1, ip, 2]', 'entry.i[2], 1, ip]') + '\nreturn __ataZRun')(null, null, null)
     const got = loose((d) => v.validate(d), plan.table, plan.paths, { l: [0.5] }, plan.refines, plan.fns)
     assert.equal(got.issues.length, 2)
   })
