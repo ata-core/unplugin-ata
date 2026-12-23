@@ -1745,8 +1745,9 @@ function rewrite(code, id, ata, options) {
   // procedure answered a valid document more slowly than the verdict first
   // (plain errors 71.26 against 79.17 ns, rich 83.28 against 88.29, medians
   // of 11 processes, Node 25.2.1), so validate() keeps the verdict
-  // functions. Without `use` the module has both exports and every error
-  // field.
+  // functions. Through zodResolver an accepted form of five fields took 7 ns
+  // more with it and one of 21 fields 50, in 700 and 1,300 (Node 24.19.0).
+  // Without `use` the module has both exports and every error field.
   // How many call sites of this file compile each schema. Where one schema
   // is compiled at several, their modules share most of their text and
   // gzip takes the repeats almost free; a module written for its own use
