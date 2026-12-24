@@ -313,7 +313,7 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
   it('what the entry with every piece does not carry is what the plugin knows of', onWhole, async () => {
     const { build } = await import('esbuild')
     const r = await build({ stdin: { contents: "export { Validator } from 'ata-validator'", resolveDir: dir }, bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser', logLevel: 'silent' })
-    const on = new Set(Object.keys(r.metafile.inputs).map((f) => path.basename(f, '.mjs')))
+    const on = new Set(Object.keys(r.metafile.inputs).map((f) => path.basename(f).replace(/\.m?js$/, '')))
     const names = fs.readdirSync(path.join(web.dir, 'features')).filter((f) => f.endsWith('.d.ts')).map((f) => f.slice(0, -5)).filter((n) => n !== 'index')
     assert.ok(on.has('formats') && on.has('uri'), 'every format is on it by its group')
     const lacks = names.filter((n) => !on.has(n) && !/^format[A-Z]/.test(n))
