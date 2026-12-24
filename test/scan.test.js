@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 import { scanProject, render } from '../src/scan.js'
@@ -53,6 +54,44 @@ export const e = zodResolver(loginSchema, undefined, { raw: true })
     const text = render(r)
     assert.match(text, /^zodResolver: 1 of 7 calls would be compiled/)
     assert.match(text, /Nothing was written\.$/)
+  })
+  it('reads a Next.js application as its production build does', async () => {
+    const own = await fs.mkdtemp(path.join(here, 'fixtures', 'scan-next-'))
+    try {
+      const form = (from) => `'use client'\n${HEAD}${from}const schema = z.object({ name: z.string().min(1) })\nexport const Form = () => zodResolver(schema)\n`
+      const files = {
+        'package.json': '{ "name": "a" }',
+        'node_modules/next/package.json': '{ "name": "next", "version": "16.5.3" }',
+        'app/layout.tsx': 'export default function L (p: any) { return p.children }\n',
+        // A component beside the form asks an enum alone, which is compiled
+        // where every page is read: zod leaves this one.
+        'app/a/page.tsx': "import { Form } from './form'\nimport { Tier } from './tier'\nexport default function P () { return [Form, Tier] }\n",
+        'app/a/tier.tsx': "'use client'\nimport { role } from '../../lib/roles'\nexport const Tier = (p: any) => role.parse(p.role)\n",
+        'app/a/form.tsx': form(''),
+        'lib/roles.ts': "import { z } from 'zod'\nexport const role = z.enum(['a', 'b'])\n",
+        // Here a component beside the form runs zod itself.
+        'app/b/page.tsx': "import { Form } from './form'\nimport { Bell } from './bell'\nexport default function P () { return [Form, Bell] }\n",
+        'app/b/form.tsx': form(''),
+        'app/b/bell.tsx': "'use client'\nimport { z } from 'zod'\nexport const Bell = () => z.string().parse('x')\n",
+        // A route handler is no page's: zod stays there, and holds nothing back.
+        'app/api/route.ts': "import { z } from 'zod'\nimport { other } from '../../lib/other'\nconst body = z.object({ a: z.string() })\nexport const POST = (x: unknown) => { const r = body.safeParse(x); return r.success ? r.data : other }\n",
+        'lib/other.ts': "import { z } from 'zod'\nexport const other = z.string().parse('x')\n",
+        'lib/form.test.ts': "import { z } from 'zod'\nconst s = z.object({ a: z.string() })\ns.safeParse({})\nexport { s }\n",
+      }
+      for (const [name, text] of Object.entries(files)) { await fs.mkdir(path.dirname(path.join(own, name)), { recursive: true }); await fs.writeFile(path.join(own, name), text) }
+      const r = await scanProject(own)
+      // What the build does with each of the two, through its own loader.
+      const loader = createRequire(import.meta.url)('../src/turbopack.cjs')
+      const built = (file) => new Promise((resolve, reject) => loader.call({
+        async: () => (e, code) => e ? reject(e) : resolve(!code.includes('@hookform/resolvers/zod')), getOptions: () => ({ report: false, verify: false, ataDir: own, ataPage: true }),
+        resourcePath: path.join(own, file), resourceQuery: '', rootContext: own, target: 'web', mode: 'production', addDependency: () => {},
+      }, files[file]))
+      assert.deepEqual([await built('app/a/form.tsx'), await built('app/b/form.tsx')], [true, false])
+      assert.equal(r.zod.compiled, 1)
+      assert.deepEqual(r.zod.kept.map((k) => k.file), [path.join('app', 'b', 'form.tsx')])
+      assert.match(r.zod.kept[0].reason, /zod stays through app\/b\/bell\.tsx, on the page app\/b\/page\.tsx/)
+      assert.deepEqual([r.parse.compiled, r.parse.kept, r.failed], [1, [], []])
+    } finally { await fs.rm(own, { recursive: true, force: true }) }
   })
   it('lists the zod schemas whose safeParse would be compiled, and why the rest would not', async () => {
     const own = await fs.mkdtemp(path.join(here, 'fixtures', 'scan-parse-'))

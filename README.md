@@ -241,7 +241,10 @@ zodResolver: 2 of 6 calls would be compiled at build time; zod leaves the files 
 ```
 
 It runs the plugin's own transform on each file and throws the output away,
-so it says what a build says; it needs `zod`, `react-hook-form` and
+so it says what a build says. Run it in the folder of the application: a
+Next.js one is read as its production build under Turbopack reads it, with
+what lies on a page as the browser gets it. Files named `.test.` and `.spec.`
+are not read. It needs `zod`, `react-hook-form` and
 `@hookform/resolvers` installed in the project, as the build does. `--json`
 prints the same as data. A build prints the same lines in its report.
 

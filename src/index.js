@@ -593,6 +593,7 @@ export const unpluginFactory = (userOptions = {}) => {
     const read = new Map()
     for (const l of loads) for (const f of [...l.forms, ...l.light]) { if (!read.has(f)) read.set(f, new Set()); for (const n of [...l.read, ...(pages.find((p) => p.page === l.page)?.files || [])]) read.get(f).add(n.split('\0')[0].replace(CLEAN, '')) }
     session.pageReads = read
+    session.pageFiles = new Set(loads.flatMap((l) => l.read.map((n) => n.split('\0')[0].replace(CLEAN, ''))))
     session.pageForms.set(root, forms)
     return forms
   }
@@ -643,6 +644,17 @@ export const unpluginFactory = (userOptions = {}) => {
     if (!session.packageFiles) session.packageFiles = new Map()
     if (!session.packageFiles.has(dir)) session.packageFiles.set(dir, packageFiles(file))
     return session.packageFiles.get(dir)
+  }
+  // For src/scan.js: the files the browser loads for some page of a Next.js
+  // application, null where the project has no page.
+  const pageFiles = async () => {
+    if (session.ready) await session.ready
+    const api = await session.api()
+    if (!api.compiledModuleFor) return null
+    stands()
+    const hook = { target: 'web', page: true, production: true }
+    pageForms(hook, factsFor(hook, cachedApi(session, api), zodOptionsFor(api)))
+    return session.pageFiles || null
   }
   // For src/turbopack.cjs alone, in a build for a page: a module, or the first
   // part of one, with its imports pointed at the parts they read. null where
@@ -1145,6 +1157,7 @@ export const unpluginFactory = (userOptions = {}) => {
   const start = hooks.buildStart
   hooks.buildStart = function () { session.ready = start.call(this); return session.ready }
   Object.defineProperty(hooks, 'pagePart', { value: pagePart })
+  Object.defineProperty(hooks, 'pageFiles', { value: pageFiles })
   return hooks
 }
 

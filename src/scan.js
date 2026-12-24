@@ -5,10 +5,19 @@
 // it says what a build says. Nothing is written.
 import fs from 'node:fs'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import { unpluginFactory } from './index.js'
+import { nextPages } from './page-loads.js'
 
 const SOURCE = /\.[cm]?[jt]sx?$/
+// No build reads a test.
+const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/
 const SKIP = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '.git', '.next', '.nuxt', '.output', '.svelte-kit', '.turbo', '.cache'])
+
+function isNext (root) {
+  if (!nextPages(root).length) return false
+  try { createRequire(path.join(root, 'next.config.js')).resolve('next/package.json'); return true } catch { return false }
+}
 
 function sources (root) {
   const out = []
@@ -20,7 +29,7 @@ function sources (root) {
       if (e.name.startsWith('.') || SKIP.has(e.name)) continue
       const p = path.join(dir, e.name)
       if (e.isDirectory()) { walk(p, depth + 1); continue }
-      if (!e.isFile() || !SOURCE.test(e.name)) continue
+      if (!e.isFile() || !SOURCE.test(e.name) || TEST.test(e.name)) continue
       let code
       try { if (fs.statSync(p).size > 1 << 20) continue; code = fs.readFileSync(p, 'utf8') } catch { continue }
       if (code.includes('@hookform/resolvers/zod') || code.includes('ata-validator') || code.includes('@rjsf/validator-ata') || code.includes('.safeParse(') || code.includes('@t3-oss/env-')) out.push([p, code])
@@ -35,13 +44,19 @@ export async function scanProject (root, options = {}) {
   root = path.resolve(root)
   const lines = []
   const logger = { info: (m) => lines.push(['info', m]), warn: (m) => lines.push(['warn', m]) }
-  const hooks = unpluginFactory({ scan: true, ...options, root, verify: false, report: true, logger })
+  // A Next.js application is read as its production build under Turbopack reads
+  // it: what lies on a page as the browser gets it, with the values of zod
+  // constants written in place, and the rest as the server does.
+  const next = isNext(root)
+  const hooks = unpluginFactory({ scan: true, ...(next ? { ataDir: root } : {}), ...options, root, verify: false, report: true, logger })
   await hooks.buildStart.call({})
+  const pages = next ? await hooks.pageFiles() : null
+  const asBuilt = (file) => pages && { target: pages.has(file) ? 'web' : 'node', page: pages.has(file), production: true }
   const files = sources(root)
   const failed = []
   for (const [file, code] of files) {
     if (!hooks.transformInclude(file)) continue
-    try { await hooks.transform.call({}, code, file) } catch (e) { failed.push({ file: path.relative(root, file), error: String(e && e.message).split('\n')[0] }) }
+    try { await hooks.transform.call({}, code, file, asBuilt(file) || undefined) } catch (e) { failed.push({ file: path.relative(root, file), error: String(e && e.message).split('\n')[0] }) }
   }
   await hooks.buildEnd.call({})
   const out = { files: files.length, zod: { compiled: 0, kept: [] }, parse: { compiled: 0, kept: [] }, validators: { compiled: 0, kept: [] }, zodStays: [], failed }
