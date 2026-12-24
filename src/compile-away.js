@@ -1682,7 +1682,8 @@ function rewrite(code, id, ata, options) {
   // (irFor), which may be exported as another procedure's name
   // (`export{v17 as isValid}`). 'validate' where nothing calls the verdict,
   // which then is not named either.
-  const placeIR = (index, src, verdictOnly, validOnly, holes = false, only = null) => {
+  // `asked`: isValidObject() is called too; not written where it is not.
+  const placeIR = (index, src, verdictOnly, validOnly, holes = false, only = null, asked = true) => {
     const m = /^import \{([^}]*)\} from "ata-validator\/kernels"\n/.exec(src)
     const text = (m ? src.slice(m[0].length) : src).replace(/^export\s*\{\s*([\w$]+)\s+as\s+isValid\s*\};?[ \t]*$/m, 'const isValid = $1;').replace(/^export (function|const) /gm, '$1 ')
     const body = pruneModule(text, (verdictOnly || only === 'isValid' ? ['isValid'] : only === 'validate' ? ['validate'] : ['validate', 'isValid']).concat(holes ? ['setFormats'] : []))
@@ -1691,7 +1692,7 @@ function rewrite(code, id, ata, options) {
     const names = (m ? m[1].split(',').filter(Boolean) : []).filter((n) => new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(body))
     for (const n of names) irKernels.add(n)
     const alias = names.length ? `const ${names.map((n) => `${n} = __ataK_${n}`).join(', ')};\n` : ''
-    const ret = validOnly ? '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }' : verdictOnly ? '{ isValidObject: isValid }' : only === 'validate' ? '{ validate }' : '{ validate, isValidObject: isValid }'
+    const ret = validOnly ? `{ validate: (d) => ({ valid: isValid(d) })${asked ? ', isValidObject: isValid' : ''} }` : verdictOnly ? '{ isValidObject: isValid }' : only === 'validate' ? '{ validate }' : '{ validate, isValidObject: isValid }'
     if (holes) { placeOnce(index, `const __ataCompiled${index} = (F) => {\n${alias}${body}\nsetFormats(F);\nreturn ${ret};\n};\n`); return }
     placeOnce(index, `const __ataCompiled${index} = (() => {\n${alias}${body}\nreturn ${ret};\n})();\n`)
   }
@@ -1838,13 +1839,13 @@ function rewrite(code, id, ata, options) {
     if (!irSrc) return null
     holdIR(schema, at, built, opts ? opts.useDefaults : undefined, written)
     // A module with holes has setFormats(), and the formats object goes to it.
-    if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v, valid) => placeIR(i, x, v, valid, holes) } }
+    if (built) { const holes = /^export function setFormats\(/m.test(irSrc); return { src: irSrc, holes, place: (i, x, v, valid, asked) => placeIR(i, x, v, valid, holes, null, asked) } }
     if (table && typeof ata.ir.tableModule === 'function') {
       let tab = null
       try { tab = ata.ir.tableModule(schema, opts) } catch { tab = null }
       if (tab) return { src: tab, place: placeTable }
     }
-    return { src: irSrc, only, named, numbered, place: (i, x, v, valid) => placeIR(i, x, v, valid, false, only || (use && use.alone ? 'validate' : null)) }
+    return { src: irSrc, only, named, numbered, place: (i, x, v, valid, asked) => placeIR(i, x, v, valid, false, only || (use && use.alone ? 'validate' : null), asked) }
   }
   // Names a format function written in the options must not use (buildOptionsOf).
   const buildConsumers = new Set([validatorName, resolverName, defineSchema, schemaOfName].filter(Boolean))
@@ -2444,13 +2445,16 @@ function rewrite(code, id, ata, options) {
           const index = modules.length
           // A table plan runs on one interpreter that has its errors anyway.
           const verdictOnly = !ir.nodes && (callsOnly || (validOnly && ir.place !== placeTable))
-          ir.place(index, ir.src, verdictOnly, validOnly && !callsOnly)
+          const asked = binding.methods.has('isValidObject')
+          // Under the keywords' check the page never calls this object itself.
+          const inside = keywords && !keywords.none
+          ir.place(index, ir.src, verdictOnly, validOnly && !callsOnly && !(inside && verdictOnly), asked)
           if (keywords) {
             const outer = expr.__parent
             let name = `__ataCompiled${index}`
             if (!keywords.none) {
               name = `__ataCompiled${modules.length}`
-              modules.push(keywordsModule(name, `__ataCompiled${index}`, keywords, callsOnly ? 'verdict' : validOnly ? 'valid' : 'errors'))
+              modules.push(keywordsModule(name, `__ataCompiled${index}`, keywords, callsOnly ? 'verdict' : validOnly ? 'valid' : 'errors', asked))
             }
             if (verdictOnly) kinds.verdict++; else if (opts.richErrors === false) kinds.plain++; else kinds.errors++
             s.overwrite(outer.start, outer.end, name)

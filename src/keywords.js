@@ -44,7 +44,8 @@ export function keywordsFor (schema, id, declared) {
 //   'verdict'  isValidObject() alone
 //   'valid'    validate() too, read through `valid`
 //   'errors'   validate() with its errors
-export function keywordsModule (name, inner, src, use) {
+// `asked`: the page calls isValidObject() as well as validate().
+export function keywordsModule (name, inner, src, use, asked = true) {
   const heads = src.constructors.map((n, i) => `c${i} = ${n}`)
   const lines = []
   if (use === 'errors') {
@@ -65,6 +66,7 @@ const more = errors(d);
 return r.valid ? { valid: false, errors: more || [{ keyword: 'validation', instancePath: '', schemaPath: '#', params: {}, message: 'schema validation failed' }] } : more ? { valid: false, errors: r.errors.concat(more) } : r;
 };`)
   }
-  const ret = use === 'verdict' ? '{ isValidObject }' : use === 'valid' ? '{ validate: (d) => ({ valid: isValidObject(d) }), isValidObject }' : '{ validate, isValidObject }'
+  const also = asked ? ', isValidObject' : ''
+  const ret = use === 'verdict' ? '{ isValidObject }' : use === 'valid' ? `{ validate: (d) => ({ valid: isValidObject(d) })${also} }` : `{ validate${also} }`
   return `const ${name} = /*#__PURE__*/ (() => {\n${lines.join('\n')}\nreturn ${ret};\n})();\n`
 }

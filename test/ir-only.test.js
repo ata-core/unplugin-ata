@@ -60,7 +60,8 @@ describe('one export where the page calls one method', { skip }, () => {
 
   for (const [label, body, ret] of [
     ['asked only isValidObject()', 'export const ok = (d) => v.isValidObject(d)', '{ isValidObject: isValid }'],
-    ['read through valid alone', 'export const valid = (d) => v.validate(d).valid', '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }'],
+    ['read through valid alone', 'export const valid = (d) => v.validate(d).valid', '{ validate: (d) => ({ valid: isValid(d) }) }'],
+    ['read through valid alone and asked isValidObject()', 'export const valid = (d) => v.validate(d).valid === v.isValidObject(d) && v.isValidObject(d)', '{ validate: (d) => ({ valid: isValid(d) }), isValidObject: isValid }'],
   ]) {
     it(`a validator ${label}: the verdict alone`, async () => {
       const { out, runtime, page } = await both(`import { Validator } from 'ata-validator'\nconst v = new Validator(${S})\n${body}\n`)
