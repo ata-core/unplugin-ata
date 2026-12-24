@@ -91,6 +91,9 @@
     "magic-string": "^1.4.2",
     "unplugin": "^3.4.0"
   },
+  "overrides": {
+    "ata-validator": "$ata-validator"
+  },
   "devDependencies": {
     "@ata-project/keywords": "^0.3.5",
     "@hookform/resolvers": "^7.0.6",
