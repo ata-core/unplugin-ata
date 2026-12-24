@@ -125,7 +125,7 @@ const KINDS = {
 // 5.4.0 (the first option's message, the options' issues by their paths inside
 // the union), 2 from 5.4.0 (paths from the form's root), 3 from 5.4.3 (the
 // message of the option with the fewest issues). Read off every release from
-// 5.1.0 to 7.0.25. Null for any other, a later one included until it is read, and
+// 5.1.0 to 7.0.27. Null for any other, a later one included until it is read, and
 // for one whose code does not look like its version: its unions stay with zod.
 const resolvers = new Map()
 export function resolverUnions (file) {
@@ -139,7 +139,7 @@ export function resolverUnions (file) {
     const text = fs.readFileSync(at, 'utf8'); const code = text.slice(text.indexOf('invalid_union'))
     const by = a === 5 && b < 4 ? 1 : a === 5 && b === 4 && c < 3 ? 2 : 3
     const seen = /\.reduce\(/.test(code) ? 3 : /path:/.test(code) ? 2 : 1
-    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 25)) && by === seen) kind = by
+    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 27)) && by === seen) kind = by
   } catch {}
   resolvers.set(at, kind)
   return kind

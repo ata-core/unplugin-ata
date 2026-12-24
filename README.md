@@ -496,7 +496,7 @@ page), loose objects (`z.looseObject`, `.loose()`, `.passthrough()`), whose
 unknown keys are handed back after the fields as zod hands them back, unions of any of
 these in a form, as a field or as the whole form (`z.email().or(z.literal(''))`,
 `z.union([a, b])`), whose errors are placed as the installed
-`@hookform/resolvers` places them (5.1.0 to 7.0.25; with any other version such
+`@hookform/resolvers` places them (5.1.0 to 7.0.27; with any other version such
 a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
 (`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
 constants and functions of the project the build can copy, and strict objects (`z.strictObject`, `.strict()`), whose
