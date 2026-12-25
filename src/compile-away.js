@@ -71,7 +71,16 @@ import { closesOver } from './zod.js'
 import { keywordsFor, keywordsModule } from './keywords.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
-import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, givenFn, superFn, MARK } from './zod-resolver.js'
+import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, readWhole, schemaSource, usesOf, liveSchema, liveText, givenFn, superFn, MARK } from './zod-resolver.js'
+
+// How `file` names what `from` imports as `spec`: a path is written from
+// `file`, and any other name is good for both only within one package.
+const packageOf = (file) => { let dir = path.dirname(file); for (;;) { if (fs.existsSync(path.join(dir, 'package.json'))) return dir; const up = path.dirname(dir); if (up === dir) return null; dir = up } }
+const specifierFrom = (spec, from, file) => {
+  if (!/^\.\.?(?:\/|$)/.test(spec)) return packageOf(from) === packageOf(file) ? spec : null
+  const at = path.relative(path.dirname(file), path.resolve(path.dirname(from), spec)).split(path.sep).join('/')
+  return at.startsWith('../') ? at : './' + at
+}
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -1942,6 +1951,7 @@ function rewrite(code, id, ata, options) {
   let zodObjects = null; let zodEarly = false
   // A compiled refine calls zod: the file imports it once more for that.
   let zodBound = false
+  let copies = 0; let copyText = ''
   const zodSchemas = []
   const parseKeep = (call, name, reason, method = 'safeParse') => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `${name}.${method}(): ${reason}`, zod: true, parse: true }) }
   if (zodFile && !virtual) {
@@ -1966,7 +1976,7 @@ function rewrite(code, id, ata, options) {
       const given = name !== null && options.given ? options.given.get(name) : undefined
       if (given) return { from: { z: given.z, local: null, zodNames: new Set(), text: '', names: [name], copied: [], imp: null, parts: [], schema: given.schema } }
       const why = {}
-      const ctx = options.resolveImport ? { resolve: (spec, from) => options.resolveImport(spec, from) || relativeResolve(spec, from) || workspaceResolve(spec, from), read: (file) => { if (typeof options.watch === 'function') options.watch(file); return readModule(file, parse) }, changed: options.importers ? (file, nm) => changedByImporter(file, nm, options.importers, (f) => readModule(f, parse)) : undefined, file: id, depth: 0, stack: new Set(), zods: [] } : null
+      const ctx = options.resolveImport ? { resolve: (spec, from) => options.resolveImport(spec, from) || relativeResolve(spec, from) || workspaceResolve(spec, from), read: (file) => { if (typeof options.watch === 'function') options.watch(file); return readModule(file, parse) }, whole: (file) => { if (typeof options.watch === 'function') options.watch(file); return readWhole(file, parse) }, declared, only: (nm) => declared.get(nm) === 1 && usesOf(ast, new Set([nm]), new Set(), new Set()).get(nm).values === 1, specifier: (spec, from) => specifierFrom(spec, from, id), changed: options.importers ? (file, nm) => changedByImporter(file, nm, options.importers, (f) => readModule(f, parse)) : undefined, file: id, depth: 0, stack: new Set(), zods: [] } : null
       const known = name === null || zodFile.consts.has(name) || (ctx !== null && zodFile.imports.has(name))
       const src = known ? schemaSource(name === null ? arg : name, zodFile, code, false, why, ctx, live) : null
       // Whether zod had a part in what was read: a name that comes from a
@@ -2028,7 +2038,7 @@ function rewrite(code, id, ata, options) {
       // its useMemo, the calls that translate) stays as it is.
       let live = null; let made = null
       if (!from) {
-        made = liveSchema(arg, zodFile, ast, declared)
+        made = liveSchema(arg, zodFile, ast, declared, true)
         if (made) {
           live = []
           const at = sourceOf(null, made, live)
@@ -2067,7 +2077,7 @@ function rewrite(code, id, ata, options) {
         ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse(plan, made))
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
-      found.push({ call, names: from.names, imp: from.imp, parts: from.parts, plan, ir, made, live, text })
+      found.push({ call, names: from.names, imp: from.imp, parts: [...from.parts, ...((live && live.pieces) || [])], plan, ir, made, live, text })
     }
     // name.safeParse(value): every use of the schema in the file has to be
     // such a call, and what each returns has to be read only through the
@@ -2170,8 +2180,8 @@ function rewrite(code, id, ata, options) {
       const names = new Set(take.flatMap((f) => f.names))
       const removed = new Set([...names].map((n) => zodFile.consts.get(n).stmt))
       // A z.flattenError(...) the build rewrites no longer names zod.
-      const calls = new Set(take.flatMap((f) => f.parse || f.throws ? [...f.uses.map((u) => u.member), ...f.flat.filter((x) => x.call.arguments.length === 1).map((x) => x.call.callee)] : f.made ? [f.call.callee, f.made] : [f.call]))
-      const stay = new Set(take.flatMap((f) => f.live || []))
+      const calls = new Set(take.flatMap((f) => f.parse || f.throws ? [...f.uses.map((u) => u.member), ...f.flat.filter((x) => x.call.arguments.length === 1).map((x) => x.call.callee)] : f.made ? [f.call.callee, f.made, ...(f.live.pieces || []).map((x) => x.call.callee)] : [f.call]))
+      const stay = new Set(take.flatMap((f) => (f.live || []).filter(Boolean).map((n) => n.piece ? n.node : n)))
       return { names, removed, calls, uses: usesOf(ast, new Set([...names, ...take.filter((f) => f.imp).map((f) => f.imp.name), ...take.flatMap((f) => f.parts.map((x) => x.name))]), removed, calls, stay), stay }
     }
     for (;;) {
@@ -2250,7 +2260,12 @@ function rewrite(code, id, ata, options) {
         if (f.made) {
           const t = f.text || { table: lit(tableOf(f)), paths: lit(f.plan.paths), refines: f.plan.refines ? lit(f.plan.refines) : null }
           const arg = f.call.arguments[0]
-          s.overwrite(f.made.start, f.made.end, `[${f.live.map((n) => code.slice(n.start, n.end)).join(', ')}]`)
+          // Functions of other modules a part is made by: their copies.
+          const copied = new Map()
+          for (const x of f.live.pieces || []) { const { name, text } = x.write(copies++); copied.set(x, name); copyText += text; if (x.call.start < f.made.start || x.call.end > f.made.end) s.overwrite(x.call.callee.start, x.call.callee.end, name) }
+          const called = (x) => copied.get(x) + code.slice(x.call.callee.end, x.call.end)
+          const whole = (f.live.pieces || []).find((x) => x.call === f.made)
+          s.overwrite(f.made.start, f.made.end, whole ? called(whole) : `[${f.live.filter(Boolean).map((n) => n.piece ? `...${n.piece.call === n.node ? called(n.piece) : code.slice(n.start, n.end)}` : code.slice(n.start, n.end)).join(', ')}]`)
           const head = `((__ataM) => __ataZodResolver(__ataCompiled${index}, ${t.table}, ${t.paths}${t.refines ? `, undefined, ${t.refines}, ${fnsOf(f.plan.fns)}` : ''}))(`
           s.overwrite(f.call.start, f.call.callee.end, '')
           s.overwrite(f.call.callee.end, arg.start, head)
@@ -2700,6 +2715,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
+  if (copyText) addImport(copyText)
   if (zodTake) addImport(ZOD_TAKE)
   if (zodThrows) addImport(ZOD_THROWS + (zodObjects ? zodObjectFor(!(zodDone || parseRuntime), zodEarly) + piecesText(zodObjects) : ''))
   const ataFrom = (spec) => { const at = ataSpecifier(spec, id); return at === spec ? `'${spec}'` : JSON.stringify(at) }

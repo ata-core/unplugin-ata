@@ -499,7 +499,7 @@ page), loose objects (`z.looseObject`, `.loose()`, `.passthrough()`), whose
 unknown keys are handed back after the fields as zod hands them back, unions of any of
 these in a form, as a field or as the whole form (`z.email().or(z.literal(''))`,
 `z.union([a, b])`), whose errors are placed as the installed
-`@hookform/resolvers` places them (5.1.0 to 7.0.27; with any other version such
+`@hookform/resolvers` places them (5.1.0 to 7.0.29; with any other version such
 a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
 (`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
 constants and functions of the project the build can copy, and strict objects (`z.strictObject`, `.strict()`), whose
@@ -577,8 +577,14 @@ build asks the application's zod for each message.
 
 The build follows the resolver's argument back through constants, a function of
 the same file with one `return`, and React's `useMemo`, each used for nothing
-else. Not carried: a hook or a function imported from another module, one that is
-exported, a schema chosen by an `if`, a message from a function of the file or an
+else. A hook or a function of another module of the project that makes the schema
+or a part of it (`usePasswordRule()`, `buildFormSchema(t)`) is copied into the file
+of the form, without its zod expression, and what it reads is imported from where
+that module has it: its imports by their own names, its functions and its constants
+made of literals as copies. That module, and zod with it, is then loaded only where
+something else needs it. Not carried: such a function with more than one `return`,
+one that reads a value its module changes or zod itself, or one from another
+package that imports something, a hook of the file that is exported, a schema chosen by an `if`, a message from a function of the file or an
 imported one that is not called `t` or `translate` (it could give zod a function), a message that
 is not a call (`messages.short`), and a call that gives anything but a message
 (`min(minimum())`). `z.string()` with only rewrites, piped into a second string

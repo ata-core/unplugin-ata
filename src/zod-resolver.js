@@ -125,7 +125,7 @@ const KINDS = {
 // 5.4.0 (the first option's message, the options' issues by their paths inside
 // the union), 2 from 5.4.0 (paths from the form's root), 3 from 5.4.3 (the
 // message of the option with the fewest issues). Read off every release from
-// 5.1.0 to 7.0.27. Null for any other, a later one included until it is read, and
+// 5.1.0 to 7.0.29. Null for any other, a later one included until it is read, and
 // for one whose code does not look like its version: its unions stay with zod.
 const resolvers = new Map()
 export function resolverUnions (file) {
@@ -139,7 +139,7 @@ export function resolverUnions (file) {
     const text = fs.readFileSync(at, 'utf8'); const code = text.slice(text.indexOf('invalid_union'))
     const by = a === 5 && b < 4 ? 1 : a === 5 && b === 4 && c < 3 ? 2 : 3
     const seen = /\.reduce\(/.test(code) ? 3 : /path:/.test(code) ? 2 : 1
-    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 27)) && by === seen) kind = by
+    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 29)) && by === seen) kind = by
   } catch {}
   resolvers.set(at, kind)
   return kind
@@ -984,6 +984,161 @@ export function readModule (file, parse) {
   return info
 }
 
+// The same for a function of the module that makes a schema (pieceOf): with
+// the constants inside its functions, the tree, and how often it declares
+// each name.
+const wholes = new Map()
+export function readWhole (file, parse) {
+  let stat
+  try { stat = fs.statSync(file) } catch { return null }
+  if (stat.size > 1 << 18) return null
+  const had = wholes.get(file)
+  if (had && had.mtime === stat.mtimeMs) return had.whole
+  let whole = null
+  try {
+    const code = fs.readFileSync(file, 'utf8')
+    const ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false })
+    whole = { info: readZodFile(ast, false), code, file, ast, declared: bindingsOf(ast.program) }
+  } catch { whole = null }
+  wholes.set(file, { mtime: stat.mtimeMs, whole })
+  return whole
+}
+// How often each name is bound under a node.
+function bindingsOf (root) {
+  const out = new Map()
+  const add = (n) => out.set(n, (out.get(n) || 0) + 1)
+  const bind = (q) => {
+    if (!q) return
+    if (q.type === 'Identifier') add(q.name)
+    else if (q.type === 'ObjectPattern') q.properties.forEach((x) => bind(x.type === 'RestElement' ? x.argument : x.value))
+    else if (q.type === 'ArrayPattern') q.elements.forEach(bind)
+    else if (q.type === 'AssignmentPattern') bind(q.left)
+    else if (q.type === 'RestElement') bind(q.argument)
+    else if (q.type === 'TSParameterProperty') bind(q.parameter)
+  }
+  walk(root, (n) => {
+    if (n.type === 'VariableDeclarator') bind(n.id)
+    if ((/Function/.test(n.type) || /^Class/.test(n.type)) && n.id) add(n.id.name)
+    if (Array.isArray(n.params) && !n.type.startsWith('TS')) n.params.forEach(bind)
+    if (n.type === 'CatchClause') bind(n.param)
+    if (/^Import(?:Default|Namespace)?Specifier$/.test(n.type)) add(n.local.name)
+  })
+  return out
+}
+
+// A schema made while the page runs by a function of another module
+// (`usePasswordRule()`, `buildFormSchema(t)`). The file of the form gets a copy
+// of that function in which the zod expression is the list of what the page
+// gives, and imports what the function reads from where that comes from; the
+// module itself, and its zod, need not be loaded then. `call` is the call of
+// the function. Gives the text of the schema for the build and `write(n)`, the
+// text for the page.
+function pieceOf (call, info, ctx, live, out, fail) {
+  const imp = info.imports.get(call.callee.name)
+  let source = imp.source; let exported = imp.imported; let from = ctx.file; let mod = null; let local
+  for (let i = 0; i < 8 && local === undefined; i++) {
+    const file = ctx.resolve(source, from)
+    mod = file && ctx.whole(file)
+    if (!mod) return fail(`its module \`${source}\` was not found among the project's files`)
+    local = mod.info.exports.get(exported)
+    if (local !== undefined) break
+    const re = mod.info.reexports.named.get(exported)
+    if (!re) return fail(`\`${exported}\` is not a function \`${source}\` exports by name`)
+    source = re.source; exported = re.imported; from = file
+  }
+  const { info: its, code, declared, ast } = mod || {}
+  const no = (what) => fail(`the schema is made by \`${exported}\` of another module, which ${what}`)
+  const c = local === undefined ? undefined : its.consts.get(local)
+  if (!c || !isFn(c.init) || c.local || its.written.has(local) || !its.zod) return no('is not a function that makes a zod schema')
+  const fn = c.init
+  const last = returnedBy(fn)
+  const made = last && liveSchema(last, its, ast, declared)
+  if (!made || made.start < fn.start || made.end > fn.end) return no('gives something else than one zod expression')
+  const mine = []; mine.base = (live.base || 0) + live.length
+  ctx.zods.push({ file: mod.file, source: its.zod.source, kind: its.zod.kind, local: its.zod.local })
+  const sub = schemaSource(made, its, code, true, out, { ...ctx, file: mod.file, depth: ctx.depth + 1, whole: null }, mine)
+  if (!sub) return false
+  if (sub.names.some((n) => declared.get(n) !== 1)) return no('reads a name its module declares more than once')
+
+  // What goes to the page: `parts`, functions and constants of that module by
+  // their names there, and the names it imports.
+  const parts = []; const imports = new Map(); const seen = new Set([local])
+  const part = (node, skip, items) => {
+    if (node.async || node.generator) return no('reads an async function or a generator')
+    const cuts = []
+    if (!eraseTypes(node, code, cuts)) return no('has TypeScript syntax the build does not take out')
+    const erased = cuts.slice(); const inside = bindingsOf(node)
+    if (node.type === 'FunctionDeclaration') { if (inside.get(node.id.name) !== 1) return no('declares its own name again'); inside.delete(node.id.name) }
+    let ok = true
+    walk(node, (n, up) => {
+      if (!ok) return false
+      if (skip && n === skip) { for (const x of items) if (!take(x)) ok = false; return false }
+      return see(n, up)
+    })
+    function take (x) { walk(x, see); return ok }
+    function see (n, up) {
+      if (!ok) return false
+      if (n.type.startsWith('JSX') || n.type === 'ThisExpression' || n.type === 'Super' || n.type === 'MetaProperty' || n.type === 'Import') { ok = no('reads more than names'); return false }
+      if (n.type !== 'Identifier' || (up && !isName(n, up)) || erased.some(([a, b]) => n.start >= a && n.end <= b)) return
+      const top = its.bound.has(n.name) || its.consts.has(n.name) && !its.consts.get(n.name).local
+      if (inside.has(n.name)) { if (top) ok = no(`gives \`${n.name}\` two meanings`); return }
+      if (!top) { if (ctx.declared.has(n.name)) ok = no(`reads \`${n.name}\` of the platform, a name this file declares`); return }
+      if (!need(n.name)) { ok = false; return }
+      const short = up && up[0].type === 'ObjectProperty' && up[0].shorthand
+      cuts.push([n.start, n.end, `${short ? n.name + ': ' : ''}\u0000${n.name}\u0000`])
+    }
+    if (!ok) return false
+    if (node.type === 'FunctionDeclaration') cuts.push([node.id.start, node.id.end, `\u0000${node.id.name}\u0000`])
+    const between = (a, b) => edited({ start: a, end: b }, code, cuts.filter((x) => x[0] >= a && x[1] <= b))
+    return skip ? `${between(node.start, skip.start)}[${items.map((x) => between(x.start, x.end)).join(', ')}]${between(skip.end, node.end)}` : between(node.start, node.end)
+  }
+  const literal = (n) => {
+    n = uncast(n)
+    switch (n.type) {
+      case 'StringLiteral': case 'NumericLiteral': case 'BooleanLiteral': case 'NullLiteral': return true
+      case 'RegExpLiteral': return !/[gy]/.test(n.flags)
+      case 'UnaryExpression': return n.operator === '-' && literal(n.argument)
+      case 'ArrayExpression': return n.elements.every((x) => x && literal(x))
+      case 'ObjectExpression': return n.properties.every((q) => q.type === 'ObjectProperty' && !q.computed && (q.key.name || q.key.value) !== '__proto__' && literal(q.value))
+      default: return false
+    }
+  }
+  const need = (nm) => {
+    if (seen.has(nm)) return true
+    seen.add(nm)
+    if (nm === its.zod.local) return no('reads zod beside its schema')
+    for (const st of ast.program.body) if (st.type === 'ImportDeclaration') for (const sp of st.specifiers) if (sp.local.name === nm) {
+      const spec = ctx.specifier(st.source.value, mod.file)
+      if (spec === null) return no(`reads \`${nm}\` of \`${st.source.value}\`, which this file may not reach by that name`)
+      imports.set(nm, (as) => `import ${sp.type === 'ImportNamespaceSpecifier' ? `* as ${as}` : sp.type === 'ImportDefaultSpecifier' ? as : `{ ${sp.imported.name || JSON.stringify(sp.imported.value)} as ${as} }`} from ${JSON.stringify(spec)};\n`)
+      return true
+    }
+    const k = its.consts.get(nm)
+    if (!k || its.written.has(nm)) return no(`reads \`${nm}\`, which its module may change`)
+    if (isFn(k.init)) {
+      const text = part(k.init)
+      if (text === false) return false
+      parts.push([nm, k.init.type === 'FunctionDeclaration' ? `${text}\n` : `const \u0000${nm}\u0000 = ${text};\n`]); return true
+    }
+    if (!literal(k.init) || (holds(k.init) && !frozen(k.init) && (k.exported || its.handed.has(nm)))) return no(`reads \`${nm}\`, a value the build does not copy`)
+    const cuts = []
+    walk(k.init, (n) => { if (/^TS(?:As|Satisfies|NonNull)Expression$/.test(n.type)) cuts.push([n.expression.end, n.end]) })
+    parts.push([nm, `const \u0000${nm}\u0000 = ${edited(k.init, code, cuts)};\n`])
+    return true
+  }
+  const body = part(fn, made, mine.filter(Boolean))
+  if (body === false) return false
+  for (const g of mine.given || []) (live.given = live.given || new Set()).add(g)
+  const write = (n) => {
+    // A hook keeps a hook's name: React's compiler goes by it.
+    const as = (nm) => nm === local ? `${/^use[A-Z0-9]/.test(local) ? 'useAta' : '__ata'}F${n}` : `__ataF${n}_${nm}`
+    const text = (t) => t.replace(/\u0000([^\u0000]+)\u0000/g, (_, nm) => as(nm))
+    const main = fn.type === 'FunctionDeclaration' ? `${text(body)}\n` : `const ${as(local)} = ${text(body)};\n`
+    return { name: as(local), text: [...imports].map(([nm, line]) => line(as(nm))).join('') + parts.map(([, t]) => text(t)).join('') + main }
+  }
+  return { count: mine.length, write, name: call.callee.name, stmt: imp.stmt, sp: imp.sp, call, text: `((${its.zod.local}) => {\n${sub.text}\n})(__ataZ)` }
+}
+
 // The TypeScript in a refine's function that says nothing at run time, as
 // ranges to cut from its text: casts (`as`, `satisfies`, `<T>x`), `!`, and
 // annotations and type arguments. Anything else of TypeScript, or a text that
@@ -998,7 +1153,9 @@ function eraseTypes (fn, code, cuts) {
     if (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression') { mine.push([n.expression.end, n.end]); return }
     if (n.type === 'TSTypeAssertion') { mine.push([n.start, n.expression.start]); return }
     if (n.type === 'TSInstantiationExpression') return
-    if (n.type.startsWith('TS') || (n.type === 'Identifier' && n.optional) || n.definite || n.declare || n.abstract || n.accessibility) { ok = false; return false }
+    // `hint?: string`: the mark and the annotation after it.
+    if (n.type === 'Identifier' && n.optional) { mine.push([n.start + n.name.length, n.end]); return false }
+    if (n.type.startsWith('TS') || n.definite || n.declare || n.abstract || n.accessibility) { ok = false; return false }
   })
   if (!ok) return false
   mine.sort((a, b) => a[0] - b[0])
@@ -1023,7 +1180,7 @@ function shapeOf (n) {
   if (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'TSNonNullExpression' || n.type === 'TSTypeAssertion' || n.type === 'TSInstantiationExpression') return shapeOf(n.expression)
   let out = '{'
   for (const k of Object.keys(n).sort()) {
-    if (SHAPE_SKIP.has(k) || k[0] === '_') continue
+    if (SHAPE_SKIP.has(k) || k[0] === '_' || (k === 'optional' && n.type === 'Identifier')) continue
     const v = n[k]
     if (v === undefined || v === null || v === false) continue
     out += k + ':' + shapeOf(v) + ';'
@@ -1116,9 +1273,10 @@ function helpersOf (names, info, code, ctx, fail, used) {
 // promise, read off what it returns. The build cannot run one the page gives,
 // and zod waits for a promise where the compiled form would take it as a yes.
 const COMPARES = /^(?:[=!]==?|[<>]=?|in|instanceof)$/
-function answersYesOrNo (n, info) {
-  if (n.type === 'Identifier') { const c = info.consts.get(n.name); return !!c && !info.written.has(n.name) && isFn(c.init) && answersYesOrNo(c.init, info) }
+function answersYesOrNo (n, info, deep = 0) {
+  if (n.type === 'Identifier') { const c = deep < 8 && info.consts.get(n.name); return !!c && !c.local && !info.written.has(n.name) && isFn(c.init) && answersYesOrNo(c.init, info, deep + 1) }
   if (!isFn(n) || n.async || n.generator) return false
+  const inside = bindingsOf(n)
   const plain = (e) => {
     e = uncast(e)
     switch (e.type) {
@@ -1129,7 +1287,7 @@ function answersYesOrNo (n, info) {
       // What is left of && is given back only where it is falsy.
       case 'LogicalExpression': return (e.operator === '&&' || plain(e.left)) && plain(e.right)
       case 'ConditionalExpression': return plain(e.consequent) && plain(e.alternate)
-      case 'CallExpression': return e.callee.type === 'Identifier' ? e.callee.name === 'Boolean' && !declares(info, 'Boolean') : e.callee.type === 'MemberExpression' && !e.callee.computed && (/^(?:startsWith|endsWith|includes)$/.test(e.callee.property.name) || (e.callee.property.name === 'test' && e.callee.object.type === 'RegExpLiteral'))
+      case 'CallExpression': return e.callee.type === 'Identifier' ? (e.callee.name === 'Boolean' && !declares(info, 'Boolean')) || (!inside.has(e.callee.name) && answersYesOrNo(e.callee, info, deep)) : e.callee.type === 'MemberExpression' && !e.callee.computed && (/^(?:startsWith|endsWith|includes)$/.test(e.callee.property.name) || (e.callee.property.name === 'test' && e.callee.object.type === 'RegExpLiteral'))
       default: return false
     }
   }
@@ -1254,9 +1412,10 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     const visitNode = (n, up) => {
       if (!ok) return false
       if (live && n.type === 'CallExpression' && saysMessage(n, up)) {
-        cuts.push([n.start, n.end, `__ataH(${live.push(n) - 1})`])
+        cuts.push([n.start, n.end, `__ataH(${(live.base || 0) + live.push(n) - 1})`])
         return false
       }
+      if (live && piece(n, up, cuts, own, live)) return false
       // The function refine() is given, or transform() and preprocess(),
       // which only an env field carries (src/zod-env.js); its body is not
       // walked.
@@ -1274,8 +1433,8 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
           if (says || answersYesOrNo(n, info)) {
             cuts.length = at; out.why = why; if (why === undefined) delete out.why
             helpers.names.length = ns; helpers.imports.length = is
-            live.given = (live.given || new Set()).add(live.length)
-            cuts.push([n.start, n.end, `__ataH(${live.push(n) - 1})`])
+            live.given = (live.given || new Set()).add((live.base || 0) + live.length)
+            cuts.push([n.start, n.end, `__ataH(${(live.base || 0) + live.push(n) - 1})`])
             return close()
           }
           ok = false
@@ -1304,6 +1463,34 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     }
     walk(node, visitNode)
     return ok
+  }
+  // A part of a live schema made by a function of another module: the call,
+  // or a constant of the component that holds what it gave and is read here
+  // alone. One the build can read as it stands (made of constants) is left to
+  // the rest of this walk.
+  const piece = (n, up, cuts, own, live) => {
+    if (!ctx || !ctx.whole) return false
+    const made = (c) => c.type === 'CallExpression' && c.callee.type === 'Identifier' && info.imports.has(c.callee.name) && ctx.declared.get(c.callee.name) === 1
+    let call = null
+    if (made(n)) call = n
+    else if (n.type === 'Identifier' && (!up || isName(n, up)) && !own.has(n.name)) { const c = info.consts.get(n.name); if (c && c.local && made(uncast(c.init)) && ctx.only(n.name)) call = uncast(c.init) }
+    if (!call) return false
+    const had = [order.length, new Set(seen), helpers.names.length, helpers.imports.length, ctx.zods.length, out.why]
+    const tried = []
+    if (call === n ? readable(n, tried, own) : visit(n.name)) { if (call === n) { cuts.push(...tried); return true } return false }
+    order.length = had[0]; seen.clear(); for (const x of had[1]) seen.add(x)
+    helpers.names.length = had[2]; helpers.imports.length = had[3]; ctx.zods.length = had[4]
+    const back = () => { if (had[5] === undefined) delete out.why; else out.why = had[5] }
+    back()
+    const hit = pieceOf(call, info, ctx, live, out, fail)
+    if (!hit) { if (call !== n) seen.delete(n.name); return false }
+    back()
+    cuts.push([n.start, n.end, hit.text])
+    // It takes as many places of the list as it gives.
+    live.push(hit.count ? { type: 'Piece', start: n.start, end: n.end, node: n, piece: hit } : null, ...Array(Math.max(0, hit.count - 1)).fill(null))
+    if (!hit.count) live.pop()
+    ;(live.pieces = live.pieces || []).push(hit)
+    return true
   }
   // A call that is neither zod's nor a function the schema is made by, where
   // a method of zod's takes its message.
@@ -1435,25 +1622,30 @@ export function usesOf (ast, names, removed, replaced, kept = new Set()) {
   return out
 }
 
+// What a function gives back, where it says so once, at its end.
+function returnedBy (fn) {
+  if (fn.async || fn.generator) return null
+  if (fn.body.type !== 'BlockStatement') return fn.body
+  const last = fn.body.body[fn.body.body.length - 1]
+  if (!last || last.type !== 'ReturnStatement' || !last.argument) return null
+  let others = 0
+  walk(fn.body, (n) => { if (isFn(n) || /Method$/.test(n.type)) return false; if (n.type === 'ReturnStatement') others++ })
+  return others === 1 ? last.argument : null
+}
+
 // The zod expression a form's schema is made by while the page runs: from the
 // resolver's argument through constants, a function of the file (a hook of its
 // own, `useLoginSchema()`) and React's useMemo, each used for this alone. The
 // expression, or null where the schema can come from anywhere else.
-export function liveSchema (arg, info, ast, declared) {
-  if (!info.zod) return null
+// With `foreign`, a call of a function the file imports is given back too
+// (pieceOf reads on from there).
+export function liveSchema (arg, info, ast, declared, foreign = false) {
+  if (!info.zod && !foreign) return null
   let react = null; let memo = null
   for (const st of ast.program.body) if (st.type === 'ImportDeclaration' && st.source.value === 'react') for (const sp of st.specifiers) { if (sp.type !== 'ImportSpecifier') react = sp.local.name; else if ((sp.imported.name || sp.imported.value) === 'useMemo') memo = sp.local.name }
   // A function's own name is one of the uses counted.
   const only = (name, own = 0) => declared.get(name) === 1 && usesOf(ast, new Set([name]), new Set(), new Set()).get(name).values === 1 + own
-  const returned = (fn) => {
-    if (fn.async || fn.generator) return null
-    if (fn.body.type !== 'BlockStatement') return fn.body
-    const last = fn.body.body[fn.body.body.length - 1]
-    if (!last || last.type !== 'ReturnStatement' || !last.argument) return null
-    let others = 0
-    walk(fn.body, (n) => { if (isFn(n) || /Method$/.test(n.type)) return false; if (n.type === 'ReturnStatement') others++ })
-    return others === 1 ? last.argument : null
-  }
+  const returned = returnedBy
   let n = uncast(arg)
   for (let i = 0; i < 12 && n; i++) {
     if (n.type === 'Identifier') {
@@ -1471,13 +1663,14 @@ export function liveSchema (arg, info, ast, declared) {
     }
     if (f.type === 'Identifier') {
       const c = info.consts.get(f.name)
+      if (!c && foreign && info.imports.has(f.name) && declared.get(f.name) === 1) return n
       if (!c || c.exported || !isFn(c.init) || !only(f.name, c.init.type === 'FunctionDeclaration' ? 1 : 0)) return null
       n = returned(c.init); if (n) n = uncast(n)
       continue
     }
     let root = n
     while (root.type === 'CallExpression' || root.type === 'MemberExpression') root = root.type === 'CallExpression' ? root.callee : root.object
-    return root.type === 'Identifier' && root.name === info.zod.local && declared.get(root.name) === 1 ? n : null
+    return root.type === 'Identifier' && info.zod && root.name === info.zod.local && declared.get(root.name) === 1 ? n : null
   }
   return null
 }

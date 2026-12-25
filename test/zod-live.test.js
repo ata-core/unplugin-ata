@@ -6,6 +6,7 @@
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
@@ -49,13 +50,52 @@ const INLINE = `${HEAD}export function resolver() {
 `
 const POOL = [undefined, null, '', ' ', 'a', 'ab', 'abc', 'abcdefg', 'a@b.co', ' a@b.co ', 'x', 0, 0.5, 1, 3, NaN, true, [], [''], ['a'], ['a', 'b', 'c', 'd'], ['', '', '', '', 1], {}]
 
+// What a form of the tests below imports: hooks and builders of other modules.
+const OTHERS = {
+  'rules/strength.ts': `let asked = 0\nexport function strength (v: string): number { asked++; return new Set(v).size }\nexport const levels: Record<string, number> = { good: 2 }\nexport default levels\n`,
+  'rules/password.ts': `import { z } from 'zod'
+import { useT as useWords } from '../t'
+import levels, { strength } from './strength'
+import * as all from './strength'
+const LIMITS = { most: 5 } as const
+const long = (v: string) => v.length <= LIMITS.most
+const strong = (v: string) => strength(v) >= levels.good && long(v) && all.levels.good === 2
+export const plain = z.string().max(9).refine(strong, 'weak')
+export function usePassword(hint?: string) {
+  const { t } = useWords()
+  const size = 1
+  return z.string().max(9).refine(strong, t('weak', { hint, size }))
+}
+export const useCode = () => { const { t } = useWords(); return z.string().refine((v) => strong(v), t('code')) }
+export const useHeld = () => { const held = z.string(); held.parse(''); return held.min(1) }
+export const pick = (t: (k: string) => string, a: boolean) => { if (a) return z.string().min(1, t('a')); return z.string() }
+let most = 3
+export const more = () => { most++ }
+export const useMost = () => { const { t } = useWords(); return z.string().refine((v) => v.length < most, t('most')) }
+export const text = (t: (k: string) => string) => { const parsed = z.string().parse(t('x')); return z.string().min(1, parsed) }
+export const shadow = (long: string) => z.string().refine((v) => strong(v) && v !== long)
+`,
+  'rules/index.ts': `export { useCode as useOther, usePassword } from './password'\n`,
+  'rules/build.ts': `import { z } from 'zod'
+export type Say = (key: string, o: { defaultValue: string }) => string
+export function buildEvent(t: Say, most = 3) {
+  return z.object({ name: z.string().min(1).max(4, t('long', { defaultValue: 'x' })), at: z.string().optional() }).superRefine((d, ctx) => {
+    if (d.name === 'ab' && !d.at) ctx.addIssue({ code: 'custom', path: ['at'], message: t('at', { defaultValue: 'q' }) })
+    if (d.name.length > most) ctx.addIssue({ code: 'custom', message: t('whole', { defaultValue: 'q' }) })
+  })
+}
+export const defaults = { name: '', at: '' }
+`,
+}
+
 describe('a schema made on the page for its messages', () => {
   let dir; let ata; let n = 0
-  before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-live-')); ata = await __internal.loadAta(); await fs.writeFile(path.join(dir, 't.ts'), 'export const MAX = 3\n') })
+  before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-live-')); ata = await __internal.loadAta(); await fs.writeFile(path.join(dir, 't.ts'), 'export const MAX = 3\nexport const useT = () => ({})\n'); for (const [f, text] of Object.entries(OTHERS)) { await fs.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fs.writeFile(path.join(dir, f), text) } })
   after(async () => { if (dir) await fs.rm(dir, { recursive: true, force: true }) })
-  const compile = (src, file = path.join(dir, 'form.tsx')) => { const kept = []; const out = compileAway(src, file, ata, { zodResolver: true, ir: true, kept, resolveImport: (spec, from) => spec === './t' ? path.join(path.dirname(from), 't.ts') : null }); return { code: out && out.code, why: kept.map((k) => k.reason).join('\n') } }
+  const compile = (src, file = path.join(dir, 'form.tsx')) => { const kept = []; const out = compileAway(src, file, ata, { zodResolver: true, ir: true, kept, resolveImport: (spec, from) => /^\.\.?\/[a-z/]+$/.test(spec) && existsSync(path.join(path.dirname(from), spec + '.ts')) ? path.join(path.dirname(from), spec + '.ts') : null }); return { code: out && out.code, why: kept.map((k) => k.reason).join('\n') } }
   const load = async (code) => {
     const at = path.join(dir, 'm' + n++); await fs.mkdir(at)
+    for (const [f, text] of Object.entries(OTHERS)) { await fs.mkdir(path.dirname(path.join(at, f)), { recursive: true }); await fs.writeFile(path.join(at, f), text) }
     await fs.writeFile(path.join(at, 'form.tsx'), code)
     await fs.writeFile(path.join(at, 't.ts'), `export const MAX = 3\nexport const useT = () => ({ t: (globalThis as any).__say })\n`)
     await fs.writeFile(path.join(at, 'react.js'), `export const useMemo = (f) => f()\nexport const createContext = () => ({})\nexport default { useMemo, createContext }\n`)
@@ -151,6 +191,22 @@ export function resolver() { const schema = useDelete('A@b.co'); return zodResol
     await same(`${HEAD}const useEvent = () => { const { t } = useT(); return ${EVENT.replaceAll('SAY', 't')} }\nexport function resolver() { const schema = useEvent(); return zodResolver(schema) }\n`, EVENT_DOC, false, superDocs)
     await same(`${HEAD}const SAY = (k: string) => k === 'whole' ? '' : 'say ' + k\nconst schema = ${EVENT}\nexport function resolver() { useT(); return zodResolver(schema) }\n`, EVENT_DOC, false, superDocs)
     await same(`${HEAD}const schema = z.object({ u: z.url().superRefine((v, ctx) => { if (v.length > 9) ctx.addIssue(v) }).or(z.literal('')), b: z.string() })\nexport function resolver() { useT(); return zodResolver(schema) }\n`.replace('ctx.addIssue(v)', "ctx.addIssue({ message: v })"), { u: ' https://a.bc ', b: 'x' }, false, [{ u: ' https://a.bcdef\t ', b: 'x' }, { u: 'https:/ab', b: 'x' }])
+  })
+  it('a part made by a hook of another module, and a schema made by one', async () => {
+    const one = await same(`${HEAD}import { usePassword } from './rules/password'\nfunction useChange() {\n  const { t } = useT()\n  const rule = usePassword('hint')\n  return z.object({ old: z.string().min(1, t('old')), next: rule, again: z.string() }).refine((d) => d.old !== d.next, { path: ['next'], message: t('same') })\n}\nexport function resolver() { const schema = useChange(); return zodResolver(schema) }\n`, { old: 'a', next: 'abc', again: 'x' })
+    assert.match(one, /const rule = useAtaF0\('hint'\)/)
+    assert.ok(!/rules\/password/.test(one) && /from "\.\/rules\/strength"/.test(one), one)
+    await same(`${HEAD}import { useOther, usePassword } from './rules/index'\nexport function resolver() { useT(); const rule = useOther(); return zodResolver(z.object({ a: rule, b: usePassword(), c: z.array(z.string().refine((v) => v !== HEAD)) })) }\nconst HEAD = String('ab')\n`, { a: 'abc', b: 'abc', c: ['x'] })
+    const built = await same(`'use client'\nimport { zodResolver } from '@hookform/resolvers/zod'\nimport * as React from 'react'\nimport { useT } from './t'\nimport { buildEvent, defaults } from './rules/build'\nexport function resolver() { const { t } = useT(); const schema = React.useMemo(() => buildEvent(t), [t]); return zodResolver(schema) }\nexport { defaults }\n`, { name: 'abc', at: 'x' }, false, [{ name: 'ab' }, { name: 'abcd', at: '' }, { name: 'abcde' }])
+    assert.match(built, /useMemo\(\(\) => __ataF0\(t\), \[t\]\)/)
+  })
+  it('a function of another module the build cannot copy keeps zod', () => {
+    for (const [call, why] of [['useHeld()', /./], ['pick(t, true)', /something else than one zod expression/], ['useMost()', /may change/], ['text(t)', /uses `t`/], ["shadow('x')", /two meanings/]]) {
+      const { code, why: said } = compile(`${HEAD}import { ${call.split('(')[0]} } from './rules/password'\nexport function resolver() { const { t } = useT(); const part = ${call}; return zodResolver(z.object({ a: part, b: z.string().min(1, t('b')) })) }\n`)
+      assert.equal(code, null, call); assert.match(said, why, call)
+    }
+    // The part is read a second time, by something else.
+    assert.equal(compile(`${HEAD}import { usePassword } from './rules/password'\nexport function resolver() { const part = usePassword(); part.parse('x'); return zodResolver(z.object({ a: part })) }\n`).code, null)
   })
   it('a superRefine that does more with its context keeps zod', () => {
     for (const body of ["ctx.addIssue({ code: 'custom', message: 'x', fatal: true })", "ctx.addIssue({ code: 'too_small', minimum: 1 })", 'ctx.issues.push({})', "ctx.addIssue('x')", 'report(ctx)', 'const c = ctx', 'return v === name', "Promise.resolve().then(async () => ctx.addIssue({ message: 'x' }))", 'ctx.addIssue({ ...v })', "ctx['addIssue']({ message: 'x' })"]) {
