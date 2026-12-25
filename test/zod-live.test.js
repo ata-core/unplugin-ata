@@ -251,6 +251,18 @@ export const first = Copy.ONE
     }
     assert.equal(compile(CHOICE.replace('EDIT', 'true').replace('z.literal(Copy.ONE)', 'z.date()')).code, null)
     assert.equal(compile(CHOICE.replace('EDIT', 'true').replace("ONE = 'one'", 'ONE = 1')).code, null)
+    // Either of the two refused alone keeps the call as it is, and a second
+    // call of the file is compiled by itself.
+    const APART = `${HEAD}const good = z.object({ a: z.string().min(1) })
+const bad = z.object({ a: z.date() })
+export const pick = (edit: boolean) => zodResolver(edit ? FIRST : SECOND)
+export function resolver() { useT(); return zodResolver(z.object({ a: z.string().max(2) })) }
+`
+    for (const [first, second] of [['good', 'bad'], ['bad', 'good']]) {
+      const { code } = compile(APART.replace('FIRST', first).replace('SECOND', second))
+      assert.match(code, new RegExp(`zodResolver\\(edit \\? ${first} : ${second}\\)`))
+      assert.match(code, /__ataZodResolver\(/)
+    }
     assert.equal(compile(CHOICE.replace('EDIT', 'true') + 'export const parse = (v: unknown) => two.safeParse(v)\n').code, null)
     // The name is something else where the schema is made.
     assert.equal(compile(`${HEAD}enum Copy { ONE = 'one' }\nexport function resolver(Copy: any) { const s = z.object({ a: z.enum(Copy) }); return zodResolver(s) }\nexport const x = Copy.ONE\n`).code, null)
