@@ -248,6 +248,33 @@ are not read. It needs `zod`, `react-hook-form` and
 `@hookform/resolvers` installed in the project, as the build does. `--json`
 prints the same as data. A build prints the same lines in its report.
 
+### What it changes on your pages
+
+```bash
+npx @ata-project/unplugin try
+```
+
+builds a Next.js application whose config uses `withAta` twice, first as if
+the plugin were not there and then with it, and compares what each page loads.
+On a copy of [rallly](https://github.com/lukevella/rallly) it says:
+
+```
+Pages that load zod: 38 without the plugin, 2 with it, of 47.
+JavaScript of a page, mean, gzipped: 585,547 B without, 569,383 B with.
+No page grew by more than 100 B.
+```
+
+and then names the pages that lost or gained most and the forms left to zod,
+with the reason for each. It runs the `build` script of package.json, or what
+you give after `--` (`try -- next build --webpack`), so it takes the time of
+two builds and needs the environment your build needs. The builds go to a
+folder of their own under `.next`, removed at the end unless you say `--keep`;
+your own build there is not touched, and `tsconfig.json` and `next-env.d.ts`,
+which Next.js writes to for a new folder, are put back. Without the plugin in
+the config it builds nothing and shows the lines to add. The figures come from
+the manifests Next.js leaves; where they have a form it does not know, it says
+so and gives none. Other bundlers are not covered. `--json` prints it as data.
+
 ## Options
 
 | Option | Default | Description |

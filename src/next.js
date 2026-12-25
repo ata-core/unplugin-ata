@@ -27,6 +27,12 @@ function hasConditions () {
 }
 
 export default function withAta (nextConfig = {}, options = {}) {
+  // `unplugin-ata try` (src/try.js) builds twice, each time to a folder of its
+  // own, the first time with the config as it was given.
+  if (process.env.ATA_TRY && process.env.ATA_TRY_DIST) {
+    nextConfig = { ...nextConfig, distDir: process.env.ATA_TRY_DIST }
+    if (process.env.ATA_TRY === 'off') return nextConfig
+  }
   // Where Next writes: a build left there by an earlier run is not source.
   if (typeof nextConfig.distDir === 'string') options = { ...options, outDir: nextConfig.distDir }
   // The version is part of what Turbopack keeps a loader's answer by: without
