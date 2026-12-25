@@ -1056,7 +1056,7 @@ function pieceOf (call, info, ctx, live, out, fail) {
   if (!made || made.start < fn.start || made.end > fn.end) return no('gives something else than one zod expression')
   const mine = []; mine.base = (live.base || 0) + live.length
   ctx.zods.push({ file: mod.file, source: its.zod.source, kind: its.zod.kind, local: its.zod.local })
-  const sub = schemaSource(made, its, code, true, out, { ...ctx, file: mod.file, depth: ctx.depth + 1, whole: null }, mine)
+  const sub = schemaSource(made, its, code, true, out, { ...ctx, file: mod.file, depth: ctx.depth + 1, whole: null, declared }, mine)
   if (!sub) return false
   if (sub.names.some((n) => declared.get(n) !== 1)) return no('reads a name its module declares more than once')
 
@@ -1273,8 +1273,9 @@ function helpersOf (names, info, code, ctx, fail, used) {
 // promise, read off what it returns. The build cannot run one the page gives,
 // and zod waits for a promise where the compiled form would take it as a yes.
 const COMPARES = /^(?:[=!]==?|[<>]=?|in|instanceof)$/
-function answersYesOrNo (n, info, deep = 0) {
-  if (n.type === 'Identifier') { const c = deep < 8 && info.consts.get(n.name); return !!c && !c.local && !info.written.has(n.name) && isFn(c.init) && answersYesOrNo(c.init, info, deep + 1) }
+// A name counts where the file declares it once: `declared` has how often.
+function answersYesOrNo (n, info, declared, deep = 0) {
+  if (n.type === 'Identifier') { const c = deep < 8 && !!declared && declared.get(n.name) === 1 && info.consts.get(n.name); return !!c && !c.local && !info.written.has(n.name) && isFn(c.init) && answersYesOrNo(c.init, info, declared, deep + 1) }
   if (!isFn(n) || n.async || n.generator) return false
   const inside = bindingsOf(n)
   const plain = (e) => {
@@ -1287,7 +1288,7 @@ function answersYesOrNo (n, info, deep = 0) {
       // What is left of && is given back only where it is falsy.
       case 'LogicalExpression': return (e.operator === '&&' || plain(e.left)) && plain(e.right)
       case 'ConditionalExpression': return plain(e.consequent) && plain(e.alternate)
-      case 'CallExpression': return e.callee.type === 'Identifier' ? (e.callee.name === 'Boolean' && !declares(info, 'Boolean')) || (!inside.has(e.callee.name) && answersYesOrNo(e.callee, info, deep)) : e.callee.type === 'MemberExpression' && !e.callee.computed && (/^(?:startsWith|endsWith|includes)$/.test(e.callee.property.name) || (e.callee.property.name === 'test' && e.callee.object.type === 'RegExpLiteral'))
+      case 'CallExpression': return e.callee.type === 'Identifier' ? (e.callee.name === 'Boolean' && !declares(info, 'Boolean')) || (!inside.has(e.callee.name) && answersYesOrNo(e.callee, info, declared, deep)) : e.callee.type === 'MemberExpression' && !e.callee.computed && (/^(?:startsWith|endsWith|includes)$/.test(e.callee.property.name) || (e.callee.property.name === 'test' && e.callee.object.type === 'RegExpLiteral'))
       default: return false
     }
   }
@@ -1300,8 +1301,8 @@ function answersYesOrNo (n, info, deep = 0) {
 // `ctx.addIssue({ code: 'custom', message, path })` while it runs, and gives
 // nothing back. `ctx.addIssue('text')` is not one of these: zod stops the
 // node at it.
-function reportsIssues (n, info) {
-  if (n.type === 'Identifier') { const c = info.consts.get(n.name); return !!c && !info.written.has(n.name) && isFn(c.init) && reportsIssues(c.init, info) }
+function reportsIssues (n, info, declared) {
+  if (n.type === 'Identifier') { const c = !!declared && declared.get(n.name) === 1 && info.consts.get(n.name); return !!c && !info.written.has(n.name) && isFn(c.init) && reportsIssues(c.init, info, declared) }
   if (!isFn(n) || n.async || n.generator || n.body.type !== 'BlockStatement' || n.params.length !== 2 || n.params[1].type !== 'Identifier') return false
   const ctx = n.params[1].name
   let ok = n.params[0].type === 'Identifier' || n.params[0].type === 'ObjectPattern'
@@ -1421,7 +1422,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
       // walked.
       if ((n.type === 'Identifier' || (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator)) && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && /^(?:refine|superRefine|transform|preprocess)$/.test(up[0].callee.property.name)) {
         const says = up[0].callee.property.name === 'superRefine'
-        if (says && (up[0].arguments.length !== 1 || !reportsIssues(n, info))) { ok = fail('a superRefine that does more with its context than report custom issues (`ctx.addIssue({ code: \'custom\', message, path })`) is not carried'); return false }
+        if (says && (up[0].arguments.length !== 1 || !reportsIssues(n, info, ctx && ctx.declared))) { ok = fail('a superRefine that does more with its context than report custom issues (`ctx.addIssue({ code: \'custom\', message, path })`) is not carried'); return false }
         if (says) cuts.push([n.start, n.start, '__ataS('])
         // In a schema made on the page, one that reads what is only there (a
         // prop, a value of the component) stays where it is written, and the
@@ -1430,7 +1431,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
         if (live && /efine$/.test(up[0].callee.property.name)) {
           const [at, why, ns, is] = [cuts.length, out.why, helpers.names.length, helpers.imports.length]
           if (held(n, cuts, own)) return close()
-          if (says || answersYesOrNo(n, info)) {
+          if (says || answersYesOrNo(n, info, ctx && ctx.declared)) {
             cuts.length = at; out.why = why; if (why === undefined) delete out.why
             helpers.names.length = ns; helpers.imports.length = is
             live.given = (live.given || new Set()).add((live.base || 0) + live.length)

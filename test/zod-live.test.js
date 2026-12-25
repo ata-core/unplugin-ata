@@ -221,6 +221,20 @@ export function resolver() { const schema = useDelete('A@b.co'); return zodResol
       assert.equal(code, null, fn); assert.ok(why, fn)
     }
   })
+  it('a name the file declares twice is not taken for the one at its top', () => {
+    const top = `const limit = Number(String(3))\nconst check = (v: string) => v.length > limit\nconst report = (v: string, ctx: any) => { if (v.length > limit) ctx.addIssue({ code: 'custom', message: 'x' }) }\n`
+    for (const rule of ['refine((v) => v !== name && check(v))', 'refine(check)', 'superRefine(report)']) {
+      const at = (params) => `${HEAD}${top}export function resolver(${params}) { const { t } = useT(); return zodResolver(z.object({ a: z.string().min(1, t('a')).${rule} })) }\n`
+      assert.ok(compile(at('name: string')).code, rule)
+      assert.equal(compile(at('name: string, check: any, report: any')).code, null, rule)
+    }
+  })
+  it('a schema at the top of the file whose refine reads what the build cannot copy', async () => {
+    await same(`${HEAD}const limit = Number((globalThis as any).LIMIT || 8)
+const schema = z.object({ password: z.string().min(3), confirm: z.string() }).refine((v) => v.password.length >= limit, 'short')
+export function resolver() { useT(); return zodResolver(schema) }
+`, { password: 'abcdefgh', confirm: 'x' }, false)
+  })
   it('a field none of the build\'s values passes is held to zod with written answers', async () => {
     await same(`${HEAD}const sum = (k: string) => { let n = 0; for (const c of k) n += c.charCodeAt(0); return n }
 const key = (k: string) => { const p = k.split('-'); return p.length === 3 && sum(p[0]) === +p[2] }
