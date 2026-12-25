@@ -69,6 +69,7 @@ import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlyS
 import { needsIdna, IDNA_SPECIFIER, ataSpecifier } from './feature-core.js'
 import { closesOver } from './zod.js'
 import { keywordsFor, keywordsModule } from './keywords.js'
+import { ownKernel } from './nodes-kernel.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
 import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, readWhole, schemaSource, usesOf, liveSchema, liveText, givenFn, givenText, superFn, MARK } from './zod-resolver.js'
@@ -709,6 +710,35 @@ export async function nodesFormsPay(forms, files, cost = NODES_RUNTIME_COST) {
   if (calls === 0) return { pays: false, saving: 0, calls: 0 }
   const saving = (await gzipSizeAsync(today.join('\n'))) - (await gzipSizeAsync(nodes.join('\n')))
   return { pays: saving > cost, saving, calls }
+}
+// Each scanned file whose validators are the nodes form with a kernel of the
+// file's own, written for its schemas' checks alone: a Map of file ->
+// { today, own }. The kernel's text is in `own`, so nothing is added to it.
+export function ownNodesForms(sources, ata, errorFields, smallFormats = false, tableFiles = null) {
+  const out = new Map()
+  if (!ata.ir || typeof ata.ir.nodeModule !== 'function' || typeof ata.ir.nodesKernel !== 'function') return out
+  for (const [code, id] of sources) {
+    const plans = !!(tableFiles && tableFiles.has(path.resolve(id)))
+    let m = null; let n = null
+    try { m = compileAway(code, id, ata, { sharedErrors: false, ir: true, table: plans, errorFields, smallFormats }) } catch {}
+    try { n = compileAway(code, id, ata, { sharedErrors: false, ir: true, table: false, nodes: 'own', errorFields, smallFormats: true }) } catch {}
+    if (m && n && n.ownKernel) out.set(id, { today: m.code, own: n.code })
+  }
+  return out
+}
+// Whether files that load together are smaller with a kernel in each than as
+// they are written today, and than with one shared kernel. The margin is for
+// the difference between gzipping the sources and gzipping the bundle.
+// `lastPlans`: no other file of these loads has plans, so the interpreter the
+// plans of today's text run on leaves the page with them.
+const OWN_MARGIN = 100
+export async function ownNodesPay(own, forms, files, lastPlans = false) {
+  const gz = (l) => gzipSizeAsync(l.join('\n'))
+  const today = await gz(files.map((id) => own.get(id).today)) + (lastPlans && files.some((id) => /__ataK_table(?:Plain|Rich)\(/.test(own.get(id).today)) ? TABLE_RUNTIME_COST : 0)
+  const mine = await gz(files.map((id) => own.get(id).own)) + OWN_MARGIN
+  if (mine >= today) return false
+  const shared = files.every((id) => forms.has(id)) ? await gz(files.map((id) => forms.get(id).nodes)) + NODES_RUNTIME_COST : Infinity
+  return mine < shared
 }
 export async function tablePays(sources, ata, cost = TABLE_RUNTIME_COST) {
   return tableFormsPay(tableForms(sources, ata), null, cost)
@@ -1420,7 +1450,11 @@ function rewrite(code, id, ata, options) {
   // and message alone (or not at all) as the nodes form, a line of calls to
   // the shared kernel of ata-validator/nodes (ata-validator/ir nodeModule);
   // decided for the files a page loads together by nodesFormsPay below.
-  const nodes = options && options.nodes === true
+  // With 'own' the file carries the kernel itself, written for the checks of
+  // its schemas alone, and a validator only asked for its verdict is written
+  // without errors; decided by ownNodesPay.
+  const nodesOwn = !!(options && options.nodes === 'own' && ata.ir && typeof ata.ir.nodesKernel === 'function')
+  const nodes = nodesOwn || (options && options.nodes === true)
   // A written module names the smaller check of a format where ata-validator
   // has one (specialize's smallFormats, from 1.64.0; an older one ignores it).
   const smallFormats = !!(options && options.smallFormats === true)
@@ -1678,6 +1712,8 @@ function rewrite(code, id, ata, options) {
   // The kernel of the nodes form the file's nodes modules call, imported once
   // under aliases from ata-validator/nodes.
   const nodeKernels = new Set()
+  // With a kernel of the file's own, the checks its modules ask it for.
+  const nodeFlags = {}
   // A module with format holes (ata-validator/ir `holes`) is a function of
   // the caller's formats object: it binds them with setFormats() and returns
   // the validator, and the call that replaces `new Validator(...)` hands it
@@ -1707,7 +1743,9 @@ function rewrite(code, id, ata, options) {
   }
   // A module of the nodes form: the kernel's names and the format checks it
   // takes from ata-validator/kernels, each the file's import under an alias.
-  const placeNodes = (index, src) => {
+  // `verdictOnly`: written without validate() (its kernel may have no errors).
+  const placeNodes = (index, src, flags, verdictOnly = false, validOnly = false, asked = true) => {
+    for (const f of Object.keys(flags)) if (flags[f]) nodeFlags[f] = true
     const lines = src.split('\n')
     const own = /^import \{([^}]*)\} from "ata-validator\/nodes"$/.exec(lines[0])
     const k = lines[1] ? /^import \{([^}]*)\} from "ata-validator\/kernels"$/.exec(lines[1]) : null
@@ -1717,7 +1755,7 @@ function rewrite(code, id, ata, options) {
     for (const n of fmts) irKernels.add(n)
     const body = lines.slice((own ? 1 : 0) + (k ? 1 : 0)).join('\n').replace(/^export const /m, 'const ')
     const alias = [...names.map((n) => `${n} = __ataN_${n}`), ...fmts.map((n) => `${n} = __ataK_${n}`)]
-    placeOnce(index, `const __ataCompiled${index} = (() => {\n${alias.length ? `const ${alias.join(', ')};\n` : ''}${body}\nreturn { validate, isValidObject: isValid };\n})();\n`)
+    placeOnce(index, `const __ataCompiled${index} = (() => {\n${alias.length ? `const ${alias.join(', ')};\n` : ''}${body}\nreturn ${!verdictOnly ? '{ validate, isValidObject: isValid }' : validOnly ? `{ validate: (d) => ({ valid: isValid(d) })${asked ? ', isValidObject: isValid' : ''} }` : '{ isValidObject: isValid }'};\n})();\n`)
   }
   // A table plan: data and the kernels it names, each read as the import the
   // file gets (__ataK_), outside string literals; no aliases to repeat per
@@ -1774,12 +1812,21 @@ function rewrite(code, id, ata, options) {
   // `verify` holds a nodes module itself against the runtime: what the page
   // runs, compared on the fields the form gives (each error's instancePath
   // and message, in order), the verdict and the document afterwards.
-  const holdNodes = (schema, at, src, written) => {
+  // `verdict`: the module without errors the page runs instead, with its own
+  // kernel; its verdict is the one compared.
+  const holdNodes = (schema, at, src, written, verdict = null) => {
     if (!(options && options.verifying instanceof Map) || !ata.kernelsUrl || !ata.nodesUrl) return
     const base = `${id}:${at && at.loc ? at.loc.start.line : '?'}`
     let key = base
     for (let n = 2; options.verifying.has(key); n++) key = `${base}#${n}`
     const entry = { schema, fields: ['instancePath', 'message'], src: src.replace(/(['"])ata-validator\/kernels\1/g, () => JSON.stringify(ata.kernelsUrl)).replace(/(['"])ata-validator\/nodes\1/g, () => JSON.stringify(ata.nodesUrl)) }
+    if (verdict) {
+      const kernel = ownKernel(ata.ir.nodesKernel, verdict.flags, verdict.uses, pruneModule)
+      const lines = verdict.source.split('\n').filter((l) => !l.startsWith('import ')).join('\n').replace(/^export const /m, 'const ')
+      const fmts = verdict.formats.length ? `import { ${verdict.formats.map((n) => `${n} as __ataV_${n}`).join(', ')} } from ${JSON.stringify(ata.kernelsUrl)};\n` : ''
+      const alias = [...verdict.uses.map((n) => `${n} = __ataN_${n}`), ...verdict.formats.map((n) => `${n} = __ataV_${n}`)]
+      entry.src = fmts + entry.src.replace(/^(export const validate=S0\.validate),.*$/m, '$1') + `\n${kernel}export const isValid = (() => {\n${alias.length ? `const ${alias.join(', ')};\n` : ''}${lines}\nreturn isValid;\n})();\n`
+    }
     if (typeof written === 'boolean') entry.options = { useDefaults: written }
     options.verifying.set(key, entry)
   }
@@ -1828,9 +1875,16 @@ function rewrite(code, id, ata, options) {
     // The nodes form, where the file takes it and the call site reads of its
     // errors only what the form gives. A schema it refuses is written below.
     if (nodes && nodesOk && !built && typeof ata.ir.nodeModule === 'function') {
-      let r = null
-      try { r = ata.ir.nodeModule(schema, { useDefaults: opts.useDefaults === true, assertFormat: opts.assertFormat !== false }) } catch { r = null }
-      if (r && r.source) { holdNodes(schema, at, r.source, written); return { src: r.source, nodes: true, place: (i, x) => placeNodes(i, x) } }
+      const asks = { useDefaults: opts.useDefaults === true, assertFormat: opts.assertFormat !== false, ...(nodesOwn ? { smallFormats: true } : {}) }
+      let r = null; let v = null
+      try { r = ata.ir.nodeModule(schema, asks) } catch { r = null }
+      if (nodesOwn && r && r.source && use && use.only === 'isValid') { try { v = ata.ir.nodeModule(schema, { ...asks, only: 'isValid' }) } catch { v = null } }
+      if (v && !v.source) v = null
+      if (r && r.source) {
+        holdNodes(schema, at, r.source, written, v)
+        const m = v || r
+        return { src: m.source, nodes: true, verdict: v !== null, place: (i, x, verdictOnly, validOnly, asked) => placeNodes(i, x, m.flags, v !== null, validOnly, asked) }
+      }
     }
     const one = use && !built && irWritesOnly(ata.ir) && siteCount(schema) <= 1 ? use : null
     const fields = one && one.fields && opts && opts.richErrors === false ? { fields: one.fields } : {}
@@ -2478,7 +2532,7 @@ function rewrite(code, id, ata, options) {
         if (ir) {
           const index = modules.length
           // A table plan runs on one interpreter that has its errors anyway.
-          const verdictOnly = !ir.nodes && (callsOnly || (validOnly && ir.place !== placeTable))
+          const verdictOnly = (!ir.nodes || ir.verdict) && (callsOnly || (validOnly && ir.place !== placeTable))
           const asked = binding.methods.has('isValidObject')
           // Under the keywords' check the page never calls this object itself.
           const inside = keywords && !keywords.none
@@ -2488,7 +2542,7 @@ function rewrite(code, id, ata, options) {
             let name = `__ataCompiled${index}`
             if (!keywords.none) {
               name = `__ataCompiled${modules.length}`
-              modules.push(keywordsModule(name, `__ataCompiled${index}`, keywords, callsOnly ? 'verdict' : validOnly ? 'valid' : 'errors', asked))
+              modules.push(keywordsModule(name, `__ataCompiled${index}`, keywords, callsOnly ? 'verdict' : validOnly ? 'valid' : 'errors', asked, nodesOwn))
             }
             if (verdictOnly) kinds.verdict++; else if (opts.richErrors === false) kinds.plain++; else kinds.errors++
             s.overwrite(outer.start, outer.end, name)
@@ -2746,7 +2800,8 @@ function rewrite(code, id, ata, options) {
   // compileSafe is the pattern engine a compact module with a pattern the
   // platform RegExp does not run takes from the runtime instead of embedding.
   if (irKernels.size) addImport(`import { ${[...irKernels].sort().map((n) => `${n} as __ataK_${n}`).join(', ')} } from ${ataFrom('ata-validator/kernels')};\n`)
-  if (nodeKernels.size) addImport(`import { ${[...nodeKernels].sort().map((n) => `${n} as __ataN_${n}`).join(', ')} } from ${ataFrom('ata-validator/nodes')};\n`)
+  const kernelText = nodesOwn && nodeKernels.size ? ownKernel(ata.ir.nodesKernel, nodeFlags, nodeKernels, pruneModule) : ''
+  if (nodeKernels.size && !kernelText) addImport(`import { ${[...nodeKernels].sort().map((n) => `${n} as __ataN_${n}`).join(', ')} } from ${ataFrom('ata-validator/nodes')};\n`)
   if (usesRuntime) addImport(`import { createErrors as _ataCreateErrors${usesSafeRe ? ', compileSafe as _ataCompileSafe' : ''} } from ${ataFrom(ERROR_RUNTIME)};\n`)
   if (virtualImports.length) addImport(virtualImports.join(''))
   if (webUse) {
@@ -2761,6 +2816,6 @@ function rewrite(code, id, ata, options) {
   // Imports run in the order written and before the module's own code, so
   // the checks are there before any validator of the file is built.
   if (idna) addImport(`import ${ataFrom(IDNA_SPECIFIER)};\n`)
-  s.appendLeft(lastImportEnd, '\n' + modules.join('') + zodSchemas.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: webUse ? webPlan.names : null, idna }
+  s.appendLeft(lastImportEnd, '\n' + kernelText + modules.join('') + zodSchemas.join(''))
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: webUse ? webPlan.names : null, idna, ownKernel: kernelText !== '' }
 }

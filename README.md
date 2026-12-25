@@ -1358,6 +1358,30 @@ bytes (`test/nodes-form.test.js`). A server that wants the form for a whole set
 of schemas, kernel written for those schemas alone, uses `ata build --mode
 nodes` of ata-validator.
 
+#### `prefer: 'bytes'`, a kernel of the file's own
+
+With `prefer: 'bytes'` a file may also carry the kernel itself, holding only the
+checks its own schemas use, so a page with one or two larger schemas does not
+pay for the shared kernel. A validator asked for its verdict alone
+(`isValidObject()`, or `validate()` read through `valid`) then has no error text
+on the page either. It needs an ata-validator later than 2.0.0-rc.3; with an
+older one the build writes what it wrote before.
+
+A product schema of eleven fields with nested lists and a `Date` check
+(Rolldown, minified, gzip level 9):
+
+| the page reads | default | `prefer: 'bytes'` |
+|---|---|---|
+| the verdict | 1,608 B | 1,098 B |
+| the verdict, `instancePath` and `message` | 4,191 B | 1,783 B |
+
+A valid document of that schema takes 1.6 µs in this form where only the
+verdict is read, against 0.09 µs in the written module. With the errors read it
+takes 1.6 µs against 2.6 (Node 24, Apple M4 Pro). For a verdict alone the
+option is for pages that check a form now and then, not for a server. A sign-in
+form is smaller as a written module, and stays one: the build compares both for
+the files a page loads together and takes the smaller.
+
 ## How it works
 
 Output goes to disk, not to virtual modules. That is what makes the plugin

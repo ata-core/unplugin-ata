@@ -19,7 +19,7 @@ import { createSession, normalizeAlias, compile, __internal } from './core.js'
 import { moduleParts, usedOf, zodReach, nameNeedsZod, loadsNothing, withoutEffects, packageFiles } from './zod-reach.js'
 import { nextPages, formsByPage, packageBringsZod, isKnown } from './page-loads.js'
 import { splitModule, redirectImports, fixedExport, CLEAN } from './zod-split.js'
-import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, clearSizes, mayCallParse, asksInCatch } from './compile-away.js'
+import { compileAway, runtimeImports, sharedSavings, sharedPays, tableForms, tableFormsPay, nodesForms, nodesFormsPay, ownNodesForms, ownNodesPay, clearSizes, mayCallParse, asksInCatch } from './compile-away.js'
 import { importsOf, resolverFor, aliasesFor, firstLoads, perLoad, htmlScripts, zodThrough } from './first-load.js'
 import { featureCoreFor, ataMismatch, idnaFor } from './feature-core.js'
 import { webEntryFor } from './web-entry.js'
@@ -755,13 +755,14 @@ export const unpluginFactory = (userOptions = {}) => {
     let webEntry = null
     if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
     const nodesOn = session.nodesFiles instanceof Set && session.nodesFiles.has(path.resolve(file)) && nodesWanted(hook)
-    const tableOn = !nodesOn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
+    const nodesOwn = prefer === 'bytes' && session.nodesOwn instanceof Set && session.nodesOwn.has(path.resolve(file))
+    const tableOn = !nodesOn && !nodesOwn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
     // What a module below this file is read with (zodStaysFor): the zod
     // rewrites as the build applies them to any file.
     const zodOptions = zodOptionsFor(api)
     const zodStays = SITE_FILE(code, parseOn, throws) && (zodOptions.zodResolver || parseOn || throws) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
     const standalone = !!session.standalone && session.standalone === realFile(file)
-    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodSkip, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, importers: importersOf, resolveImport: byPaths(), table: tableOn, nodes: nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, webSmall: targetsBrowser(hook), coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodSkip, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, importers: importersOf, resolveImport: byPaths(), table: tableOn, nodes: nodesOwn ? 'own' : nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, webSmall: targetsBrowser(hook), coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
     if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
     // A file the build rewrote runs what the plugin's ata-validator wrote on
     // the ata-validator the file resolves: the build stops where their
@@ -804,6 +805,7 @@ export const unpluginFactory = (userOptions = {}) => {
       session.sharedFiles = null
       session.tableFiles = null
       session.nodesFiles = null
+      session.nodesOwn = null
       clearSizes()
       session.typeSchemas.reset()
       session.scanned = null
@@ -872,7 +874,19 @@ export const unpluginFactory = (userOptions = {}) => {
         const sources = scanOnce(session)
         const byId = new Map(sources.map(([, id]) => [path.resolve(id), id]))
         const forms = nodesForms(sources, cachedApi(session, api), userOptions.errorFields, forBrowser(null), session.tableFiles)
-        const kept = await perLoad(session.loads, new Set(resolved([...forms.keys()])), async (files) => (await nodesFormsPay(forms, files.map((f) => byId.get(f)))).pays)
+        // Under 'bytes' a file may carry a kernel of its own instead, with the
+        // checks of its schemas alone: the smaller choice for a few schemas,
+        // where the shared kernel costs more than it saves.
+        let own = new Set()
+        if (prefer === 'bytes') {
+          const mine = ownNodesForms(sources, cachedApi(session, api), userOptions.errorFields, forBrowser(null), session.tableFiles)
+          const plans = session.tableFiles instanceof Set ? session.tableFiles : new Set()
+          const lastPlans = (files) => { const taken = new Set(files); return ![...session.loads.values()].some((reach) => files.some((f) => reach.has(f)) && [...reach].some((f) => plans.has(f) && !taken.has(f))) }
+          own = await perLoad(session.loads, new Set(resolved([...mine.keys()])), (files) => ownNodesPay(mine, forms, files.map((f) => byId.get(f)), lastPlans(files)))
+          if (own.size) session.logger?.info?.(`[unplugin-ata] ${own.size} file(s) carry the nodes form with the checks of their own schemas alone`)
+        }
+        session.nodesOwn = own
+        const kept = await perLoad(session.loads, new Set(resolved([...forms.keys()]).filter((f) => !own.has(f))), async (files) => (await nodesFormsPay(forms, files.map((f) => byId.get(f)))).pays)
         session.nodesFiles = kept
         let calls = 0
         for (const f of forms.values()) calls += f.calls

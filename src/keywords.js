@@ -45,7 +45,11 @@ export function keywordsFor (schema, id, declared) {
 //   'valid'    validate() too, read through `valid`
 //   'errors'   validate() with its errors
 // `asked`: the page calls isValidObject() as well as validate().
-export function keywordsModule (name, inner, src, use, asked = true) {
+// `small`: with errors, the walk that lists them is the check as well, and the
+// one that only decides is left out: fewer bytes, and a valid document takes
+// the slower of the two walks.
+export function keywordsModule (name, inner, src, use, asked = true, small = false) {
+  const one = small && use === 'errors'
   const heads = src.constructors.map((n, i) => `c${i} = ${n}`)
   const lines = []
   if (use === 'errors') {
@@ -55,11 +59,19 @@ export function keywordsModule (name, inner, src, use, asked = true) {
   if (heads.length) lines.unshift(`const ${heads.join(', ')};`)
   // Each body beside the functions it calls, in a scope of its own.
   const scoped = (name, defs, body) => defs === '' ? `const ${name} = (d) => {\n${body}};` : `const ${name} = (() => {\n${defs}return (d) => {\n${body}};\n})();`
-  lines.push(scoped('check', src.checkDefs, src.check))
-  lines.push(`const isValidObject = (d) => ${inner}.isValidObject(d) && check(d);`)
+  if (one) {
+    if (asked) lines.push(`const isValidObject = (d) => ${inner}.isValidObject(d) && !errors(d);`)
+  } else {
+    lines.push(scoped('check', src.checkDefs, src.check))
+    lines.push(`const isValidObject = (d) => ${inner}.isValidObject(d) && check(d);`)
+  }
   if (use === 'errors') {
     lines.push(scoped('errors', src.errorsDefs, src.errors))
-    lines.push(`const validate = (d) => {
+    lines.push(one ? `const validate = (d) => {
+const r = ${inner}.validate(d);
+const more = errors(d);
+return more ? { valid: false, errors: r.valid ? more : r.errors.concat(more) } : r;
+};` : `const validate = (d) => {
 const r = ${inner}.validate(d);
 if (r.valid && check(d)) return r;
 const more = errors(d);
