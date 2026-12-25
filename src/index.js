@@ -755,7 +755,7 @@ export const unpluginFactory = (userOptions = {}) => {
     let webEntry = null
     if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
     const nodesOn = session.nodesFiles instanceof Set && session.nodesFiles.has(path.resolve(file)) && nodesWanted(hook)
-    const nodesOwn = prefer === 'bytes' && session.nodesOwn instanceof Set && session.nodesOwn.has(path.resolve(file))
+    const nodesOwn = prefer !== 'speed' && session.nodesOwn instanceof Set && session.nodesOwn.has(path.resolve(file))
     const tableOn = !nodesOn && !nodesOwn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
     // What a module below this file is read with (zodStaysFor): the zod
     // rewrites as the build applies them to any file.
@@ -863,6 +863,24 @@ export const unpluginFactory = (userOptions = {}) => {
           if (calls > 0) session.logger?.info?.(`[unplugin-ata] ${calls} validator(s) could be table plans: ${kept.size ? `plans in ${kept.size} of ${forms.size} file(s), where what loads together outweighs the interpreter` : 'compiled code'}`)
         }
       }
+      // The direct form (src/direct.js): a function for each object, and the
+      // checks of a text, a number and a list written once. Smaller than a
+      // written module and somewhat slower, so under 'auto' only a file that
+      // would have table plans takes it, whose interpreter is slower than
+      // either; under 'bytes' every file where the page gets smaller.
+      if (prefer !== 'speed' && apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && apiForTable.ir && typeof apiForTable.ir.nodeChunk === 'function') {
+        const api = apiForTable
+        const plans = session.tableFiles instanceof Set ? session.tableFiles : new Set()
+        const sources = scanOnce(session).filter(([, id]) => prefer === 'bytes' || plans.has(path.resolve(id)))
+        if (sources.length) {
+          const byId = new Map(sources.map(([, id]) => [path.resolve(id), id]))
+          const own = ownNodesForms(sources, cachedApi(session, api), userOptions.errorFields, forBrowser(null), session.tableFiles)
+          const forms = nodesWanted(null) ? nodesForms(sources, cachedApi(session, api), userOptions.errorFields, forBrowser(null), session.tableFiles) : new Map()
+          const lastPlans = (files) => { const taken = new Set(files); return ![...session.loads.values()].some((reach) => files.some((f) => reach.has(f)) && [...reach].some((f) => plans.has(f) && !taken.has(f))) }
+          session.nodesOwn = await perLoad(session.loads, new Set(resolved([...own.keys()])), (files) => ownNodesPay(own, forms, files.map((f) => byId.get(f)), lastPlans(files)))
+          if (session.nodesOwn.size) session.logger?.info?.(`[unplugin-ata] ${session.nodesOwn.size} file(s) take the direct form, smaller for the page than what they had`)
+        }
+      }
       // The nodes form (ata-validator/ir nodeModule): each schema a line of
       // calls to one shared kernel. Slower per call than a written module,
       // so only where bytes are asked for: a browser target under `prefer:
@@ -874,18 +892,7 @@ export const unpluginFactory = (userOptions = {}) => {
         const sources = scanOnce(session)
         const byId = new Map(sources.map(([, id]) => [path.resolve(id), id]))
         const forms = nodesForms(sources, cachedApi(session, api), userOptions.errorFields, forBrowser(null), session.tableFiles)
-        // Under 'bytes' a file may carry a kernel of its own instead, with the
-        // checks of its schemas alone: the smaller choice for a few schemas,
-        // where the shared kernel costs more than it saves.
-        let own = new Set()
-        if (prefer === 'bytes') {
-          const mine = ownNodesForms(sources, cachedApi(session, api), userOptions.errorFields, forBrowser(null), session.tableFiles)
-          const plans = session.tableFiles instanceof Set ? session.tableFiles : new Set()
-          const lastPlans = (files) => { const taken = new Set(files); return ![...session.loads.values()].some((reach) => files.some((f) => reach.has(f)) && [...reach].some((f) => plans.has(f) && !taken.has(f))) }
-          own = await perLoad(session.loads, new Set(resolved([...mine.keys()])), (files) => ownNodesPay(mine, forms, files.map((f) => byId.get(f)), lastPlans(files)))
-          if (own.size) session.logger?.info?.(`[unplugin-ata] ${own.size} file(s) carry the nodes form with the checks of their own schemas alone`)
-        }
-        session.nodesOwn = own
+        const own = session.nodesOwn || new Set()
         const kept = await perLoad(session.loads, new Set(resolved([...forms.keys()]).filter((f) => !own.has(f))), async (files) => (await nodesFormsPay(forms, files.map((f) => byId.get(f)))).pays)
         session.nodesFiles = kept
         let calls = 0

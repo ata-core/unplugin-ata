@@ -105,8 +105,7 @@ describe('a kernel of the file\'s own', { skip }, () => {
     it(`${name}: answers as the runtime, on the page and under verify`, async () => {
       const { out, kept, original, rewritten, verifying } = await load(code, { nodes: 'own' })
       assert.deepEqual(kept, [])
-      assert.ok(out.ownKernel && !/ata-validator\/nodes|new Validator\(/.test(out.code), 'the kernel is in the file')
-      assert.equal((out.code.match(/^const \[__ataN_/gm) || []).length, 1, 'once')
+      assert.ok(out.small && !/new Validator\(/.test(out.code))
       const quiet = code === VERDICT || code === VALID
       assert.equal(/must be|instancePath/.test(out.code), !quiet, 'errors only where they are read')
       for (const k of names) for (const d of DOCS) assert.deepEqual(rewritten.run[k](d), original.run[k](d), `${k}: ${JSON.stringify(d)}`)
@@ -114,7 +113,7 @@ describe('a kernel of the file\'s own', { skip }, () => {
       await runVerify(new Map(verifying), ata, 60, null)
       if (!quiet) return
       const [key, entry] = [...verifying][0]
-      const src = entry.src.replace(/return isValid;\n\}\)\(\);/, 'return () => true;\n})();')
+      const src = entry.src.replace(/return \{ isValid \};\n\}\)\(\);/, 'return { isValid: () => true };\n})();')
       assert.notEqual(src, entry.src)
       await assert.rejects(runVerify(new Map([[key, { ...entry, src }]]), ata, 60, null), /disagree with the runtime/)
     })
@@ -123,7 +122,7 @@ describe('a kernel of the file\'s own', { skip }, () => {
   it('defaults are filled before the verdict', async () => {
     const code = `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify({ type: 'object', properties: { n: { type: 'integer', default: 3 } }, required: ['n'] })}, { useDefaults: true })\nexport const run = (d) => v.isValidObject(d)\n`
     const { out, original, rewritten, verifying } = await load(code, { nodes: 'own' })
-    assert.ok(out.ownKernel)
+    assert.ok(out.small)
     for (const d of [{}, { n: 'x' }, { n: undefined }]) { const a = { ...d }; const b = { ...d }; assert.equal(rewritten.run(a), original.run(b)); assert.deepEqual(a, b) }
     await runVerify(new Map(verifying), ata, 60, null)
   })
@@ -131,11 +130,25 @@ describe('a kernel of the file\'s own', { skip }, () => {
   it('a schema the form refuses is written as before, beside one it takes', async () => {
     const code = `import { Validator } from 'ata-validator'\nconst a = new Validator(${JSON.stringify(SCHEMAS.login)})\nconst b = new Validator({ type: 'array', contains: { type: 'string' } })\nexport const run = (d) => [a.isValidObject(d), b.isValidObject(d)]\n`
     const { out, original, rewritten } = await load(code, { nodes: 'own' })
-    assert.ok(out.ownKernel && !/new Validator\(/.test(out.code))
+    assert.ok(out.small && !/new Validator\(/.test(out.code))
     for (const d of [...DOCS, ['a'], [1]]) assert.deepEqual(rewritten.run(d), original.run(d))
   })
 
-  it('a page takes it only under prefer: bytes, and is never larger for it', async () => {
+  it('withKeywords: the schema\'s errors, then the keywords\', as at run time', async () => {
+    const image = obj({ created: { type: 'object', instanceof: 'Date' }, title: s({ minLength: 1 }) })
+    const schema = { type: 'object', properties: { id: { type: 'number' }, created: { type: 'object', instanceof: 'Date' }, tag: { typeof: ['string', 'bigint'] }, either: { instanceof: ['RegExp', 'Map'] }, images: { type: 'array', items: image } }, required: ['id', 'created'] }
+    const code = (use) => `import { Validator } from 'ata-validator'\nimport { withKeywords } from '@ata-project/keywords'\nconst v = withKeywords(new Validator(${JSON.stringify(schema)}))\nexport const run = (d) => { ${use} }\n`
+    const base = () => ({ id: 1, created: new Date(0) })
+    const docs = [base(), {}, null, 5, [], undefined, new Date(0), Object.create(null), Object.assign([], base(), { created: {} }), Object.assign(Object.create({ created: {} }), { id: 1 }), Object.assign(Object.create({ tag: 5 }), base()), new Proxy(base(), {}), new Proxy({ ...base(), created: {} }, {})]
+    for (const more of [{ created: {} }, { created: 'x' }, { created: undefined }, { id: 'x', created: {} }, { tag: 5 }, { tag: 5n }, { either: /x/ }, { either: new Set() }, { images: [{ created: new Date(1), title: 'a' }, { created: {}, title: '' }, { created: [], title: 'b' }] }, { images: [, { created: {} }] }]) docs.push({ ...base(), ...more })
+    for (const use of ['return v.isValidObject(d)', 'return v.validate(d).valid', 'const r = v.validate(d); return r.valid ? true : r.errors.map((e) => e.instancePath + " " + e.message)', 'const r = v.validate(d); return [v.isValidObject(d), r.valid ? true : r.errors.map((e) => e.message)]']) {
+      const { out, original, rewritten } = await load(code(use), { nodes: 'own' })
+      assert.ok(out.small && !/@ata-project\/keywords|new Validator\(/.test(out.code), use)
+      for (const d of docs) assert.deepEqual(rewritten.run(d), original.run(d), use)
+    }
+  })
+
+  it('a page takes it under prefer: bytes where it is smaller, and by default only in place of table plans', async () => {
     const { build } = await import('esbuild')
     const plugin = (await import('../src/esbuild.js')).default
     const page = async (code, options) => {
@@ -146,14 +159,18 @@ describe('a kernel of the file\'s own', { skip }, () => {
     }
     const one = (k, use) => `import { Validator } from 'ata-validator'\nconst v = new Validator(${JSON.stringify(k === 'product' ? PRODUCT : SCHEMAS[k])})\n${use}\n`
     const gz = (t) => zlib.gzipSync(t, { level: 9 }).length
-    const rows = []
+    const rows = []; let planned = 0
     for (const k of [...names, 'product']) for (const use of ['console.log(v.isValidObject(globalThis.x))', 'const r = v.validate(globalThis.x); console.log(r.errors.map((e) => e.instancePath + e.message))']) {
       const auto = await page(one(k, use), {}); const speed = await page(one(k, use), { prefer: 'speed' }); const bytes = await page(one(k, use), { prefer: 'bytes' })
-      assert.equal(auto, speed, 'a build that did not ask for bytes is unchanged')
+      // Where the default differs from 'speed' the page had table plans.
+      if (auto !== speed) { assert.ok(use.includes('errors') && gz(auto) < gz(speed) * 0.75, `${k}: ${gz(auto)} against ${gz(speed)}`); planned++ }
       assert.ok(gz(bytes) <= gz(auto), `${k}: ${gz(bytes)} against ${gz(auto)}`)
-      rows.push([k, use.includes('errors') ? 'errors' : 'verdict', gz(auto), gz(bytes)])
+      rows.push([k, use.includes('errors') ? 'errors' : 'verdict', gz(speed), gz(auto), gz(bytes)])
     }
     console.log(JSON.stringify(rows))
-    for (const r of rows.filter((x) => x[0] === 'product')) assert.ok(r[3] < r[2] * 0.75, JSON.stringify(rows))
+    assert.ok(planned > 0, 'a page had table plans')
+    assert.ok(planned < rows.length, 'and others kept their written module')
+    for (const r of rows) assert.ok(r[4] <= r[2] && r[4] <= r[3], JSON.stringify(rows))
+    assert.ok(rows.some((r) => r[1] === 'verdict' && r[4] < r[3] * 0.75), JSON.stringify(rows))
   })
 })

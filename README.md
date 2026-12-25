@@ -1352,35 +1352,39 @@ server keeps written modules; `prefer: 'bytes'` takes it on every target,
 forms stay on what the build wrote before: on pages of one to five sign-in,
 contact, address and profile forms (esbuild, minified, gzip level 9) the build
 kept its written modules or plans on every page, where the nodes form would
-have been 3,092 to 3,523 bytes against 1,268 to 2,671. Five forms with more
-fields, number bounds, patterns and formats took it: 4,045 against 5,493
-bytes (`test/nodes-form.test.js`). A server that wants the form for a whole set
+have been 3,092 to 3,523 bytes against 1,268 to 2,671. A server that wants the form for a whole set
 of schemas, kernel written for those schemas alone, uses `ata build --mode
 nodes` of ata-validator.
 
-#### `prefer: 'bytes'`, a kernel of the file's own
+#### The direct form
 
-With `prefer: 'bytes'` a file may also carry the kernel itself, holding only the
-checks its own schemas use, so a page with one or two larger schemas does not
-pay for the shared kernel. A validator asked for its verdict alone
-(`isValidObject()`, or `validate()` read through `valid`) then has no error text
-on the page either. It needs an ata-validator later than 2.0.0-rc.3; with an
-older one the build writes what it wrote before.
+A validator can also be written as one function for each object of the schema,
+with the checks of a text, a number and a list written once and called. It
+answers as the runtime does, with each error's `instancePath` and `message`; a
+validator asked for its verdict alone (`isValidObject()`, or `validate()` read
+through `valid`) has no error text on the page. It needs an ata-validator later
+than 2.0.0-rc.3.
 
-A product schema of eleven fields with nested lists and a `Date` check
-(Rolldown, minified, gzip level 9):
+By default a page takes it in place of table plans, where it is both smaller and
+faster. With `prefer: 'bytes'` a page also takes it in place of written modules
+wherever it is smaller, which costs some time on each check. `prefer: 'speed'`
+never takes it. The build compares the forms for the files a page loads
+together.
 
-| the page reads | default | `prefer: 'bytes'` |
-|---|---|---|
-| the verdict | 1,608 B | 1,098 B |
-| the verdict, `instancePath` and `message` | 4,191 B | 1,783 B |
+Pages of one schema (esbuild, minified, gzip level 9; medians of 5 processes,
+Node 24, Apple M4 Pro; a valid document):
 
-A valid document of that schema takes 1.6 µs in this form where only the
-verdict is read, against 0.09 µs in the written module. With the errors read it
-takes 1.6 µs against 2.6 (Node 24, Apple M4 Pro). For a verdict alone the
-option is for pages that check a form now and then, not for a server. A sign-in
-form is smaller as a written module, and stays one: the build compares both for
-the files a page loads together and takes the smaller.
+| schema, what the page reads | before | default | `prefer: 'bytes'` |
+|---|---|---|---|
+| product with lists, errors | 3,904 B, 872 ns | 1,207 B, 61 ns | 1,207 B, 61 ns |
+| 30 fields, errors | 1,777 B, 2,406 ns | 1,265 B, 77 ns | 1,265 B, 78 ns |
+| address, errors | 1,324 B, 15 ns | 1,324 B, 15 ns | 896 B, 65 ns |
+| product with lists, verdict | 945 B, 29 ns | 945 B, 29 ns | 686 B, 49 ns |
+
+A schema the form does not cover (an `errorMessage`, a default to fill, a
+`multipleOf`, a reference cycle whose errors are read) is written as before, or
+under `prefer: 'bytes'` as nodes with their kernel in the file, which takes
+about ten times longer.
 
 ## How it works
 
