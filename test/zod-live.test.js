@@ -221,6 +221,40 @@ export function resolver() { const schema = useDelete('A@b.co'); return zodResol
       assert.equal(code, null, fn); assert.ok(why, fn)
     }
   })
+  it('a text of the component a field has to hold', async () => {
+    const code = await same(`${HEAD}export function resolver(props = { confirm: 'ab', other: 'x' }) {
+  const { t } = useT()
+  const sure = `+'`${props.confirm}`'+`.toLowerCase()
+  const schema = z.object({
+    name: z.string().trim().min(1, t('name')).includes(sure, { message: `+'`Type "${sure}" ${MAX}`'+` }),
+    b: z.string().includes(props.other).includes('b'), c: z.string().includes(LETTER, `+'`no ${LETTER}`'+`).max(4, `+'`${props.other} long`'+`),
+  })
+  return zodResolver(schema)
+}
+const LETTER = 'c'
+const MAX = 3
+`, { name: 'ab', b: 'xb', c: 'c' }, false, ['xab', 'AB', 'a', ' ab ', '.b'].flatMap((name) => ['bx', 'b', 'x'].map((b) => ({ name, b, c: 'abcde' }))))
+    assert.match(code, /__ataM\[\d\]\)/)
+  })
+  it('a call that chooses between two schemas, and an enum of texts', async () => {
+    const CHOICE = `${HEAD}import { usePassword } from './rules/password'
+export enum Copy { ONE = 'one', 'all of' = 'all' }
+const one = z.object({ a: z.string().min(1), kind: z.enum(Copy) })
+const two = one.extend({ b: z.literal(Copy.ONE) })
+const pick = (edit: boolean) => zodResolver(edit ? two : one)
+export function resolver() { useT(); return pick(EDIT) }
+export const first = Copy.ONE
+`
+    for (const edit of ['true', 'false']) {
+      const code = await same(CHOICE.replace('EDIT', edit), { a: 'x', kind: 'one', b: 'one' }, false, [{ a: 'x', kind: 'all', b: 'all' }, { a: 'x', kind: 'ONE' }])
+      assert.match(code, /\(edit \? __ataZodResolver\(.*: __ataZodResolver\(/)
+    }
+    assert.equal(compile(CHOICE.replace('EDIT', 'true').replace('z.literal(Copy.ONE)', 'z.date()')).code, null)
+    assert.equal(compile(CHOICE.replace('EDIT', 'true').replace("ONE = 'one'", 'ONE = 1')).code, null)
+    assert.equal(compile(CHOICE.replace('EDIT', 'true') + 'export const parse = (v: unknown) => two.safeParse(v)\n').code, null)
+    // The name is something else where the schema is made.
+    assert.equal(compile(`${HEAD}enum Copy { ONE = 'one' }\nexport function resolver(Copy: any) { const s = z.object({ a: z.enum(Copy) }); return zodResolver(s) }\nexport const x = Copy.ONE\n`).code, null)
+  })
   it('a name the file declares twice is not taken for the one at its top', () => {
     const top = `const limit = Number(String(3))\nconst check = (v: string) => v.length > limit\nconst report = (v: string, ctx: any) => { if (v.length > limit) ctx.addIssue({ code: 'custom', message: 'x' }) }\n`
     for (const rule of ['refine((v) => v !== name && check(v))', 'refine(check)', 'superRefine(report)']) {

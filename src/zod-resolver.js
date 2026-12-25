@@ -359,6 +359,20 @@ export function planZod (schema, opts = {}) {
         if (!before && d.check === 'max_length') len.push([1, d.maximum, rank, 'too_big', ...origins(d.maximum + 1, (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')])
         if (!before && d.check === 'length_equals') { if (d.length >= 1) len.push([0, d.length, rank, 'too_small', ...origins(d.length - 1, (i) => i.code === 'too_small' && i.exact === true, 'length')]); len.push([1, d.length, rank, 'too_big', ...origins(d.length + 1, (i) => i.code === 'too_big' && i.exact === true, 'length')]) }
         if (d.check === 'custom') { refine(d, rank, ip, def, c); return }
+        // includes() of a text the page gives.
+        if (d.check === 'string_format' && d.format === 'includes' && d.includes instanceof String) {
+          if (d.position !== undefined) no('includes() with a position and a text the page gives is not carried')
+          const { i } = d.includes; const has = String(d.includes)
+          // zod's own message holds the text. For the page (`texts`) it is asked
+          // with a mark in its place, which liveText writes as the text.
+          const held = d.includes
+          if (opts.texts) d.includes = Object.assign(new String(`__ata text ${i}__`), { i }) // eslint-disable-line no-new-wrappers
+          let code; let message
+          try { [code, message] = one(node, '', (x) => x.code === 'invalid_format' && x.includes === d.includes, 'includes') } finally { d.includes = held }
+          asked.push(null)
+          refines.push([ip, rank, fns.push(Object.assign((v) => v.includes(has), { page: true, toString: () => `(v) => v.includes(__ataM[${i}])` })) - 1, message, '', d.abort ? 1 : 0, code])
+          return
+        }
         if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, checks.slice(rank + 1).every((x) => x._zod.def.check === 'custom')); return }
         if (d.check === 'min_length') { if (d.minimum < 1) return; atLeast(c, d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
         else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); atMost(c, d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
@@ -369,7 +383,7 @@ export function planZod (schema, opts = {}) {
         } else if (d.check === 'string_format' && patternRefusal(c, d) === null) {
           const bad = ['', ' ', '\u0000', 'x', '@', '0', 'A', '~', 'a b'].find((s) => !d.pattern.test(s))
           if (bad === undefined) no('a pattern no probe breaks')
-          put('pattern', d.pattern.source, [rank, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === d.format && (i.pattern === undefined || i.pattern === String(d.pattern)), 'format')])
+          put('pattern', d.pattern.source, [rank, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === d.format && !(i.includes instanceof String) && (i.pattern === undefined || i.pattern === String(d.pattern)), 'format')])
         } else no(d.check === 'string_format' ? patternRefusal(c, d) : d.check === 'custom' ? 'refine() is not carried' : `the string check ${d.check} is not carried`)
       })
     } else if (def.type === 'number') {
@@ -878,6 +892,14 @@ export function readZodFile (ast, needResolver = true) {
   // `import * as x`: the name, and the module it stands for.
   const spaces = new Map()
   const one = (stmt, decl, exported) => {
+    // An enum of texts is an object of them that nothing changes.
+    if (decl.type === 'TSEnumDeclaration') {
+      const name = decl.id.name
+      if (consts.has(name) || decl.declare) twice.add(name)
+      consts.set(name, { stmt, init: decl, exported })
+      if (exported) exports.set(name, name)
+      return
+    }
     if (decl.type === 'FunctionDeclaration' && decl.id) {
       consts.set(decl.id.name, { stmt, init: decl, exported })
       if (exported) exports.set(decl.id.name, decl.id.name)
@@ -888,6 +910,7 @@ export function readZodFile (ast, needResolver = true) {
     consts.set(name, { stmt, init: decl.declarations[0].init, exported })
     if (exported) exports.set(name, name)
   }
+  const twice = new Set()
   for (const st of ast.program.body) {
     const d = (st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration') && st.declaration ? st.declaration : st
     if (d.type === 'ImportDeclaration' && d.importKind !== 'type') for (const sp of d.specifiers) { if (sp.importKind !== 'type') bound.add(sp.local.name) } else if (d.type === 'VariableDeclaration') { for (const x of d.declarations) walk(x.id, (n) => { if (n.type === 'Identifier') bound.add(n.name) }) } else if (d.id && d.id.name && !d.type.startsWith('TS')) bound.add(d.id.name)
@@ -903,7 +926,7 @@ export function readZodFile (ast, needResolver = true) {
         const kind = sp.type === 'ImportNamespaceSpecifier' ? 'namespace' : sp.type === 'ImportDefaultSpecifier' ? 'default' : sp.importKind !== 'type' && (sp.imported.name || sp.imported.value) === 'z' ? 'named' : null
         if (kind) zod = { stmt, local: sp.local.name, kind, source: stmt.source.value }
       }
-    } else if (stmt.type === 'VariableDeclaration' || stmt.type === 'FunctionDeclaration') one(stmt, stmt, false)
+    } else if (stmt.type === 'VariableDeclaration' || stmt.type === 'FunctionDeclaration' || stmt.type === 'TSEnumDeclaration') one(stmt, stmt, false)
     else if (stmt.type === 'ExportNamedDeclaration' && stmt.exportKind !== 'type') {
       if (stmt.declaration) one(stmt, stmt.declaration, true)
       else if (!stmt.source) { for (const sp of stmt.specifiers) if (sp.type === 'ExportSpecifier' && sp.exportKind !== 'type' && sp.local.type === 'Identifier') { exports.set(sp.exported.name || sp.exported.value, sp.local.name); const c = consts.get(sp.local.name); if (c) c.exported = true } }
@@ -922,7 +945,7 @@ export function readZodFile (ast, needResolver = true) {
   })
   // Names the file writes to after they are declared: a copy of one could
   // hold another value than the original.
-  const written = new Set()
+  const written = new Set(twice)
   const rootOf = (n) => { while (n && (n.type === 'MemberExpression' || n.type === 'TSNonNullExpression' || n.type === 'TSAsExpression')) n = n.type === 'MemberExpression' ? n.object : n.expression; return n && n.type === 'Identifier' ? n.name : null }
   const target = (n) => {
     if (!n) return
@@ -1058,7 +1081,7 @@ function pieceOf (call, info, ctx, live, out, fail) {
   ctx.zods.push({ file: mod.file, source: its.zod.source, kind: its.zod.kind, local: its.zod.local })
   const sub = schemaSource(made, its, code, true, out, { ...ctx, file: mod.file, depth: ctx.depth + 1, whole: null, declared }, mine)
   if (!sub) return false
-  if (sub.names.some((n) => declared.get(n) !== 1)) return no('reads a name its module declares more than once')
+  if (sub.names.some((n) => declared.get(n) !== 1) || sub.enums.some((n) => declared.has(n))) return no('reads a name its module declares more than once')
 
   // What goes to the page: `parts`, functions and constants of that module by
   // their names there, and the names it imports.
@@ -1128,6 +1151,7 @@ function pieceOf (call, info, ctx, live, out, fail) {
   }
   const body = part(fn, made, mine.filter(Boolean))
   if (body === false) return false
+  for (const g of mine.texts || []) (live.texts = live.texts || new Set()).add(g)
   for (const g of mine.given || []) (live.given = live.given || new Set()).add(g)
   const write = (n) => {
     // A hook keeps a hook's name: React's compiler goes by it.
@@ -1412,8 +1436,17 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     let ok = true
     const visitNode = (n, up) => {
       if (!ok) return false
-      if (live && n.type === 'CallExpression' && saysMessage(n, up)) {
+      if (live && (n.type === 'CallExpression' ? saysMessage(n, up) : n.type === 'TemplateLiteral' && n.expressions.length > 0 && messageAt(up) && !tryStatic(n, cuts, own))) {
         cuts.push([n.start, n.end, `__ataH(${(live.base || 0) + live.push(n) - 1})`])
+        return false
+      }
+      if (cuts.done === n) { cuts.done = null; return false }
+      // `includes(confirmText)`: a text of the component.
+      if (live && up && up[1] === 'arguments' && up[0].type === 'CallExpression' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && up[0].callee.property.name === 'includes' && /^(?:Identifier|MemberExpression|TemplateLiteral)$/.test(n.type)) {
+        if (tryStatic(n, cuts, own)) { cuts.done = null; return false }
+        const at = (live.base || 0) + live.length
+        live.given = (live.given || new Set()).add(at); live.texts = (live.texts || new Set()).add(at)
+        cuts.push([n.start, n.end, `__ataH(${at})`]); live.push(n)
         return false
       }
       if (live && piece(n, up, cuts, own, live)) return false
@@ -1493,6 +1526,23 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     ;(live.pieces = live.pieces || []).push(hit)
     return true
   }
+  // Reads a part as it stands, or leaves everything as it was.
+  const tryStatic = (n, cuts, own) => {
+    const had = [order.length, new Set(seen), helpers.names.length, helpers.imports.length, ctx ? ctx.zods.length : 0, out.why]
+    const tried = []
+    if (readable(n, tried, own)) { cuts.push(...tried); cuts.done = n; return true }
+    order.length = had[0]; seen.clear(); for (const x of had[1]) seen.add(x)
+    helpers.names.length = had[2]; helpers.imports.length = had[3]; if (ctx) ctx.zods.length = had[4]
+    if (had[5] === undefined) delete out.why; else out.why = had[5]
+    return false
+  }
+  // Where a method of zod's takes its message: under `message` or `error` of
+  // an object, or as an argument after the first.
+  const messageAt = (up) => {
+    if (!up) return false
+    if (up[1] === 'value' && up[0].type === 'ObjectProperty' && !up[0].computed && /^(?:message|error)$/.test(up[0].key.name || up[0].key.value)) return !!up[2] && up[2][0].type === 'ObjectExpression' && !!up[2][2] && up[2][2][0].type === 'CallExpression' && up[2][2][1] === 'arguments'
+    return up[0].type === 'CallExpression' && up[1] === 'arguments'
+  }
   // A call that is neither zod's nor a function the schema is made by, where
   // a method of zod's takes its message.
   const saysMessage = (n, up) => {
@@ -1528,7 +1578,13 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     if (/^(?:Array|Object)Expression$/.test(uncast(c.init).type) && !frozen(c.init) && (info.handed.has(nm) || (c.exported && changedElsewhere(nm)))) return fail(`the schema uses \`${nm}\`, a list or an object other code could change; written \`as const\` it can be read`)
     // In the file of the call an exported constant has readers the build
     // does not see, so it cannot be taken out and is not read.
-    if (c.exported && !exportedToo) return fail(`\`${nm}\` is exported, so other files may read it and it cannot leave this one`)
+    if (c.exported && !exportedToo && c.init.type !== 'TSEnumDeclaration') return fail(`\`${nm}\` is exported, so other files may read it and it cannot leave this one`)
+    if (c.init.type === 'TSEnumDeclaration') {
+      const members = c.init.members || c.init.body.members
+      if (!members.every((m) => m.initializer && m.initializer.type === 'StringLiteral')) return fail(`the schema uses \`${nm}\`, an enum of more than texts`)
+      order.push({ name: nm, stays: true, text: `const ${nm} = {${members.map((m) => `${JSON.stringify(m.id.name || m.id.value)}: ${JSON.stringify(m.initializer.value)}`).join(', ')}};\n` })
+      return true
+    }
     const text = textOf(c.init)
     if (text === null) return false
     order.push({ name: nm, text: `const ${nm} = ${text};\n` })
@@ -1538,7 +1594,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
   let last
   if (typeof name === 'string') { if (!visit(name)) return null; last = `return ${name};` } else { const cuts = []; const text = live ? (readable(name, cuts, undefined, live) ? edited(name, code, cuts) : null) : textOf(name); if (text === null) return null; last = `return (${text});` }
   // `copied`: what the refines read of this file, which stays where it is.
-  return { names: order.filter((o) => !o.imp).map((o) => o.name), copied: [...helpers.names, ...helpers.imports.map((x) => x.name)], imports: [...order.filter((o) => o.imp).map((o) => ({ name: o.name, stmt: o.imp.stmt, sp: o.imp.sp })), ...helpers.imports.filter((x) => !order.some((o) => o.name === x.name))], text: order.map((o) => o.text).join('') + last }
+  return { names: order.filter((o) => !o.imp && !o.stays).map((o) => o.name), enums: order.filter((o) => o.stays).map((o) => o.name), copied: [...helpers.names, ...helpers.imports.map((x) => x.name)], imports: [...order.filter((o) => o.imp).map((o) => ({ name: o.name, stmt: o.imp.stmt, sp: o.imp.sp })), ...helpers.imports.filter((x) => !order.some((o) => o.name === x.name))], text: order.map((o) => o.text).join('') + last }
 }
 
 // The source of what a module exports under `exported`, as the body of a
@@ -1684,12 +1740,14 @@ export function liveSchema (arg, info, ast, declared, foreign = false) {
 // else, in part of a text, or not at all is refused.
 // A function the page gives, for the build: its text reads the list.
 export const givenFn = (i) => Object.assign(() => true, { given: i, toString: () => `__ataM[${i}]` })
+// A text the page gives, for the build: one some of its values hold.
+export const givenText = (i) => Object.assign(new String('a'), { i }) // eslint-disable-line no-new-wrappers
 export const MARK = (i) => `__ata message ${i}__`
 const MARKED = /^__ata message (\d+)__$/
 // `given`: which of the list are not messages but functions.
 export function liveText (count, planOf, given = new Set()) {
   const refuse = () => no('a value a call gives the schema is more than a message')
-  const lit = (v) => v === undefined ? 'void 0' : JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
+  const lit = (v) => v === undefined ? 'void 0' : JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029').replace(/__ata text (\d+)__/g, '" + __ataM[$1] + "')
   const marked = planOf(MARK); const none = planOf(() => undefined)
   const each = Array.from({ length: count }, (_, i) => [undefined, ''].map((v) => planOf((k) => k === i ? v : MARK(k))))
   const same = (p) => JSON.stringify([p.json, p.rewrites, p.strict, p.kinds, p.fns ? p.fns.map(String) : null, shape(p.table), shape(p.paths), shape(p.refines)])

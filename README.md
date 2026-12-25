@@ -573,7 +573,13 @@ expression alone becomes the list of messages, `[t('validEmail'), t('tooShort')]
 and the compiled check reads them from there. A change of language reaches the
 form as before. A message is a call given as a rule's message or under `message`
 or `error`. An empty or missing text says what zod says in its place, which the
-build asks the application's zod for each message.
+build asks the application's zod for each message. A message may also be a template that
+reads the component (`Type "${name}" to confirm`), and so may the text a field has
+to hold (`z.string().includes(name)`).
+
+A call that chooses, `zodResolver(edit ? updateSchema : createSchema)`, is compiled
+where both schemas are, each made of constants. A TypeScript `enum` of texts is read
+as the object it is (`z.enum(Role)`).
 
 The build follows the resolver's argument back through constants, a function of
 the same file with one `return`, and React's `useMemo`, each used for nothing
