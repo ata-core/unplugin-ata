@@ -24,8 +24,8 @@ describe('scan', () => {
     await fs.writeFile(path.join(dir, 'lib', 'schemas.ts'), "import { z } from 'zod'\nexport const loginSchema = z.object({ email: z.email('Enter a valid email'), password: z.string().min(6) })\n")
     await fs.writeFile(path.join(dir, 'app', 'good.js'), `${HEAD}const formSchema = z.object({ name: z.string().trim().min(2, 'Too short'), role: z.enum(['a', 'b']) })\nexport const r = zodResolver(formSchema)\n`)
     await fs.writeFile(path.join(dir, 'app', 'mixed.ts'), `${HEAD}import { loginSchema } from '../lib/schemas'
-const limit = Number(process.env.LIMIT || 8)
-const passwords = z.object({ password: z.string().min(8), confirm: z.string() }).refine((v) => v.password.length >= limit)
+let limit = (text: string) => text.length >= 8; limit = (text) => text.length > 9
+const passwords = z.object({ password: z.string().min(8), confirm: z.string() }).refine((v) => limit(v.password))
 const tags = z.object({ profile: z.object({ tags: z.array(z.union([z.string(), z.number()])).min(1) }) })
 const site = z.object({ site: z.string().url().max(200) })
 export const make = (min: number) => { const schema = z.object({ name: z.string().min(min) }); return zodResolver(schema) }
@@ -45,7 +45,7 @@ export const e = zodResolver(loginSchema, undefined, { raw: true })
     assert.equal(r.zod.kept.length, 6)
     for (const k of r.zod.kept) assert.equal(k.file, path.join('app', 'mixed.ts'))
     assert.match(reasons['schema@8'], /the schema uses `min`, which is not zod, a constant of the file or a constant imported by name/)
-    assert.match(reasons['passwords@9'], /a refine reads `limit` from outside its own argument/)
+    assert.match(reasons['passwords@9'], /a refine reads `limit`, which its module changes/)
     assert.match(reasons['tags@10'], /a union inside an array is not carried/)
     assert.match(reasons['site@11'], /site: a check other than refine\(\) written after url\(\) is not carried/)
     assert.match(reasons['loginSchema@13'], /passes options/)

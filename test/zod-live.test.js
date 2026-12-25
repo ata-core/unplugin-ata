@@ -63,12 +63,12 @@ describe('a schema made on the page for its messages', () => {
     return import(pathToFileURL(path.join(at, 'o.mjs')).href)
   }
   const options = { fields: {}, shouldUseNativeValidation: false }
-  const same = async (src, base) => {
+  const same = async (src, base, says = true, more = []) => {
     const { code, why } = compile(src)
     assert.ok(code, why)
     assert.ok(!/from 'zod'|hookform.resolvers.zod/.test(code), code.split('\n').filter((l) => /zod'/.test(l)).join('\n'))
     const [zod, ours] = [await load(src), await load(code)]
-    const docs = [base, {}]
+    const docs = [base, {}, ...more]
     for (const k of Object.keys(base)) for (const v of POOL) docs.push({ ...base, [k]: v })
     for (let i = 0; i < 80; i++) docs.push(Object.fromEntries(Object.keys(base).map((k, j) => [k, POOL[(i * (j + 3) + j * j) % POOL.length]])))
     let refused = 0
@@ -82,6 +82,7 @@ describe('a schema made on the page for its messages', () => {
       }
     }
     assert.ok(refused > 50)
+    if (!says) return code
     // Another language: the resolver of the next render says it.
     const wrong = Object.fromEntries(Object.keys(base).map((k) => [k, 'zz'])); const seen = []
     for (const lang of ['en', 'tr']) { globalThis.__say = (k) => lang + k; seen.push(JSON.stringify((await ours.resolver()(wrong, undefined, options)).errors)) }
@@ -117,11 +118,59 @@ describe('a schema made on the page for its messages', () => {
     // A function of the file may give zod a function to call for the message.
     left(INLINE.replace("t('three')", "{ error: errorFor('three') }") + 'const errorFor = (k) => () => k\n', /./)
     left(INLINE.replace("t('three')", "{ error: useT('three') }"), /./)
-    // A refine that reads the component, and a hook of another module.
-    left(INLINE.replace("v !== 'abc'", 'v !== t.name'), /reads `t` from outside/)
+    // A hook of another module.
     left(LOGIN.replace('z.string().optional()', 'useRule()').replace('import { useT }', 'import { useRule, useT }'), /./)
   })
 
+  it('a refine that reads a value of the component stays where it is written', async () => {
+    const CONFIRM = `${HEAD}const useDelete = (email: string) => {
+  const { t } = useT()
+  return z.object({
+    email: z.email().refine((v) => v.toLowerCase() === email.toLowerCase(), { message: t('match') }),
+    note: z.string().min(1, t('note')).refine((v: string) => { if (v === 'x') return false; return !v.includes(email as string) }),
+    site: z.url().refine((v) => v !== email && v.startsWith('https:')),
+  }).refine((d) => d.note !== d.email || d.note === email, { path: ['note'], error: t('same') })
+}
+export function resolver() { const schema = useDelete('A@b.co'); return zodResolver(schema) }
+`
+    const code = await same(CONFIRM, { email: 'a@b.co', note: 'ab', site: ' https://a.b/ ' })
+    assert.match(code, /=> v\.toLowerCase\(\) === email\.toLowerCase\(\)/)
+  })
+  const EVENT = `z.object({
+    name: z.string().min(1).max(255), max: z.string().optional(), kind: z.enum(['', 'here', 'link']), at: z.string().optional(), url: z.url(),
+    tags: z.array(z.string()).superRefine((l, c) => { l.forEach((x: string, i) => { if (x === 'a') c.addIssue({ code: 'custom', path: [i], message: 'tag ' + i }) }) }),
+  }).superRefine((data, ctx) => {
+    if (data.max) { const n = Number(data.max); if (!Number.isInteger(n) || n <= 0) ctx.addIssue({ path: ['max'], code: 'custom', message: SAY('max') }) }
+    if (data.kind === 'here') { if (!data.at?.trim()) { ctx.addIssue({ path: ['at'], code: 'custom', message: SAY('at') }); return } } else if (data.kind === 'link') {
+      try { new URL(data.at as string) } catch { ctx.addIssue({ path: ['at', 'x/y'], message: SAY('url') }); ctx.addIssue({ code: 'custom', message: SAY('whole') }) }
+    }
+  })`
+  const EVENT_DOC = { name: 'n', max: '3', kind: 'x', at: 'q', url: ' https://a.b ', tags: ['b'] }
+  const superDocs = [['here', '', 'x'], ['here', 'a', '1'], ['link', 'x', '-1'], ['link', 'https://a.b', '0'], ['', undefined, '']].flatMap(([kind, at, max]) => [['a', 'b', 'a'], ['b'], [1, 'a'], 'x'].flatMap((tags) => ['https://a.b', 'zz', undefined].map((url) => ({ name: 'n', max, kind, at, url, tags }))))
+  it('superRefine reports its issues where zod puts them', async () => {
+    await same(`${HEAD}const useEvent = () => { const { t } = useT(); return ${EVENT.replaceAll('SAY', 't')} }\nexport function resolver() { const schema = useEvent(); return zodResolver(schema) }\n`, EVENT_DOC, false, superDocs)
+    await same(`${HEAD}const SAY = (k: string) => k === 'whole' ? '' : 'say ' + k\nconst schema = ${EVENT}\nexport function resolver() { useT(); return zodResolver(schema) }\n`, EVENT_DOC, false, superDocs)
+    await same(`${HEAD}const schema = z.object({ u: z.url().superRefine((v, ctx) => { if (v.length > 9) ctx.addIssue(v) }).or(z.literal('')), b: z.string() })\nexport function resolver() { useT(); return zodResolver(schema) }\n`.replace('ctx.addIssue(v)', "ctx.addIssue({ message: v })"), { u: ' https://a.bc ', b: 'x' }, false, [{ u: ' https://a.bcdef\t ', b: 'x' }, { u: 'https:/ab', b: 'x' }])
+  })
+  it('a superRefine that does more with its context keeps zod', () => {
+    for (const body of ["ctx.addIssue({ code: 'custom', message: 'x', fatal: true })", "ctx.addIssue({ code: 'too_small', minimum: 1 })", 'ctx.issues.push({})', "ctx.addIssue('x')", 'report(ctx)', 'const c = ctx', 'return v === name', "Promise.resolve().then(async () => ctx.addIssue({ message: 'x' }))", 'ctx.addIssue({ ...v })', "ctx['addIssue']({ message: 'x' })"]) {
+      const { code, why } = compile(`${HEAD}export function resolver(name: string, report: any) { const { t } = useT(); return zodResolver(z.object({ a: z.string().min(1, t('a')).superRefine((v: any, ctx) => { ${body} }) })) }\n`)
+      assert.equal(code, null, body); assert.match(why, /superRefine/, body)
+    }
+    for (const fn of ["async (v, ctx) => { ctx.addIssue({ message: 'x' }) }", "(v, ctx) => ctx.addIssue({ message: 'x' })", "(v, { addIssue }) => { addIssue({ message: 'x' }) }"]) assert.equal(compile(`${HEAD}export function resolver() { const { t } = useT(); return zodResolver(z.object({ a: z.string().superRefine(${fn}) })) }\n`).code, null, fn)
+  })
+  it('a function that could give a promise keeps zod', () => {
+    for (const fn of ['(v) => check(v)', 'async (v) => v === name', '(v) => v !== name && check(v)', '(v) => { if (v) return name; return check(v) }', '(v) => v ? check(v) : true', '(v) => name || v === \'a\'', 'function* (v) { yield name }', 'check']) {
+      const { code, why } = compile(`${HEAD}export function resolver(name: string, check: any) { const { t } = useT(); return zodResolver(z.object({ a: z.string().refine(${fn}, t('a')) })) }\n`)
+      assert.equal(code, null, fn); assert.ok(why, fn)
+    }
+  })
+  it('a field none of the build\'s values passes is held to zod with written answers', async () => {
+    await same(`${HEAD}const sum = (k: string) => { let n = 0; for (const c of k) n += c.charCodeAt(0); return n }
+const key = (k: string) => { const p = k.split('-'); return p.length === 3 && sum(p[0]) === +p[2] }
+export function resolver() { useT(); return zodResolver(z.object({ key: z.string().trim().min(1).refine(key, { error: 'Invalid key' }), b: z.string() })) }
+`, { key: 'ab-x-195', b: 'a' }, false)
+  })
   it('text piped into a second string schema', () => {
     const check = (s) => { const p = planZod(s); const v = new ata.Validator(p.json, { richErrors: false }); assert.equal(selfCheck(s, p, (d) => v.validate(d)), null) }
     check(z.object({ a: z.string().trim().pipe(z.email('M')), b: z.string().toLowerCase().pipe(z.string().min(3).max(5)).optional() }))

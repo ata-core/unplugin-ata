@@ -70,7 +70,7 @@ describe('zod stays on the page: the call is left as written', () => {
   })
 
   it('a registry that reaches a form the build keeps: the form under it is named', async () => {
-    const kept = `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nconst schema = z.object({ file: z.string().refine((v) => v.endsWith(suffix())) })\nconst suffix = () => '.csv'\nexport const addImport = zodResolver(schema)\n`
+    const kept = `import { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\nconst schema = z.object({ file: z.string().transform((v) => v + suffix()) })\nconst suffix = () => '.csv'\nexport const addImport = zodResolver(schema)\n`
     const r = await build({
       'modals/edit.tsx': FORM(`import { modals } from './index'\nexport const open = (name: string) => modals[name]\n`),
       'modals/index.tsx': `import { addImport } from './add-import'\nexport const modals: Record<string, unknown> = { addImport }\n`,

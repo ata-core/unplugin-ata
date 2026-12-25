@@ -201,6 +201,15 @@ const __ataZRefine = (issues, P, R, F, doc) => {
     // zod hands a refine what it has parsed so far: an object or an array as
     // it would be handed back, unknown keys gone.
     const whole = P[r[0]].k || P[r[0]].a
+//<issues>
+    // superRefine() reports by itself, and nothing it says stops the node.
+    if (r[4] === 0) {
+      const key = __ataZKey(P, ip)
+      if (whole) key.push(Infinity)
+      F[r[2]](whole ? __ataZStrip(P, r[0], v) : v, { addIssue: (i) => { issues.push([key, r[1], ip + (i.path || []).map((s) => '/' + __ataZEsc(String(s))).join(''), 'custom', i.message || 'Invalid input', 0, ip, 0]) } })
+      continue
+    }
+//</issues>
     if (F[r[2]](whole ? __ataZStrip(P, r[0], v) : v)) continue
     const key = __ataZKey(P, ip)
     if (whole) key.push(Infinity)

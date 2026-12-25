@@ -513,6 +513,14 @@ module that one imports by name, is copied beside it: functions, and constants
 made of literals, patterns, lists, objects and sets. A list or an object other
 code could change is refused unless it is written `as const`, and so are a
 `let`, a call such as `Date.now()` and a pattern with the `g` or `y` flag. A
+`refine` written in the file of the call that reads something else, a prop or a
+value of the component (`(v) => v === projectName`), stays where it is written
+and the compiled form calls it there. The build cannot run such a function: it
+is taken only where what it returns is plainly no promise (a comparison, `!`,
+`&&` and `||` of those, `includes`), and the build checks that it is called
+for the same values, in the same order, as zod calls it. `superRefine` is
+carried in a form where its function does nothing with its context but
+`ctx.addIssue({ code: 'custom', message, path })`. A
 schema may be made by a function of the project that returns it
 (`const file = (kind) => z.object({ kind: z.literal(kind) })`). Not carried, so the call stays as
 written and zod stays on that page: a discriminated union, a union inside an array, under
@@ -520,7 +528,7 @@ a `refine` of the object around it or read through `safeParse`, a check written 
 `nullable()` or `default()`, a default the field would refuse or rewrite, a
 default inside an array's items, `catch`, `prefault`, `url()` with
 `hostname`, `protocol` or `normalize` or with a check other than `refine` after
-it, a `refine` that reads anything else from outside, an async one, `superRefine`,
+it, an async `refine`, any other `superRefine` (`fatal`, another `code`), one read through `safeParse`,
 `transform`, `coerce` on anything but a number, a
 rewrite such as `trim` between two checks, an object with a catchall of
 its own (`.catchall(z.string())`), a strict object whose
@@ -571,7 +579,7 @@ The build follows the resolver's argument back through constants, a function of
 the same file with one `return`, and React's `useMemo`, each used for nothing
 else. Not carried: a hook or a function imported from another module, one that is
 exported, a schema chosen by an `if`, a message from a function of the file or an
-imported one that is not called `t` or `translate` (it could give zod a function), a `refine` that reads a prop, a message that
+imported one that is not called `t` or `translate` (it could give zod a function), a message that
 is not a call (`messages.short`), and a call that gives anything but a message
 (`min(minimum())`). `z.string()` with only rewrites, piped into a second string
 schema as above, is carried; any other `pipe` is not.

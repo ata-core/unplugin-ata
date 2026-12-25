@@ -71,7 +71,7 @@ import { closesOver } from './zod.js'
 import { keywordsFor, keywordsModule } from './keywords.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
-import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, MARK } from './zod-resolver.js'
+import { ZOD_RESOLVERS, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, schemaSource, usesOf, liveSchema, liveText, givenFn, superFn, MARK } from './zod-resolver.js'
 
 const METHODS = new Set(['validate', 'isValidObject', 'validateJSON', 'isValidJSON'])
 const NOT_STATIC = Symbol('not static')
@@ -2004,7 +2004,7 @@ function rewrite(code, id, ata, options) {
     // file with zod handed to it, from an import of the copy the file itself
     // imports and the build checked against (zodBound). Without that import
     // it is refused: the function would read a name nothing binds.
-    const zodReadsOf = (plan) => new Set(plan.fns.flatMap((fn) => closesOver(String(fn))))
+    const zodReadsOf = (plan) => new Set(plan.fns.flatMap((fn) => fn.given === undefined ? closesOver(String(fn)) : []))
     const zodRefusal = (plan, from) => {
       const reads = zodReadsOf(plan)
       if (reads.size === 0) return null
@@ -2013,7 +2013,7 @@ function rewrite(code, id, ata, options) {
       return null
     }
     // The schema, built here from its source with the application's zod.
-    const build = (from, say) => from.schema ? from.schema : new Function('__ataZ', '__ataH', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z, say)
+    const build = (from, say) => from.schema ? from.schema : new Function('__ataZ', '__ataH', '__ataS', (from.local ? `const ${from.local} = __ataZ;\n` : '') + from.text)(from.z, say, superFn)
     for (const r of zodFile.resolver && wantResolver ? refs : []) {
       if (r.node.name !== zodFile.resolver.local || declared.get(zodFile.resolver.local) !== 1) continue
       const call = r.parent
@@ -2046,8 +2046,10 @@ function rewrite(code, id, ata, options) {
       }
       try {
         const plans = []; let differs = null; let zodNo = null; let not = false
+        const given = (live && live.given) || new Set()
+        const saying = (say) => given.size ? (i) => given.has(i) ? givenFn(i) : say(i) : say
         for (const say of live && live.length ? [MARK, () => '', () => undefined] : [undefined]) {
-          const schema = build(from, say)
+          const schema = build(from, saying(say))
           if (!schema || !schema._zod) { not = true; break }
           plan = planned(schema)
           zodNo = say === MARK && JSON.stringify(plan.json).includes(MARK(0).slice(0, 14)) ? 'a value a call gives the schema is more than a message' : zodRefusal(plan, from)
@@ -2059,7 +2061,7 @@ function rewrite(code, id, ata, options) {
         }
         if (not) { zodKeep(call, 'the schema is not a zod 4 schema'); continue }
         if (zodNo) { zodKeep(call, zodNo); continue }
-        if (plans.length > 1 && differs === null) text = liveText(live.length, (say) => planned(build(from, say)))
+        if (plans.length > 1 && differs === null) text = liveText(live.length, (say) => planned(build(from, saying(say))), given)
         plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
         ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse(plan, made))
@@ -2186,7 +2188,7 @@ function rewrite(code, id, ata, options) {
       // function of the names it reads zod by, given the file's zod.
       const fnsOf = (fns) => `[${fns.map((fn) => {
         const text = fnText(fn)
-        const reads = closesOver(String(fn))
+        const reads = fn.given === undefined ? closesOver(String(fn)) : []
         if (reads.length === 0) return text
         zodBound = true
         return `((${reads.join(', ')}) => ${text})(${reads.map(() => '__ataZod').join(', ')})`

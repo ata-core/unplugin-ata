@@ -74,7 +74,7 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   const ops = OPS.filter((_, i) => rewrites && (!kinds.ops || kinds.ops.has(i)))
   for (const k of OPS) parts[k] = ops.includes(k)
   parts.ops = ops.length > 0; parts.asis = !parts.ops
-  for (const k of ['nulls', 'defaults', 'missing', 'loose', 'unions', 'holes']) parts[k] = kinds[k]
+  for (const k of ['issues', 'nulls', 'defaults', 'missing', 'loose', 'unions', 'holes']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
   // The last rewrite left needs no question: every number in the plans is one of them.
@@ -163,6 +163,13 @@ function typeEntry (node, expected, probes) {
 // `opts.zodNames`: the names zod is bound to in the modules the schema was
 // read from. A refine may read those, and the caller hands it zod under them
 // (src/compile-away.js, zodBound).
+// superRefine() wraps the function it is given, and its check does not say
+// which one that is. The build writes `superRefine(__ataS(fn))`: the function
+// zod then holds names the one behind it when it is asked with PROBE.
+const PROBE = {}; let probed = null
+export const superFn = (fn) => { const w = (v, ctx) => { if (v === PROBE) { probed = w; return } return w.fn(v, ctx) }; w.fn = fn; w.reports = true; return w }
+const superOf = (c) => { probed = null; try { c._zod.check({ value: PROBE, issues: [] }) } catch { return null } return probed }
+
 export function planZod (schema, opts = {}) {
   const table = {}      // schemaPath -> [rank, code, message] | { type entries }
   const paths = {}      // instancePath -> { o: order, u: [code, message] when undefined }
@@ -172,6 +179,8 @@ export function planZod (schema, opts = {}) {
   // refine(): [pattern, rank, function, message, path, stops], in the order
   // zod runs them (a node's children before the node), and the functions.
   const refines = []; const fns = []
+  // Beside each function its check in the schema, and whether it follows url().
+  const asked = []
   // A refine whose path names an index: a resolver joins a path into one
   // name, where 0 and '0' are the same; an issue's path keeps them apart.
   let indexed = false
@@ -185,21 +194,32 @@ export function planZod (schema, opts = {}) {
   // A refine after url() is handed that value where the text is a URL, and
   // the text as it came where it is not.
   const urls = new Set()
-  const AFTER_URL = `(f) => { const url = ${urlCheckText({})}; const value = ${urlValueText({})}; return (v) => f(url(v) ? value(v) : v) }`
-  const afterUrl = (fn) => { const held = new Function(`return (${AFTER_URL})`)()(fn); const text = `(${AFTER_URL})(${fnText(fn)})`; held.toString = () => text; return held }
+  const AFTER_URL = (c) => `(f) => { const url = ${urlCheckText({})}; const value = ${urlValueText({})}; return (v${c}) => f(url(v) ? value(v) : v${c}) }`
+  const afterUrl = (fn, c = '') => { const held = new Function(`return (${AFTER_URL(c)})`)()(fn); const text = `(${AFTER_URL(c)})(${fnText(fn)})`; held.toString = () => text; held.given = fn.given; return held }
   const URL_CHECK = new Function(`return (${urlCheckText({})})`)()
   const url = (d, rank, ip, here, last) => {
     if ('normalize' in d || 'hostname' in d || 'protocol' in d) no('url() with normalize, hostname or protocol is not carried')
     if (!last) no('a check other than refine() written after url() is not carried (url() rewrites the value it passes)')
     urls.add(ip)
     const [code, message] = one(node0(ip), 'not a url', (i) => i.code === 'invalid_format' && i.format === 'url', 'url')
-    refines.push([ip, rank, fns.push(URL_CHECK) - 1, message, '', d.abort ? 1 : 0, code])
+    asked.push(null); refines.push([ip, rank, fns.push(URL_CHECK) - 1, message, '', d.abort ? 1 : 0, code])
     here.x = (here.x || []).concat(4); rewrites = true
   }
-  const refine = (d, rank, ip, owner) => {
+  const refine = (d, rank, ip, owner, c) => {
+    // superRefine(): the function reports its own issues, each a custom one
+    // with its path and message (reportsIssues), and stops nothing.
+    const sup = typeof d.fn !== 'function' && !d.when ? superOf(c) : null
+    if (sup) {
+      const outside = sup.fn.given === undefined ? closesOver(String(sup.fn), opts.zodNames || null) : []
+      if (outside.length) no(`a refine that reads ${outside.map((n) => '`' + n + '`').join(', ')} from outside its own argument is not carried`)
+      indexed = kinds.issues = true
+      asked.push([sup, urls.has(ip) ? (fn) => afterUrl(fn, ', c') : (fn) => fn])
+      refines.push([ip, rank, fns.push(urls.has(ip) ? afterUrl(sup.fn, ', c') : sup.fn) - 1, null, 0, 0])
+      return
+    }
     if (typeof d.fn !== 'function' || d.when) no('a check written with check() or superRefine() is not carried')
     if (d.fn.constructor && d.fn.constructor.name !== 'Function') no('an async refine is not carried')
-    const outside = closesOver(String(d.fn), opts.zodNames || null)
+    const outside = d.fn.given === undefined ? closesOver(String(d.fn), opts.zodNames || null) : []
     if (outside.length) no(`a refine that reads ${outside.map((n) => '`' + n + '`').join(', ')} from outside its own argument is not carried`)
     // Its message: its own, or the one the schema it stands on was given
     // (z.string({ error })), which zod uses for a check that has none.
@@ -212,6 +232,7 @@ export function planZod (schema, opts = {}) {
     }
     if (!Array.isArray(d.path || []) || (d.path || []).some((x) => typeof x !== 'string' && typeof x !== 'number')) no('a refine with a path that is not names and indexes is not carried')
     if ((d.path || []).some((x) => typeof x === 'number')) indexed = true
+    asked.push([d, urls.has(ip) ? afterUrl : (fn) => fn])
     refines.push([ip, rank, fns.push(urls.has(ip) ? afterUrl(d.fn) : d.fn) - 1, message, (d.path || []).map((x) => '/' + esc(String(x))).join(''), d.abort ? 1 : 0])
   }
   // A refusal names the field it is about, as the form names it.
@@ -337,7 +358,7 @@ export function planZod (schema, opts = {}) {
         if (before) { /* a value that is not text never gets here */ } else if (d.check === 'min_length' && d.minimum >= 1) len.push([0, d.minimum, rank, 'too_small', ...origins(d.minimum - 1, (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')])
         if (!before && d.check === 'max_length') len.push([1, d.maximum, rank, 'too_big', ...origins(d.maximum + 1, (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')])
         if (!before && d.check === 'length_equals') { if (d.length >= 1) len.push([0, d.length, rank, 'too_small', ...origins(d.length - 1, (i) => i.code === 'too_small' && i.exact === true, 'length')]); len.push([1, d.length, rank, 'too_big', ...origins(d.length + 1, (i) => i.code === 'too_big' && i.exact === true, 'length')]) }
-        if (d.check === 'custom') { refine(d, rank, ip, def); return }
+        if (d.check === 'custom') { refine(d, rank, ip, def, c); return }
         if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, checks.slice(rank + 1).every((x) => x._zod.def.check === 'custom')); return }
         if (d.check === 'min_length') { if (d.minimum < 1) return; atLeast(c, d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
         else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); atMost(c, d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
@@ -372,7 +393,7 @@ export function planZod (schema, opts = {}) {
       if (head) safe(-0.5)
       checks.forEach((c, rank) => {
         const d = c._zod.def
-        if (d.check === 'custom') { refine(d, rank, ip, def); return }
+        if (d.check === 'custom') { refine(d, rank, ip, def, c); return }
         if (d.check === 'number_format') safe(rank)
         else if (d.check === 'greater_than' && typeof d.value === 'number') put(d.inclusive ? 'minimum' : 'exclusiveMinimum', d.value, [rank, ...one(node, d.value - 1, (i) => i.code === 'too_small' && i.minimum === d.value, 'min')])
         else if (d.check === 'less_than' && typeof d.value === 'number') put(d.inclusive ? 'maximum' : 'exclusiveMaximum', d.value, [rank, ...one(node, d.value + 1, (i) => i.code === 'too_big' && i.maximum === d.value, 'max')])
@@ -422,7 +443,7 @@ export function planZod (schema, opts = {}) {
       // An item that may be missing (z.string().optional()).
       if (item.q && !item.y) { item.h = 1; kinds.holes = true }
       delete item.y
-      checks.forEach((c, rank) => { if (c._zod.def.check === 'custom') refine(c._zod.def, rank, ip, def) })
+      checks.forEach((c, rank) => { if (c._zod.def.check === 'custom') refine(c._zod.def, rank, ip, def, c) })
     } else if (def.type === 'object') {
       // A strict object (z.strictObject, .strict()): zod names every key it
       // was not told about in one issue of the object, after what it says
@@ -460,7 +481,7 @@ export function planZod (schema, opts = {}) {
         }
       }
       if (required.length) out.required = required
-      checks.forEach((c, rank) => refine(c._zod.def, rank, ip, def))
+      checks.forEach((c, rank) => refine(c._zod.def, rank, ip, def, c))
     } else no(KINDS[def.type] || `${def.type} is not carried`)
     // null beside what the field takes: a type the check lets through, and
     // a member of an enum.
@@ -485,7 +506,7 @@ export function planZod (schema, opts = {}) {
   // How this zod words a number that is not finite, asked of the schema.
   const each = (l) => l.flatMap((i) => i.code === 'invalid_union' ? [i, ...i.errors.flatMap(each)] : [i])
   if (each(issuesOf(schema, Infinity)).some((i) => i.code === 'invalid_type' && /^Invalid input: expected \w+, received number$/.test(i.message))) kinds.number = true
-  return { json, table, paths, rewrites, refines: refines.length ? refines : null, fns, strict: paths[''].z === 1, indexed, kinds }
+  return { json, table, paths, rewrites, refines: refines.length ? refines : null, fns, asked, strict: paths[''].z === 1, indexed, kinds }
 }
 
 // Why a plan cannot answer safeParse, where it can answer a resolver: an
@@ -641,12 +662,53 @@ const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefin
 // that document with each field in turn missing and holding each value of
 // the pool, and on documents with several fields wrong. `validate` is the
 // check compiled from plan.json with plain errors.
+//
+// A function the page gives (`given`) is not known here, and one that takes
+// none of the values the build has leaves it without a document that passes.
+// Either is held to zod with answers written for it: all yes, all no, each no
+// in turn, and by the value. Both sides then have to ask the same functions
+// for the same values in the same order. The build's own copy of a function is
+// asked too, on the same documents.
 export function selfCheck (schema, plan, validate, parse = false) {
+  const given = plan.fns.some((fn) => fn.given !== undefined)
+  if (!given) {
+    try { return holdTo(schema, plan, validate, parse) } catch (e) { if (!e || !e.sample || !plan.asked.some(Boolean)) throw e }
+  }
+  const real = plan.asked.map((a) => a && a[0].fn)
+  const log = []; let answer = () => true; let made = null
+  const show = (v) => { try { return JSON.stringify(v, (k, x) => x === undefined ? '\u0000u' : typeof x === 'number' && !Number.isFinite(x) ? '\u0000' + x : x) } catch { return typeof v } }
+  const asks = plan.asked.map((a, k) => a && ((v, ctx) => { const text = show(v); log.push(k + text)
+    const yes = answer(k, text)
+    if (!a[0].reports) return yes
+    // One issue or two, on the value itself, a field of it or further in.
+    if (!yes) { ctx.addIssue({ code: 'custom', message: `no ${k}`, path: [[], ['zz'], undefined, ['zz', 0, 'a/b~']][text.length & 3] }); if (text.length & 4) ctx.addIssue({ path: ['zz'] }) }
+  }))
+  // Two places of a schema may share one check: the first of them stands for both.
+  const first = plan.asked.map((a) => a && plan.asked.findIndex((b) => b && b[0] === a[0]))
+  const fns = plan.fns.map((fn, k) => plan.asked[k] ? plan.asked[k][1](asks[first[k]]) : fn)
+  const used = [...new Set(first.filter((k) => k !== null))]
+  const byValue = (salt) => (k, text) => { let h = salt + k * 31; for (let i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) | 0; return ((h >>> 7) & 3) !== 0 }
+  try {
+    plan.asked.forEach((a, k) => { if (a) a[0].fn = asks[first[k]] })
+    for (const say of [() => true, () => false, ...(used.length > 1 ? used.map((no) => (k) => k !== no) : []), byValue(1), byValue(2)]) {
+      answer = say; log.length = 0
+      const differs = holdTo(schema, { ...plan, fns }, validate, parse, log, made, (docs) => { made = docs })
+      if (differs !== null) return differs
+    }
+  } finally { plan.asked.forEach((a, k) => { if (a) a[0].fn = real[k] }) }
+  return given ? null : holdTo(schema, plan, validate, parse, null, made)
+}
+function holdTo (schema, plan, validate, parse, log = null, made = null, keep = null) {
   const rt = RT[+!!plan.rewrites][+!!(plan.kinds && plan.kinds.number)]
   const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) { if (k === '__proto__') Object.defineProperty(o, k, { value: copyOf(d[k]), enumerable: true, writable: true, configurable: true }); else o[k] = copyOf(d[k]) } return o }
   // Each option of a union is the sample in turn.
-  let unions = 1; const docs = []
-  for (let turn = 0; turn < unions; turn++) docs.push(...samples(turn))
+  let unions = 1; const docs = made || []
+  for (let turn = 0; !made && turn < unions; turn++) docs.push(...samples(turn))
+  if (keep) keep(docs)
+  // What the functions were asked by zod, and then by the build.
+  const asked = () => log ? log.splice(0).join('\n') : ''
+  asked()
+  let calls = 0
   function samples (turn) {
   const leaves = []; const arrays = []; const objects = []; const bounds = []
   const good = (node, ip) => {
@@ -671,7 +733,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
     }
     const candidates = def.type === 'enum' ? Object.values(def.entries) : def.type === 'literal' ? def.values : POOL.concat(regexSamples(def.type === 'pipe' ? def.out._zod.def : def))
     const ok = candidates.find((c) => c !== undefined && node.safeParse(c).success)
-    if (ok === undefined && !optional) throw new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`)
+    if (ok === undefined && !optional) throw Object.assign(new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`), { sample: true })
     leaves.push(ip)
     const near = def.type === 'pipe' ? def.out._zod.def : def
     if (near.type === 'string') { const l = (near.checks || []).map((c) => c._zod.def).flatMap((d) => longAs(d.check === 'min_length' ? d.minimum : d.check === 'max_length' ? d.maximum : d.check === 'length_equals' ? d.length : -1)); if (l.length) bounds.push([ip, l]) }
@@ -739,17 +801,21 @@ export function selfCheck (schema, plan, validate, parse = false) {
   if (parse) {
     const mine = rt.schema({ validate }, plan.table, plan.paths, plan.refines, plan.fns)
     for (const d of docs) {
-      const want = schema.safeParse(copy(d)); const got = mine.safeParse(copy(d))
+      const want = schema.safeParse(copy(d)); const theirAsk = asked(); const got = mine.safeParse(copy(d))
+      if (theirAsk !== asked()) return `what a refine is asked on ${show(d)}`
+      calls += theirAsk.length
       if (want.success !== got.success) return `verdict on ${show(d)}`
       if (want.success) { if (show(want.data) !== show(got.data)) return `data on ${show(d)}`; continue }
       const theirs = want.error.issues.map((i) => ({ code: i.code, path: i.path, message: i.message }))
       if (show(got.error.issues) !== show(theirs)) return `issues on ${show(d)}: zod ${show(theirs)}, the build ${show(got.error.issues)}`
     }
-    return null
+    return log && !calls ? 'a refine zod never asked' : null
   }
   for (const d of docs) {
-    const want = schema.safeParse(copy(d))
+    const want = schema.safeParse(copy(d)); const theirAsk = asked()
     const got = rt.run(validate, plan.table, plan.paths, copy(d), plan.refines, plan.fns)
+    if (theirAsk !== asked()) return `what a refine is asked on ${show(d)}`
+    calls += theirAsk.length
     if (want.success !== (got.issues === undefined)) return `verdict on ${show(d)}`
     if (want.success) { if (show(want.data) !== show(got.data)) return `data on ${show(d)}`; continue }
     const flat = (l) => l.map((i) => i[3] ? [i[0], i[1], i[2], i[3].map(flat)] : [i[0], i[1], i[2]])
@@ -758,7 +824,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
     const theirs = said(want.error.issues)
     if (show(mine) !== show(theirs)) return `issues on ${show(d)}: zod ${show(theirs)}, the build ${show(mine)}`
   }
-  return null
+  return log && !calls ? 'a refine zod never asked' : null
 }
 
 // --- reading a file ---------------------------------------------------------
@@ -1046,6 +1112,52 @@ function helpersOf (names, info, code, ctx, fail, used) {
   for (const nm of names) if (!need(nm)) return fail(`a refine reads \`${nm}\` from outside its own argument, which the build does not carry`) || null
   return order.join('\n')
 }
+// Whether a function always gives true, false or another value that is no
+// promise, read off what it returns. The build cannot run one the page gives,
+// and zod waits for a promise where the compiled form would take it as a yes.
+const COMPARES = /^(?:[=!]==?|[<>]=?|in|instanceof)$/
+function answersYesOrNo (n, info) {
+  if (n.type === 'Identifier') { const c = info.consts.get(n.name); return !!c && !info.written.has(n.name) && isFn(c.init) && answersYesOrNo(c.init, info) }
+  if (!isFn(n) || n.async || n.generator) return false
+  const plain = (e) => {
+    e = uncast(e)
+    switch (e.type) {
+      case 'ParenthesizedExpression': return plain(e.expression)
+      case 'BooleanLiteral': case 'NullLiteral': case 'StringLiteral': case 'NumericLiteral': case 'TemplateLiteral': return true
+      case 'BinaryExpression': return COMPARES.test(e.operator)
+      case 'UnaryExpression': return e.operator !== 'throw'
+      // What is left of && is given back only where it is falsy.
+      case 'LogicalExpression': return (e.operator === '&&' || plain(e.left)) && plain(e.right)
+      case 'ConditionalExpression': return plain(e.consequent) && plain(e.alternate)
+      case 'CallExpression': return e.callee.type === 'Identifier' ? e.callee.name === 'Boolean' && !declares(info, 'Boolean') : e.callee.type === 'MemberExpression' && !e.callee.computed && (/^(?:startsWith|endsWith|includes)$/.test(e.callee.property.name) || (e.callee.property.name === 'test' && e.callee.object.type === 'RegExpLiteral'))
+      default: return false
+    }
+  }
+  if (n.body.type !== 'BlockStatement') return plain(n.body)
+  let ok = true
+  walk(n.body, (x) => { if (isFn(x) || /Method$/.test(x.type)) return false; if (x.type === 'ReturnStatement' && x.argument && !plain(x.argument)) ok = false })
+  return ok
+}
+// Whether a superRefine's function uses its context for nothing but
+// `ctx.addIssue({ code: 'custom', message, path })` while it runs, and gives
+// nothing back. `ctx.addIssue('text')` is not one of these: zod stops the
+// node at it.
+function reportsIssues (n, info) {
+  if (n.type === 'Identifier') { const c = info.consts.get(n.name); return !!c && !info.written.has(n.name) && isFn(c.init) && reportsIssues(c.init, info) }
+  if (!isFn(n) || n.async || n.generator || n.body.type !== 'BlockStatement' || n.params.length !== 2 || n.params[1].type !== 'Identifier') return false
+  const ctx = n.params[1].name
+  let ok = n.params[0].type === 'Identifier' || n.params[0].type === 'ObjectPattern'
+  const issue = (a) => a.type === 'ObjectExpression' && a.properties.every((q) => q.type === 'ObjectProperty' && !q.computed && /^(?:code|message|path)$/.test(q.key.name || q.key.value) && ((q.key.name || q.key.value) !== 'code' || (uncast(q.value).type === 'StringLiteral' && uncast(q.value).value === 'custom')))
+  walk(n.body, (x, up) => {
+    if (!ok) return false
+    if ((isFn(x) || /Method$/.test(x.type)) && (x.async || x.generator)) { let named = false; walk(x, (y) => { if (y.type === 'Identifier' && y.name === ctx) named = true }); if (named) ok = false; return false }
+    if (x.type === 'ReturnStatement' && x.argument) { let at = up; while (at && !isFn(at[0]) && !/Method$/.test(at[0].type)) at = at[2]; if (!at) ok = false }
+    if (x.type !== 'Identifier' || x.name !== ctx || !up || !isName(x, up)) return
+    const [m, k, above] = up
+    ok = k === 'object' && m.type === 'MemberExpression' && !m.computed && m.property.name === 'addIssue' && !!above && above[0].type === 'CallExpression' && above[1] === 'callee' && above[0].arguments.length === 1 && issue(uncast(above[0].arguments[0]))
+  })
+  return ok
+}
 const declares = (info, name) => info.consts.has(name) || info.imports.has(name) || info.bound.has(name)
 // The names a function reads from outside it, or null where one of them is a
 // platform name (`Map`, `URL`) that the module gives another meaning.
@@ -1148,9 +1260,29 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
       // The function refine() is given, or transform() and preprocess(),
       // which only an env field carries (src/zod-env.js); its body is not
       // walked.
-      if ((n.type === 'Identifier' || (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator)) && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && /^(?:refine|transform|preprocess)$/.test(up[0].callee.property.name)) {
+      if ((n.type === 'Identifier' || (/^(?:Arrow)?FunctionExpression$/.test(n.type) && !n.async && !n.generator)) && up && up[0].type === 'CallExpression' && up[1] === 'arguments' && up[0].arguments[0] === n && up[0].callee.type === 'MemberExpression' && !up[0].callee.computed && /^(?:refine|superRefine|transform|preprocess)$/.test(up[0].callee.property.name)) {
+        const says = up[0].callee.property.name === 'superRefine'
+        if (says && (up[0].arguments.length !== 1 || !reportsIssues(n, info))) { ok = fail('a superRefine that does more with its context than report custom issues (`ctx.addIssue({ code: \'custom\', message, path })`) is not carried'); return false }
+        if (says) cuts.push([n.start, n.start, '__ataS('])
+        // In a schema made on the page, one that reads what is only there (a
+        // prop, a value of the component) stays where it is written, and the
+        // page hands it over as it does a message.
+        const close = () => { if (says) cuts.push([n.end, n.end, ')']); return false }
+        if (live && /efine$/.test(up[0].callee.property.name)) {
+          const [at, why, ns, is] = [cuts.length, out.why, helpers.names.length, helpers.imports.length]
+          if (held(n, cuts, own)) return close()
+          if (says || answersYesOrNo(n, info)) {
+            cuts.length = at; out.why = why; if (why === undefined) delete out.why
+            helpers.names.length = ns; helpers.imports.length = is
+            live.given = (live.given || new Set()).add(live.length)
+            cuts.push([n.start, n.end, `__ataH(${live.push(n) - 1})`])
+            return close()
+          }
+          ok = false
+          return false
+        }
         if (!held(n, cuts, own)) ok = false
-        return false
+        return close()
       }
       // A cast says nothing at run time: the expression under it is read,
       // and the cast leaves the text.
@@ -1164,7 +1296,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
       // Nothing but zod's own methods by name: no computed member, and none
       // of the names that reach a function constructor.
       if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && (n.computed || /^(?:constructor|prototype|__proto__|call|apply|bind)$/.test(n.property.name))) { ok = fail('the schema reads a member the build does not follow'); return }
-      if (n.type === 'Identifier' && info.consts.has(n.name) && isFn(info.consts.get(n.name).init) && !own.has(n.name) && !(up && up[0].type === 'CallExpression' && up[1] === 'callee')) { ok = fail(`the schema uses the function \`${n.name}\` as a value`); return }
+      if (n.type === 'Identifier' && isName(n, up) && info.consts.has(n.name) && isFn(info.consts.get(n.name).init) && !own.has(n.name) && !(up && up[0].type === 'CallExpression' && up[1] === 'callee')) { ok = fail(`the schema uses the function \`${n.name}\` as a value`); return }
       if (n.type === 'Identifier' && isName(n, up) && n.name !== zLocal && n.name !== 'undefined' && !own.has(n.name)) {
         if (!info.consts.has(n.name) && !(ctx && info.imports && info.imports.has(n.name))) ok = fail(`the schema uses \`${n.name}\`, which is not zod, a constant of the file or a constant imported by name (a prop, a translation function and the like cannot be read)`)
         else if (!visit(n.name)) ok = false
@@ -1356,9 +1488,12 @@ export function liveSchema (arg, info, ast, declared) {
 // nothing for one at a time, what zod says in its place is written beside it:
 // its own words, or the message of the field the rule is on. A mark anywhere
 // else, in part of a text, or not at all is refused.
+// A function the page gives, for the build: its text reads the list.
+export const givenFn = (i) => Object.assign(() => true, { given: i, toString: () => `__ataM[${i}]` })
 export const MARK = (i) => `__ata message ${i}__`
 const MARKED = /^__ata message (\d+)__$/
-export function liveText (count, planOf) {
+// `given`: which of the list are not messages but functions.
+export function liveText (count, planOf, given = new Set()) {
   const refuse = () => no('a value a call gives the schema is more than a message')
   const lit = (v) => v === undefined ? 'void 0' : JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
   const marked = planOf(MARK); const none = planOf(() => undefined)
@@ -1395,7 +1530,7 @@ export function liveText (count, planOf) {
   // pass learns how each is given.
   for (const part of ['table', 'paths', 'refines']) walkMarks(marked[part], (at, i) => { const op = get(each[i][1], at) === '' ? '??' : '||'; if (keeps.has(i) && keeps.get(i) !== op) refuse(); keeps.set(i, op) }, numbered, [part])
   const out = all()
-  if (found.size !== count) refuse()
+  if (found.size !== count - given.size || [...given].some((i) => found.has(i))) refuse()
   return out
 }
 const walkMarks = (v, hit, numbered, at = []) => { const i = numbered(v); if (i !== -1) hit(at, i); else if (v && typeof v === 'object') for (const k of Object.keys(v)) walkMarks(v[k], hit, numbered, at.concat(k)) }
