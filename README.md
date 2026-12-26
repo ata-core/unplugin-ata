@@ -1362,8 +1362,8 @@ A validator can also be written as one function for each object of the schema,
 with the checks of a text, a number and a list written once and called. It
 answers as the runtime does, with each error's `instancePath` and `message`; a
 validator asked for its verdict alone (`isValidObject()`, or `validate()` read
-through `valid`) has no error text on the page. It needs an ata-validator later
-than 2.0.0-rc.3.
+through `valid`) has no error text on the page. It needs ata-validator
+2.0.0-rc.4.
 
 By default a page takes it in place of table plans, where it is both smaller and
 faster. With `prefer: 'bytes'` a page also takes it in place of written modules
