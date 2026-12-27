@@ -187,7 +187,11 @@ const __ataZPrep = (P, pat, v) => {
 // The places of the document a pattern stands for: one for each item.
 const __ataZSpots = (doc, pat) => pat.split('/*').reduce((l, rest, i) => i ? l.flatMap((at) => { const v = __ataZAt(doc, at); return Array.isArray(v) ? v.map((_, k) => at + '/' + k + rest) : [] }) : [rest], [])
 const __ataZFold = (P, issues, doc, below = '') => {
-  for (const pat of Object.keys(P).filter((p) => P[p].g || P[p].t || P[p].e).sort((a, b) => b.length - a.length)) for (const at of __ataZSpots(doc, pat)) {
+  for (const pat of Object.keys(P).filter((p) => P[p].g || P[p].t
+//<records>
+    || P[p].e
+//</records>
+  ).sort((a, b) => b.length - a.length)) for (const at of __ataZSpots(doc, pat)) {
     if (!(at + '/').startsWith(below + '/')) continue
 //<records>
     // A value of a record is named by its key.

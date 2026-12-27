@@ -1093,18 +1093,17 @@ export function readWhole (file, parse) {
 }
 // `code: z.ZodIssueCode.custom` in a refine is the text 'custom', which reads
 // nothing of zod: written as that text, padded so that no place in the file
-// moves. `ZodIssueCode` imported from zod by name counts too.
+// moves.
 export function issueCodesAsText (code, parse) {
   if (!code.includes('ZodIssueCode')) return code
   let ast
   try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return code }
-  const { zod, imports } = readZodFile(ast, false); const own = imports.get('ZodIssueCode')
-  const from = own && own.imported === 'ZodIssueCode' && /^zod(?:\/v4)?$/.test(own.source)
-  const inside = bindingsOf({ type: 'Program', body: ast.program.body.filter((st) => st.type !== 'ImportDeclaration') })
+  const { zod } = readZodFile(ast, false)
+  if (!zod) return code
+  if (bindingsOf({ type: 'Program', body: ast.program.body.filter((st) => st.type !== 'ImportDeclaration') }).has(zod.local)) return code
   const member = (n, name) => n.type === 'MemberExpression' && !n.computed && n.property.name === name
-  const names = (n) => n.type === 'Identifier' ? from && n.name === 'ZodIssueCode' && !inside.has(n.name) : !!zod && member(n, 'ZodIssueCode') && n.object.type === 'Identifier' && n.object.name === zod.local && !inside.has(zod.local)
   walk(ast.program, (n, up) => {
-    if (member(n, 'custom') && names(n.object) && up && up[0].type === 'ObjectProperty' && up[1] === 'value') code = code.slice(0, n.start) + "'custom'".padEnd(n.end - n.start) + code.slice(n.end)
+    if (member(n, 'custom') && member(n.object, 'ZodIssueCode') && n.object.object.type === 'Identifier' && n.object.object.name === zod.local && up && up[0].type === 'ObjectProperty' && up[1] === 'value') code = code.slice(0, n.start) + "'custom'".padEnd(n.end - n.start) + code.slice(n.end)
   })
   return code
 }

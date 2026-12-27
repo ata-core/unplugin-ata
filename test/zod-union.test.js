@@ -14,7 +14,7 @@ import { transform } from 'esbuild'
 import { Validator } from 'ata-validator'
 import { appendErrors } from 'react-hook-form'
 
-import { planZod, selfCheck, zodRuntime, resolverUnions, ZOD_THROWS, zodObjectFor, superFn } from '../src/zod-resolver.js'
+import { planZod, selfCheck, zodRuntime, zodRuntimeFor, opsOf, resolverUnions, ZOD_THROWS, zodObjectFor, superFn } from '../src/zod-resolver.js'
 import { planObject, piecesText, told } from '../src/zod-object.js'
 
 // Both through require: zod 4.3.6 keeps its messages apart per module format.
@@ -63,6 +63,9 @@ describe('unions and missing items against zodResolver', () => {
       const v = new Validator(plan.json, { richErrors: false }); const validate = (d) => v.validate(d)
       assert.equal(selfCheck(schema, plan, validate), null)
       const rt = zodRuntime(toNestErrors, validateFieldsNatively, appendErrors, plan.kinds)
+      // The text a page gets: with the parts this form does not need cut out.
+      const text = zodRuntimeFor(!!plan.rewrites, !!plan.refines, !!plan.strict, true, false, false, { ...plan.kinds, whole: true, ops: new Set(opsOf(plan)), arrays: Object.values(plan.paths).some((n) => n.a) })
+      const page = new Function('__ataZNest', '__ataZNative', '__ataZAppend', text + '\nreturn __ataZodResolver')(toNestErrors, validateFieldsNatively, appendErrors)({ validate }, plan.table, plan.paths, undefined, plan.refines, plan.fns)
       const mine = rt.resolver({ validate }, plan.table, plan.paths, undefined, plan.refines, plan.fns)
       const theirs = zodResolver(schema)
       let passed = 0
@@ -72,6 +75,7 @@ describe('unions and missing items against zodResolver', () => {
         const was = structuredClone(d)
         const want = await theirs(structuredClone(d), undefined, options); const got = await mine(d, undefined, options)
         assert.deepEqual(got, want); assert.deepEqual(d, was)
+        const sent = await page(structuredClone(d), undefined, options); assert.deepEqual(sent, want); if (!Object.keys(want.errors).length) assert.equal(JSON.stringify(sent.values), JSON.stringify(want.values))
         if (!Object.keys(want.errors).length) { passed++; assert.equal(JSON.stringify(got.values), JSON.stringify(want.values)) }
       }
       assert.ok(passed > 0 && passed < 1500, `${passed} passed`)
