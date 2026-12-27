@@ -235,7 +235,7 @@ build with the plugin would compile away, and for each of the others, why not:
 zodResolver: 2 of 6 calls would be compiled at build time; zod leaves the files where every call is.
   app/signup/Form.tsx:10  zodResolver(schema): the schema uses `min`, which is not zod or a constant of the file (a prop, a translation function and the like cannot be read)
   app/signup/Form.tsx:14  zodResolver(passwords): a refine reads `minLength` from outside its own argument, which the build does not carry
-  app/profile/Form.tsx:9  zodResolver(profile): contact: a discriminated union is not carried yet
+  app/profile/Form.tsx:9  zodResolver(profile): contact: a record is not carried
   app/links/Form.jsx:12  zodResolver(formSchema): site: url() is not carried (zod does not check it with a pattern)
 3 files read. Nothing was written.
 ```
@@ -528,8 +528,9 @@ undefined, as zod does), `z.any()` and `z.unknown()` (zod reports their key
 where it is absent and takes it where it holds undefined, and so does the
 page), loose objects (`z.looseObject`, `.loose()`, `.passthrough()`), whose
 unknown keys are handed back after the fields as zod hands them back, unions of any of
-these in a form, as a field or as the whole form (`z.email().or(z.literal(''))`,
-`z.union([a, b])`), whose errors are placed as the installed
+these in a form, as a field, as an item of an array or as the whole form (`z.email().or(z.literal(''))`,
+`z.union([a, b])`), discriminated unions whose options are named by texts,
+numbers or booleans, whose errors are placed as the installed
 `@hookform/resolvers` places them (5.1.0 to 7.0.34; with any other version such
 a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
 (`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
@@ -553,9 +554,10 @@ for the same values, in the same order, as zod calls it. `superRefine` is
 carried in a form where its function does nothing with its context but
 `ctx.addIssue({ code: 'custom', message, path })`. A
 schema may be made by a function of the project that returns it
-(`const file = (kind) => z.object({ kind: z.literal(kind) })`). Not carried, so the call stays as
-written and zod stays on that page: a discriminated union, a union inside an array, under
-a `refine` of the object around it or read through `safeParse`, a check written after
+(`const file = (kind) => z.object({ kind: z.literal(kind) })`), and a list may be
+taken from the names of an object (`z.enum(Object.keys(LABELS))`, or through a
+function of the project that returns them). Not carried, so the call stays as
+written and zod stays on that page: a union read through `safeParse`, a discriminated union with `unionFallback`, a check written after
 `nullable()` or `default()`, a default the field would refuse or rewrite, a
 default inside an array's items, `catch`, `prefault`, `url()` with
 `hostname`, `protocol` or `normalize` or with a check other than `refine` after

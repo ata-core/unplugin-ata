@@ -74,7 +74,7 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   const ops = OPS.filter((_, i) => rewrites && (!kinds.ops || kinds.ops.has(i)))
   for (const k of OPS) parts[k] = ops.includes(k)
   parts.ops = ops.length > 0; parts.asis = !parts.ops
-  for (const k of ['issues', 'nulls', 'defaults', 'missing', 'loose', 'unions', 'holes']) parts[k] = kinds[k]
+  for (const k of ['issues', 'nulls', 'defaults', 'missing', 'loose', 'unions', 'tagged', 'holes']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
   // The last rewrite left needs no question: every number in the plans is one of them.
@@ -119,7 +119,7 @@ const KINDS = {
   pipe: 'a transform or a pipe is not carried', transform: 'a transform is not carried', date: 'a date is not carried',
   any: 'any() is not carried', unknown: 'unknown() is not carried', record: 'a record is not carried', tuple: 'a tuple is not carried', lazy: 'lazy() is not carried',
   intersection: 'an intersection is not carried', catch: 'catch() is not carried', readonly: 'readonly() is not carried', file: 'a file is not carried', bigint: 'a bigint is not carried',
-  null: 'null() is not carried', undefined: 'undefined() is not carried', nonoptional: 'nonoptional() is not carried', template_literal: 'a template literal is not carried',
+  undefined: 'undefined() is not carried', nonoptional: 'nonoptional() is not carried', template_literal: 'a template literal is not carried',
 }
 // How the @hookform/resolvers a file finds reads a union's issue: 1 before
 // 5.4.0 (the first option's message, the options' issues by their paths inside
@@ -303,9 +303,10 @@ export function planZod (schema, opts = {}) {
     const checks = def.checks || []
     if (options && [def, ...checks.map((c) => c._zod.def)].some((d) => d.abort && d.check !== 'custom')) no('a check that stops, inside a union, is not carried')
     if (def.type === 'union') {
-      if (def.discriminator !== undefined || def.inclusive === false) no('a discriminated union is not carried yet')
       if (checks.length) no('a check on a union is not carried')
       if (defaulted) no('a default on a union is not carried')
+      if (def.discriminator !== undefined) return tagged(def, node, here, out, sp, ip, put, nullable)
+      if (def.inclusive === false) no('an exclusive union is not carried')
       if (def.options.length < 2 || def.options.length > 8) no('a union of one or of more than eight options is not carried')
       const u = node.safeParse(undefined)
       if (u.success || u.error.issues.length !== 1 || u.error.issues[0].code !== 'invalid_union') no('a union that says something else of a missing value is not carried')
@@ -317,6 +318,9 @@ export function planZod (schema, opts = {}) {
       options--
       // What an option takes for a missing value the whole takes too.
       if (here.k.some((k) => paths[`${ip}/${k}`].q || 'd' in paths[`${ip}/${k}`])) no('a union with an optional option is not carried')
+    } else if (def.type === 'null') {
+      if (nullable || checks.length) no('a check on null(), or null() under nullable(), is not carried')
+      out.type = 'null'; table[`${sp}/type`] = { t: typeEntry(node, 'null', ['a', 1, true, {}, []]) }
     } else if (def.type === 'string') {
       const len = []
       if (def.coerce) no('coerce on a string is not carried')
@@ -510,11 +514,28 @@ export function planZod (schema, opts = {}) {
   // missing key, so they stay with zod.
   const root = schema._zod.def.type
   if (root !== 'object' && root !== 'union' && !(opts.parse && ['string', 'number', 'boolean', 'enum', 'literal', 'array'].includes(root))) no(schema._zod.def.type === 'pipe' ? 'the schema is a transform or a pipe, which is not carried' : 'the schema is not an object')
+  // A discriminated union: the option the value names, which the document of
+  // the check holds under its number, and none where the value names no
+  // option. zod reports that at the field that names it.
+  function tagged (def, node, here, out, sp, ip, put, nullable) {
+    const tag = def.discriminator
+    if (def.unionFallback) no('a discriminated union that falls back to a union is not carried')
+    if (def.options.length > 32) no('a discriminated union of more than 32 options is not carried')
+    const names = def.options.map((o) => { const v = (o._zod.propValues || {})[tag]; const l = v ? [...v] : []; if (!l.length || !l.every((x) => typeof x === 'string' || typeof x === 'boolean' || (typeof x === 'number' && Number.isFinite(x)))) no('a discriminated union whose options are not named by texts, numbers or booleans is not carried'); return l })
+    let other = '\u0000'; while (names.flat().includes(other)) other += '\u0000'
+    const said = issuesOf(node, { [tag]: other })
+    if (said.length !== 1 || said[0].code !== 'invalid_union' || said[0].path.length !== 1 || said[0].path[0] !== tag || (said[0].errors || []).length) no('a discriminated union that says something else of a value that names no option is not carried')
+    here.t = [tag, names]; here.k = names.map((_, i) => String(i)); paths[''].v = 1; rewrites = true; kinds.unions = true; kinds.tagged = true
+    out.type = 'object'; table[`${sp}/type`] = { t: typeEntry(node, 'object', [null, 'a', 1, true, []]) }
+    put('minProperties', 1, [0, 'invalid_union', said[0].message, 1])
+    out.properties = {}
+    here.k.forEach((k, i) => { out.properties[k] = walk(def.options[i], `${sp}/properties/${k}`, `${ip}/${k}`) })
+    if (nullable) out.type = ['object', 'null']
+    return out
+  }
   const json = walk(schema, '#', '')
-  const folded = Object.keys(paths).filter((p) => paths[p].g)
+  const folded = Object.keys(paths).filter((p) => paths[p].g || paths[p].t)
   if (folded.length) {
-    if (folded.some((p) => p.split('/').includes('*'))) no('a union inside an array is not carried')
-    if (folded.some((p) => refines.some((r) => p !== r[0] && (r[0] === '' || p.startsWith(r[0] + '/'))))) no('a refine on an object with a union in it is not carried')
     if (paths[''].z || paths[''].y) no('a union beside a strict object or a field of any() is not carried')
   }
   // How this zod words a number that is not finite, asked of the schema.
@@ -724,13 +745,13 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
   asked()
   let calls = 0
   function samples (turn) {
-  const leaves = []; const arrays = []; const objects = []; const bounds = []
+  const leaves = []; const arrays = []; const objects = []; const bounds = []; const named = []
   const good = (node, ip) => {
     let def = node._zod.def; let optional = false
     // The sample is one the field itself takes, under optional(), nullable()
     // and default(): null and a missing value are handed to it further down.
     while (def.type === 'optional' || def.type === 'nullable' || def.type === 'default') { if (def.type !== 'nullable') optional = true; node = def.innerType; def = node._zod.def }
-    if (def.type === 'union') { leaves.push(ip); unions = Math.max(unions, def.options.length); return good(def.options[turn % def.options.length], ip) }
+    if (def.type === 'union') { leaves.push(ip); unions = Math.max(unions, def.options.length); if (def.discriminator !== undefined) named.push([ip.concat(def.discriminator), def.options.flatMap((o) => [...(o._zod.propValues || {})[def.discriminator] || []])]); return good(def.options[turn % def.options.length], ip) }
     if (def.type === 'object') { objects.push(ip); const out = {}; for (const [k, child] of Object.entries(def.shape)) out[k] = good(child, ip.concat(k)); return out }
     if (def.type === 'array') {
       // Two items where the bounds allow, the first of them varied below.
@@ -772,6 +793,7 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
   }
   if (parse) docs.push(undefined, null, 'a', '', 0, 1, NaN, true, false, [], [base], new Date(0))
   for (const ip of leaves) { docs.push(set(base, ip, undefined, true)); for (const v of POOL) docs.push(set(base, ip, v, false)) }
+  for (const [ip, l] of named) for (const v of [...l, '\u0000none']) docs.push(set(base, ip, v, false))
   for (const [ip, l] of bounds) for (const v of l) docs.push(set(base, ip, v, false))
   // A value of the pool in the first item of an array that is also one short
   // of its minimum: what zod says about the item decides whether it still
@@ -970,8 +992,26 @@ export function readZodFile (ast, needResolver = true) {
   const handed = new Set()
   // `z.number().max(LIMITS.max)`: the name the calls start from.
   const madeBy = (n) => { let member = false; while (n && /^(?:Call|Member)Expression$/.test(n.type)) { if (n.type === 'MemberExpression') member = true; n = n.type === 'CallExpression' ? n.callee : n.object } return member && n && n.type === 'Identifier' ? n.name : null }
+  // Object.keys(x) gives new texts and nothing of `x`, and so does a function
+  // of the file that does nothing else with what it is given there.
+  const asksKeys = (p, k) => p.type === 'CallExpression' && k === 'arguments' && p.arguments.length === 1 && p.callee.type === 'MemberExpression' && !p.callee.computed && p.callee.object.type === 'Identifier' && p.callee.object.name === 'Object' && p.callee.property.name === 'keys' && !consts.has('Object') && !imports.has('Object')
+  const keysOnly = new Map()
+  const givesKeys = (p, k, n) => {
+    if (p.type !== 'CallExpression' || k !== 'arguments' || p.callee.type !== 'Identifier' || written.has(p.callee.name)) return false
+    const c = consts.get(p.callee.name); const at = p.arguments.indexOf(n)
+    if (!c || c.local || !isFn(c.init) || p.arguments.slice(0, at).some((a) => a.type === 'SpreadElement')) return false
+    const key = p.callee.name + ':' + at
+    if (!keysOnly.has(key)) {
+      const q = c.init.params[at]
+      let ok = !!q && q.type === 'Identifier' && !c.init.async && !c.init.generator
+      if (ok) walk(c.init.body, (x, up) => { if ((x.type === 'Identifier' && isName(x, up) && x.name === q.name && !(up && asksKeys(up[0], up[1]))) || (x.type === 'Identifier' && (x.name === 'arguments' || x.name === 'eval'))) ok = false })
+      keysOnly.set(key, ok)
+    }
+    return keysOnly.get(key)
+  }
   walk(ast.program, (n, up) => {
     if (n.type !== 'Identifier' || !up || !isName(n, up)) return
+    if (asksKeys(up[0], up[1]) || givesKeys(up[0], up[1], n)) return
     // The value of a member is handed on like the whole (`const l = o.list`).
     while ((up[0].type === 'MemberExpression' || up[0].type === 'OptionalMemberExpression') && up[1] === 'object' && up[2]) up = up[2]
     const [p, k] = up
@@ -1402,14 +1442,24 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
     return readable(node, cuts) ? edited(node, code, cuts) : null
   }
   const FUNCTION = 'the schema has a function in it (a refine, a transform or a message function), which the build does not carry'
+  // Object.keys(x) and its two neighbours, the platform's own.
+  const lists = (n, own) => n.type === 'CallExpression' && n.arguments.length === 1 && n.callee.type === 'MemberExpression' && !n.callee.computed && n.callee.object.type === 'Identifier' && n.callee.object.name === 'Object' && /^(?:keys|values|entries)$/.test(n.callee.property.name) && !own.has('Object') && !info.consts.has('Object') && !(info.imports && info.imports.has('Object')) && !(ctx && ctx.declared && ctx.declared.has('Object'))
+  // The names a declaration makes: one, or those of such a list taken apart
+  // (`const [first, ...rest] = Object.keys(x)`), without defaults.
+  const boundBy = (d, own) => {
+    if (d.id.type === 'Identifier') return [d.id.name]
+    if (d.id.type !== 'ArrayPattern' || !d.init || !lists(uncast(d.init), own)) return null
+    const names = d.id.elements.filter(Boolean).map((q) => q.type === 'RestElement' ? q.argument : q)
+    return names.every((q) => q.type === 'Identifier') ? names.map((q) => q.name) : null
+  }
   const factory = (fn, cuts) => {
     const own = new Set(fn.params.map((q) => q.type === 'Identifier' && !q.optional ? q.name : null))
     if (fn.async || fn.generator || own.has(null)) return fail(FUNCTION)
     if (fn.body.type === 'BlockStatement') {
       for (const [i, st] of fn.body.body.entries()) {
         const last = i === fn.body.body.length - 1
-        if (last ? st.type !== 'ReturnStatement' || !st.argument : st.type !== 'VariableDeclaration' || st.kind !== 'const' || st.declarations.some((d) => d.id.type !== 'Identifier' || !d.init)) return fail(FUNCTION)
-        if (!last) for (const d of st.declarations) { own.add(d.id.name); if (d.id.typeAnnotation) cuts.push([d.id.typeAnnotation.start, d.id.typeAnnotation.end]) }
+        if (last ? st.type !== 'ReturnStatement' || !st.argument : st.type !== 'VariableDeclaration' || st.kind !== 'const' || st.declarations.some((d) => !d.init || !boundBy(d, own))) return fail(FUNCTION)
+        if (!last) for (const d of st.declarations) { for (const x of boundBy(d, own)) own.add(x); if (d.id.typeAnnotation) cuts.push([d.id.typeAnnotation.start, d.id.typeAnnotation.end]) }
       }
       if (!fn.body.body.length) return fail(FUNCTION)
     }
@@ -1483,6 +1533,12 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
         cuts.push([n.expression.end, n.end])
         if (n.expression.start > n.start) cuts.push([n.start, n.expression.start])
         walk(n.expression, visitNode)
+        return false
+      }
+      // What these give is read off a constant the walk takes or refuses as
+      // any other.
+      if (lists(n, own)) {
+        walk(n.arguments[0], visitNode)
         return false
       }
       if (n.type.startsWith('TS') || n.type.startsWith('JSX') || /Function|Class|Await|Yield|Assignment|Update|New|This|Import|TaggedTemplate|Sequence/.test(n.type)) { ok = fail(/Function/.test(n.type) ? FUNCTION : n.type.startsWith('TS') ? 'the schema has TypeScript syntax in it (a type argument)' : `the schema has a ${n.type} in it, which the build does not read`); return }

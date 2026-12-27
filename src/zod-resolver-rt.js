@@ -48,6 +48,9 @@ const __ataZStrip = (P, pat, v) => {
   if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZStrip(P, pat + '/*', x)) : v
 //</arrays>
 //<unions>
+//<tagged>
+  if (n.t) { for (const k in v) return __ataZStrip(P, pat + '/' + k, v[k]); return v }
+//</tagged>
   if (n.g) { if (v == null) return v; const k = v.is || 0; return v[k] === undefined ? v[k] : __ataZStrip(P, pat + '/' + k, v[k]) }
 //</unions>
 //<ops>
@@ -110,6 +113,14 @@ const __ataZPrep = (P, pat, v) => {
 //<unions>
   // A union: the value once for each of its options, side by side, which one
   // check then reads. __ataZFold puts what it says back together.
+//<tagged>
+  // A discriminated union: the option the value names alone, or none.
+  if (n.t) {
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) return v
+    const name = v[n.t[0]]; const k = n.t[1].findIndex((l) => l.includes(name))
+    return k < 0 ? {} : { [k]: __ataZPrep(P, pat + '/' + k, v) }
+  }
+//</tagged>
   if (n.g) { if (v === undefined && n.q) return v; const out = {}; for (const k of n.k) out[k] = __ataZPrep(P, pat + '/' + k, v); return out }
 //</unions>
 //<defaults>
@@ -151,20 +162,29 @@ const __ataZPrep = (P, pat, v) => {
 // of them gives the value), the issues of the one option that was not stopped
 // where there is one, else one issue that holds those of every option. The
 // innermost union first. An issue here is [path, code, message, the options'
-// issues, stopped].
+// issues, stopped, the place it is said of], and the last of them tells an
+// option's issue from one a refine above the union gives a path into it.
+// The places of the document a pattern stands for: one for each item.
+const __ataZSpots = (doc, pat) => pat.split('/*').reduce((l, rest, i) => i ? l.flatMap((at) => { const v = __ataZAt(doc, at); return Array.isArray(v) ? v.map((_, k) => at + '/' + k + rest) : [] }) : [rest], [])
 const __ataZFold = (P, issues, doc) => {
-  for (const at of Object.keys(P).filter((p) => P[p].g).sort((a, b) => b.length - a.length)) {
+  for (const pat of Object.keys(P).filter((p) => P[p].g || P[p].t).sort((a, b) => b.length - a.length)) for (const at of __ataZSpots(doc, pat)) {
+//<tagged>
+    // What the named option says is said of the value, and that none is named
+    // of the field that names it.
+    if (P[pat].t) { issues = issues.map((i) => i[0] === at && i[1] === 'invalid_union' && !i[3] ? [at + '/' + __ataZEsc(P[pat].t[0]), i[1], i[2], [], 1, at] : i[5].startsWith(at + '/') ? [at + i[0].slice(at.length + 1).replace(/^\d+/, ''), ...i.slice(1)] : i); continue }
+//</tagged>
     const w = __ataZAt(doc, at)
     if (w === undefined || w === null) continue
-    const of = P[at].k.map((k) => issues.filter((i) => i[0] === at + '/' + k || i[0].startsWith(at + '/' + k + '/')))
-    const from = issues.findIndex((i) => i[0].startsWith(at + '/'))
+    const of = P[pat].k.map((k) => issues.filter((i) => i[5] === at + '/' + k || i[5].startsWith(at + '/' + k + '/')))
+    const from = issues.findIndex((i) => i[5].startsWith(at + '/'))
     if (from === -1) continue
-    issues = issues.filter((i) => !i[0].startsWith(at + '/'))
+    issues = issues.filter((i) => !i[5].startsWith(at + '/'))
     const none = of.findIndex((l) => l.length === 0)
     if (none !== -1) { w.is = none; continue }
-    const cut = (l, k, to) => l.map((i) => [to + i[0].slice(at.length + 1 + P[at].k[k].length), ...i.slice(1)])
+    const cut = (l, k, to) => l.map((i) => [to + i[0].slice(at.length + 1 + P[pat].k[k].length), ...i.slice(1)])
     const open = of.flatMap((l, k) => l.some((i) => i[4]) ? [] : [k])
-    issues.splice(from, 0, ...(open.length === 1 ? cut(of[open[0]], open[0], at) : [[at, 'invalid_union', P[at].g, of.map((l, k) => cut(l, k, '')), 1]]))
+    if (open.length === 1) w.is = open[0]
+    issues.splice(from, 0, ...(open.length === 1 ? cut(of[open[0]], open[0], at) : [[at, 'invalid_union', P[pat].g, of.map((l, k) => cut(l, k, '')), 1, at]]))
   }
   return issues
 }
@@ -197,7 +217,16 @@ const __ataZRefine = (issues, P, R, F, doc) => {
 //<nulls>
     if (v === null && P[r[0]].n) continue
 //</nulls>
-    if (issues.some((i) => (i[5] === 1 || i[7]) && (i[6] === ip ? i[1] < r[1] : i[6].startsWith(ip + '/') || ip.startsWith(i[6] + '/')))) continue
+    if (issues.some((i) => (i[5] === 1 || i[7]) && (i[6] === ip ? i[1] < r[1] : ip.startsWith(i[6] + '/') || i[6].startsWith(ip + '/')
+//<unions>
+      && !P[''].v
+//</unions>
+    ))) continue
+//<unions>
+    // Under a union an option may have stopped where the union has not: what
+    // the union says of its options decides, and which of them is its value.
+    if (P[''].v && __ataZFold(P, issues.filter((i) => i[6].startsWith(ip + '/')).map((i) => [i[6], i[3], i[4], undefined, i[5] === 1 || i[7], i[6]]), doc).some((i) => i[4])) continue
+//</unions>
     // zod hands a refine what it has parsed so far: an object or an array as
     // it would be handed back, unknown keys gone.
     const whole = P[r[0]].k || P[r[0]].a
@@ -319,7 +348,7 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
     if (stopped === i[6] && i[5] !== 2) continue
     if (i[5] === 1) stopped = i[6]
 //<unions>
-    if (P[''].v) { out.push([i[2], i[3], i[4], undefined, i[5] === 1 || i[7] === 1]); continue }
+    if (P[''].v) { out.push([i[2], i[3], i[4], undefined, i[5] === 1 || i[7] === 1, i[6]]); continue }
 //</unions>
     out.push([i[2], i[3], i[4]])
   }
@@ -372,7 +401,7 @@ const __ataZodResolver = (compiled, T, P, ro, R, F) => async (values, _, options
     // option the message is from, and whether the paths of those issues start
     // at the union or at the form, changed between its versions: P[''].v,
     // from resolverUnions in src/zod-resolver.js.
-    if (within) {
+    if (within && within.length) {
       const near = P[''].v > 2 ? within.reduce((a, b) => b.length < a.length ? b : a) : within[0]
       if (first) errors[path] = { message: near[0][2], type: near[0][1] }
       for (const l of within) r.issues.push(...(P[''].v > 1 ? l.map((i) => [ip + i[0], ...i.slice(1)]) : l))

@@ -98,7 +98,7 @@ describe('createEnv in a build for a page', () => {
     for (const [source, why] of [
       [env("\n NEXT_PUBLIC_D: z.coerce.date(),"), /NEXT_PUBLIC_D: .*date is not carried/],
       [env("\n NEXT_PUBLIC_T: z.string().transform((v, ctx) => v),"), /takes more than the value/],
-      [env("\n NEXT_PUBLIC_O: z.string().transform((v) => v + Object.keys(values)),"), /NEXT_PUBLIC_O: a refine reads `values`/],
+      [env("\n NEXT_PUBLIC_O: z.string().transform((v) => v + Object.keys(values)),"), /NEXT_PUBLIC_O: a refine reads `globalThis`/],
       [env("\n NEXT_PUBLIC_U: z.url().refine((v) => new URL(v).pathname === '/'),"), /NEXT_PUBLIC_U: a function of its schema throws/],
       [env("\n NEXT_PUBLIC_C: z.string().catch('x'),"), /NEXT_PUBLIC_C: /],
       [env(undefined, ' onValidationError: (i) => { throw i },'), /given `onValidationError`/],
