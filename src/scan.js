@@ -103,6 +103,7 @@ export async function scanProject (root, options = {}) {
 
 export function render (r) {
   const out = []
+  if (r.failed.length) out.push(`${r.failed.length} file${r.failed.length === 1 ? '' : 's'} could not be read, so the counts below leave ${r.failed.length === 1 ? 'it' : 'them'} out. The reason is at the end.`)
   const z = r.zod.compiled + r.zod.kept.length
   if (z) {
     out.push(`zodResolver: ${r.zod.compiled} of ${z} call${z === 1 ? '' : 's'} would be compiled at build time; zod leaves the files where every call is.`)
