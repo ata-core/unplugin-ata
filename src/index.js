@@ -207,6 +207,12 @@ export const unpluginFactory = (userOptions = {}) => {
   // scan it is not.
   const targetKnown = (hook) => !!((hook && typeof hook.target === 'string') || session.compiler || session.vite || session.esbuildPlatform !== undefined)
 
+  // Table plans, and the direct form that takes their place, trade the speed
+  // of a check for bytes a page loads. A build known to be for a server loads
+  // none, and `prefer: 'speed'` says so by hand: both keep written modules.
+  // Where the target is not known (Rollup, Rolldown) a page is assumed.
+  const plansWanted = (hook) => prefer === 'bytes' || (prefer === 'auto' && (targetsBrowser(hook) || !targetKnown(hook)))
+
   // A zodResolver or safeParse call is left as written in a file that goes
   // to a browser where zod stays on the page through a module the file still
   // imports: the compiled check would come on top of zod, not in its place
@@ -755,8 +761,8 @@ export const unpluginFactory = (userOptions = {}) => {
     let webEntry = null
     if (!targetsNode(hook) && userOptions.features !== false) { try { webEntry = webEntryFor(file) } catch { webEntry = null } }
     const nodesOn = session.nodesFiles instanceof Set && session.nodesFiles.has(path.resolve(file)) && nodesWanted(hook)
-    const nodesOwn = prefer !== 'speed' && session.nodesOwn instanceof Set && session.nodesOwn.has(path.resolve(file))
-    const tableOn = !nodesOn && !nodesOwn && (userOptions.table === true || ((userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
+    const nodesOwn = plansWanted(hook) && session.nodesOwn instanceof Set && session.nodesOwn.has(path.resolve(file))
+    const tableOn = !nodesOn && !nodesOwn && (userOptions.table === true || (plansWanted(hook) && (userOptions.table === undefined || userOptions.table === 'auto') && session.tableFiles instanceof Set && session.tableFiles.has(path.resolve(file))))
     // What a module below this file is read with (zodStaysFor): the zod
     // rewrites as the build applies them to any file.
     const zodOptions = zodOptionsFor(api)
@@ -849,7 +855,7 @@ export const unpluginFactory = (userOptions = {}) => {
       }
     session.tableDecision = false
       const apiForTable = userOptions.compileAway !== false && userOptions.ir !== false ? await session.api() : null
-      if (apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && (userOptions.table === undefined || userOptions.table === 'auto')) {
+      if (apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && plansWanted(null) && (userOptions.table === undefined || userOptions.table === 'auto')) {
         const api = apiForTable
         if (api.ir && typeof api.ir.tableModule === 'function' && api.compiledModuleFor) {
           const sources = scanOnce(session)
@@ -868,7 +874,7 @@ export const unpluginFactory = (userOptions = {}) => {
       // written module and somewhat slower, so under 'auto' only a file that
       // would have table plans takes it, whose interpreter is slower than
       // either; under 'bytes' every file where the page gets smaller.
-      if (prefer !== 'speed' && apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && apiForTable.ir && typeof apiForTable.ir.nodeChunk === 'function') {
+      if (plansWanted(null) && apiForTable !== null && (userOptions.ir === true || apiForTable.irDefault) && apiForTable.ir && typeof apiForTable.ir.nodeChunk === 'function') {
         const api = apiForTable
         const plans = session.tableFiles instanceof Set ? session.tableFiles : new Set()
         const sources = scanOnce(session).filter(([, id]) => prefer === 'bytes' || plans.has(path.resolve(id)))

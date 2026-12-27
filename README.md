@@ -526,7 +526,7 @@ page), loose objects (`z.looseObject`, `.loose()`, `.passthrough()`), whose
 unknown keys are handed back after the fields as zod hands them back, unions of any of
 these in a form, as a field or as the whole form (`z.email().or(z.literal(''))`,
 `z.union([a, b])`), whose errors are placed as the installed
-`@hookform/resolvers` places them (5.1.0 to 7.0.29; with any other version such
+`@hookform/resolvers` places them (5.1.0 to 7.0.34; with any other version such
 a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
 (`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
 constants and functions of the project the build can copy, and strict objects (`z.strictObject`, `.strict()`), whose
@@ -1329,7 +1329,10 @@ check email and uri with regular expressions that give the scanners' answers
 on every string tested, in a third of the bytes. On a single form the build
 keeps the written module, which there is the smaller (1.41 KB). A plan is
 slower per call than a module (445 against 22 ns on a valid order form), so
-`table: false` keeps modules everywhere, and `table: true` takes plans
+'auto' takes none in a build known to be for a server (Vite's ssr, esbuild's
+`platform: 'node'`, webpack and Rspack by target) or under `prefer: 'speed'`.
+Rollup and Rolldown do not tell a plugin the target, and there a server build
+says `prefer: 'speed'`. `table: false` keeps modules everywhere, and `table: true` takes plans
 wherever they cover the schema.
 
 ### `prefer`, the nodes form

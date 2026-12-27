@@ -57,7 +57,9 @@ export interface Options {
    * interpreter (ata-validator/kernels) instead of code, where that makes the
    * bundle smaller: with 'auto' (the default) the build compares the two for
    * the whole application and takes plans only when they are smaller, which
-   * on form schemas is from three or four forms on. `true` always, `false`
+   * on form schemas is from three or four forms on. A plan is many times slower
+   * per call than code, so 'auto' takes none in a build known to be for a server
+   * or under `prefer: 'speed'`. `true` always, `false`
    * never. Verdicts and errors are the same either way.
    */
   table?: boolean | 'auto'
