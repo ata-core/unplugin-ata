@@ -235,7 +235,7 @@ build with the plugin would compile away, and for each of the others, why not:
 zodResolver: 2 of 6 calls would be compiled at build time; zod leaves the files where every call is.
   app/signup/Form.tsx:10  zodResolver(schema): the schema uses `min`, which is not zod or a constant of the file (a prop, a translation function and the like cannot be read)
   app/signup/Form.tsx:14  zodResolver(passwords): a refine reads `minLength` from outside its own argument, which the build does not carry
-  app/profile/Form.tsx:9  zodResolver(profile): contact: a record is not carried
+  app/profile/Form.tsx:9  zodResolver(profile): contact: a tuple is not carried
   app/links/Form.jsx:12  zodResolver(formSchema): site: url() is not carried (zod does not check it with a pattern)
 3 files read. Nothing was written.
 ```
@@ -532,7 +532,9 @@ these in a form, as a field, as an item of an array or as the whole form (`z.ema
 `z.union([a, b])`), discriminated unions whose options are named by texts,
 numbers or booleans, whose errors are placed as the installed
 `@hookform/resolvers` places them (5.1.0 to 7.0.34; with any other version such
-a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), and `refine` on any of them where its function reads its own argument
+a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), records of any
+names (`z.record(z.string(), value)`; one whose keys are held to more than
+`z.string()`, or that is the whole form, keeps zod), and `refine` on any of them where its function reads its own argument
 (`(v) => v.password === v.confirm`, with its message, `path` and `abort`) and
 constants and functions of the project the build can copy, and strict objects (`z.strictObject`, `.strict()`), whose
 unknown keys are named in one issue as zod names them, with zod 4. A refine's

@@ -44,6 +44,9 @@ const __ataZKey = (P, ip) => {
 // is what was checked. A value of the wrong type is left for the check to refuse.
 const __ataZStrip = (P, pat, v) => {
   const n = P[pat]
+//<records>
+  if (n.e) { if (!Array.isArray(v)) return v; const out = {}; v.of.forEach((k, i) => { out[k] = __ataZStrip(P, pat + '/*', v[i]) }); return out }
+//</records>
 //<arrays>
   if (n.a) return Array.isArray(v) ? Array.from(v, (x) => __ataZStrip(P, pat + '/*', x)) : v
 //</arrays>
@@ -102,6 +105,14 @@ const __ataZOps = (ops, v) => {
   return v
 }
 //</ops>
+//<records>
+// The names of a record as zod takes one: of a plain object, all but __proto__.
+const __ataZNames = (v) => {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return
+  const c = v.constructor; const p = typeof c === 'function' ? c.prototype : Object.prototype
+  if (p !== null && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'isPrototypeOf')) return Object.keys(v).filter((k) => k !== '__proto__')
+}
+//</records>
 // A value zod rewrites before it checks it (trim, toLowerCase, toUpperCase,
 // a coercion to a number) is rewritten in a copy of the document, which is
 // what the check then reads.
@@ -123,6 +134,15 @@ const __ataZPrep = (P, pat, v) => {
 //</tagged>
   if (n.g) { if (v === undefined && n.q) return v; const out = {}; for (const k of n.k) out[k] = __ataZPrep(P, pat + '/' + k, v); return out }
 //</unions>
+//<records>
+  // A record: its values as a list, with their names in `of`. A list is not a
+  // record, and the check, which wants one, has to be told that from another.
+  if (n.e) {
+    if (v === undefined && 'd' in n) v = n.d
+    const of = __ataZNames(v)
+    return of ? Object.assign(of.map((k) => __ataZPrep(P, pat + '/*', v[k])), { of }) : Array.isArray(v) ? Object.create({ constructor: { name: 'array' } }) : v
+  }
+//</records>
 //<defaults>
   // A default stands in for a value that is not there, as zod writes it: a
   // copy one level deep, and none of the field's rewrites.
@@ -157,7 +177,7 @@ const __ataZPrep = (P, pat, v) => {
   return out
 }
 //</rewrites>
-//<unions>
+//<folds>
 // What zod says of a union: nothing where an option has no issue (the first
 // of them gives the value), the issues of the one option that was not stopped
 // where there is one, else one issue that holds those of every option. The
@@ -167,12 +187,17 @@ const __ataZPrep = (P, pat, v) => {
 // The places of the document a pattern stands for: one for each item.
 const __ataZSpots = (doc, pat) => pat.split('/*').reduce((l, rest, i) => i ? l.flatMap((at) => { const v = __ataZAt(doc, at); return Array.isArray(v) ? v.map((_, k) => at + '/' + k + rest) : [] }) : [rest], [])
 const __ataZFold = (P, issues, doc) => {
-  for (const pat of Object.keys(P).filter((p) => P[p].g || P[p].t).sort((a, b) => b.length - a.length)) for (const at of __ataZSpots(doc, pat)) {
+  for (const pat of Object.keys(P).filter((p) => P[p].g || P[p].t || P[p].e).sort((a, b) => b.length - a.length)) for (const at of __ataZSpots(doc, pat)) {
+//<records>
+    // A value of a record is named by its key.
+    if (P[pat].e) { const { of } = __ataZAt(doc, at) || {}; if (of) issues = issues.map((i) => { if (!i[5].startsWith(at + '/')) return i; const k = i[0].slice(at.length + 1).split('/', 1)[0]; return [at + '/' + __ataZEsc(of[k]) + i[0].slice(at.length + 1 + k.length), ...i.slice(1)] }); continue }
+//</records>
 //<tagged>
     // What the named option says is said of the value, and that none is named
     // of the field that names it.
     if (P[pat].t) { issues = issues.map((i) => i[0] === at && i[1] === 'invalid_union' && !i[3] ? [at + '/' + __ataZEsc(P[pat].t[0]), i[1], i[2], [], 1, at] : i[5].startsWith(at + '/') ? [at + i[0].slice(at.length + 1).replace(/^\d+/, ''), ...i.slice(1)] : i); continue }
 //</tagged>
+//<unions>
     const w = __ataZAt(doc, at)
     if (w === undefined || w === null) continue
     const of = P[pat].k.map((k) => issues.filter((i) => i[5] === at + '/' + k || i[5].startsWith(at + '/' + k + '/')))
@@ -185,10 +210,11 @@ const __ataZFold = (P, issues, doc) => {
     const open = of.flatMap((l, k) => l.some((i) => i[4]) ? [] : [k])
     if (open.length === 1) w.is = open[0]
     issues.splice(from, 0, ...(open.length === 1 ? cut(of[open[0]], open[0], at) : [[at, 'invalid_union', P[pat].g, of.map((l, k) => cut(l, k, '')), 1, at]]))
+//</unions>
   }
   return issues
 }
-//</unions>
+//</folds>
 //<refines>
 // refine(): each function of the schema, run where zod runs it. zod parses a
 // node's children, then runs the node's checks in order, and skips a refine
@@ -258,6 +284,9 @@ let __ataZGiven
 const __ataZStrict = (issues, P, pat, ip, v) => {
   const n = P[pat]
 //<arrays>
+//<records>
+  if (n.e) { const of = __ataZNames(v); if (of) of.forEach((k, i) => __ataZStrict(issues, P, pat + '/*', ip + '/' + i, v[k])); return }
+//</records>
   if (n.a) { if (Array.isArray(v)) for (let i = 0; i < v.length; i++) __ataZStrict(issues, P, pat + '/*', ip + '/' + i, v[i]); return }
 //</arrays>
   if (!n.k || v === null || typeof v !== 'object' || Array.isArray(v)) return
@@ -347,14 +376,14 @@ const __ataZIssues = (errors, T, P, values, R, F) => {
 //</arrays>
     if (stopped === i[6] && i[5] !== 2) continue
     if (i[5] === 1) stopped = i[6]
-//<unions>
+//<folds>
     if (P[''].v) { out.push([i[2], i[3], i[4], undefined, i[5] === 1 || i[7] === 1, i[6]]); continue }
-//</unions>
+//</folds>
     out.push([i[2], i[3], i[4]])
   }
-//<unions>
+//<folds>
   if (P[''].v) return __ataZFold(P, out, values)
-//</unions>
+//</folds>
   return out
 }
 // One document: { data } as zod returns it, or { issues } as zod reports them.

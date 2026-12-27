@@ -192,6 +192,16 @@ export function resolver() { const schema = useDelete('A@b.co'); return zodResol
     await same(`${HEAD}const SAY = (k: string) => k === 'whole' ? '' : 'say ' + k\nconst schema = ${EVENT}\nexport function resolver() { useT(); return zodResolver(schema) }\n`, EVENT_DOC, false, superDocs)
     await same(`${HEAD}const schema = z.object({ u: z.url().superRefine((v, ctx) => { if (v.length > 9) ctx.addIssue(v) }).or(z.literal('')), b: z.string() })\nexport function resolver() { useT(); return zodResolver(schema) }\n`.replace('ctx.addIssue(v)', "ctx.addIssue({ message: v })"), { u: ' https://a.bc ', b: 'x' }, false, [{ u: ' https://a.bcdef\t ', b: 'x' }, { u: 'https:/ab', b: 'x' }])
   })
+  it('z.ZodIssueCode.custom reads nothing of zod', async () => {
+    const key = "z.object({ k: z.string().superRefine((v, ctx) => { if (v === '') { return } if (v[0] !== '{') { ctx.addIssue({ code: z.ZodIssueCode.custom, message: `no key: z.ZodIssueCode.custom ${v}` }) } }), b: z.string() })"
+    const out = await same(`${HEAD}const schema = ${key}\nexport function resolver() { useT(); return zodResolver(schema) }\n`, { k: '{', b: 'x' }, false, [{ k: '', b: 'x' }, { k: 'a', b: 'x' }, { k: 'a' }, { k: 1, b: 1 }])
+    assert.match(out, /code: 'custom' {13}/); assert.match(out, /no key: z\.ZodIssueCode\.custom/)
+    // A name that is not zod's there.
+    assert.equal(compile(`${HEAD}const say = (z: any) => ({ code: z.ZodIssueCode.custom })\nconst schema = ${key}\nexport function resolver() { useT(); say(1); return zodResolver(schema) }\n`).code, null)
+  })
+  it('a record on a page', async () => {
+    await same(`${HEAD}const schema = z.object({ headers: z.record(z.string(), z.string().trim().min(2, 'short')), flags: z.record(z.string(), z.object({ on: z.boolean() })).optional() })\nexport function resolver() { useT(); return zodResolver(schema) }\n`, { headers: { 'x-a': ' abc ' }, flags: { 'a.b': { on: true } } }, false, [{ headers: {} }, { headers: { 'x-a': 'a', b: 'abc', 'c/d': 1 }, flags: { k: { on: 1 }, 'a.b': {} } }, { headers: [] }, { headers: null }, { headers: JSON.parse('{"__proto__":"a","a":"bc"}') }])
+  })
   it('a part made by a hook of another module, and a schema made by one', async () => {
     const one = await same(`${HEAD}import { usePassword } from './rules/password'\nfunction useChange() {\n  const { t } = useT()\n  const rule = usePassword('hint')\n  return z.object({ old: z.string().min(1, t('old')), next: rule, again: z.string() }).refine((d) => d.old !== d.next, { path: ['next'], message: t('same') })\n}\nexport function resolver() { const schema = useChange(); return zodResolver(schema) }\n`, { old: 'a', next: 'abc', again: 'x' })
     assert.match(one, /const rule = useAtaF0\('hint'\)/)
