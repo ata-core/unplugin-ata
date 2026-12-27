@@ -186,8 +186,9 @@ const __ataZPrep = (P, pat, v) => {
 // option's issue from one a refine above the union gives a path into it.
 // The places of the document a pattern stands for: one for each item.
 const __ataZSpots = (doc, pat) => pat.split('/*').reduce((l, rest, i) => i ? l.flatMap((at) => { const v = __ataZAt(doc, at); return Array.isArray(v) ? v.map((_, k) => at + '/' + k + rest) : [] }) : [rest], [])
-const __ataZFold = (P, issues, doc) => {
+const __ataZFold = (P, issues, doc, below = '') => {
   for (const pat of Object.keys(P).filter((p) => P[p].g || P[p].t || P[p].e).sort((a, b) => b.length - a.length)) for (const at of __ataZSpots(doc, pat)) {
+    if (!(at + '/').startsWith(below + '/')) continue
 //<records>
     // A value of a record is named by its key.
     if (P[pat].e) { const { of } = __ataZAt(doc, at) || {}; if (of) issues = issues.map((i) => { if (!i[5].startsWith(at + '/')) return i; const k = i[0].slice(at.length + 1).split('/', 1)[0]; return [at + '/' + __ataZEsc(of[k]) + i[0].slice(at.length + 1 + k.length), ...i.slice(1)] }); continue }
@@ -251,7 +252,8 @@ const __ataZRefine = (issues, P, R, F, doc) => {
 //<unions>
     // Under a union an option may have stopped where the union has not: what
     // the union says of its options decides, and which of them is its value.
-    if (P[''].v && __ataZFold(P, issues.filter((i) => i[6].startsWith(ip + '/')).map((i) => [i[6], i[3], i[4], undefined, i[5] === 1 || i[7], i[6]]), doc).some((i) => i[4])) continue
+    // One above the refine has no say: what its other options take is not asked.
+    if (P[''].v && __ataZFold(P, issues.filter((i) => i[6].startsWith(ip + '/')).map((i) => [i[6], i[3], i[4], undefined, i[5] === 1 || i[7], i[6]]), doc, ip).some((i) => i[4])) continue
 //</unions>
     // zod hands a refine what it has parsed so far: an object or an array as
     // it would be handed back, unknown keys gone.
