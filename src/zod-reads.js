@@ -5,6 +5,8 @@
 // page such a read is written as the value it gives, and the import leaves
 // the file where nothing else of it is read.
 //
+// `export const ROLES = roleSchema.options` is read the same way.
+//
 // It is done only where the value can be read from the text and nothing in
 // the project changes it: an enum's names come from the application's own
 // zod, an object is a literal of its module that every module of the project
@@ -47,6 +49,11 @@ function declared (root, name, but = null) {
     else if (n.type === 'CatchClause') has(n.param)
   })
   return hit
+}
+// The declarator of a name at the top of a module.
+function declaratorOf (ast, name) {
+  for (const st of ast.program.body) { const d = st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st; if (d.type === 'VariableDeclaration') for (const x of d.declarations) if (x.id.type === 'Identifier' && x.id.name === name) return x }
+  return null
 }
 // The value uses of a name, an import or export list left out.
 function usesIn (root, name) {
@@ -218,7 +225,7 @@ export function readsForPage (code, file, { resolve, text, kind, inert, importer
       const [name, local = name] = part.trim().split(/\s+as\s+/)
       if (!/^[\w$]+$/.test(local) || !/^[\w$]+$/.test(name)) continue
       const at = `(?<![\\w$.])${local.replace(/\$/g, '\\$')}\\b[^\\w$;=]{0,40}?\\.\\s*`
-      const names = new RegExp(at + '(?:enum|options|shape)\\b').test(code)
+      const names = new RegExp(at + '(?:enum|options|shape)\\b').test(code) || (zod && new RegExp(`\\bconst\\s+${name.replace(/\$/g, '\\$')}\\s*(?::[^=;]*)?=\\s*[\\w$]+(?:\\s*\\.\\s*[\\w$]+)*?\\s*\\.\\s*(?:enum|options)\\b`).test(text(to) || ''))
       if (!names && !new RegExp(at + '[\\w$]').test(code) && !new RegExp(at.replace(/\\\.\\s\*$/, '') + '\\[').test(code)) continue
       // An object is read where its module makes schemas; an enum may also
       // come through a module that hands on what another has.
@@ -247,7 +254,7 @@ export function readsForPage (code, file, { resolve, text, kind, inert, importer
       const name = sp.local.name; const from = nameOf(sp.imported)
       const uses = usesIn(ast.program, name)
       if (!uses.length || declared(ast.program, name)) continue
-      const edits = enumReads(to, from, name, uses) || objectReads(to, from, name)
+      const edits = enumReads(to, from, name, uses) || namedReads(to, from, name, uses) || objectReads(to, from, name)
       if (!edits || (!edits.rest && !inert(to))) continue
       for (const [node, js, up] of edits) {
         // `{ name }` cannot hold a member read, so a value never lands in a
@@ -274,22 +281,12 @@ export function readsForPage (code, file, { resolve, text, kind, inert, importer
       steps.push([path[i], path.slice(0, i).map((p) => p.key)])
     }
     if (!steps.length) return null
-    const ctx = { resolve, read: (f) => { files.add(f); return readModule(f, parse) }, changed: (f, name) => changedByImporter(f, name, importers, (g) => readModule(g, parse)), file, depth: 0, stack: new Set(), zods: [] }
-    const src = schemaSource(name, { ...info, zod: info.zod }, code, true, {}, ctx)
-    if (!src || !ctx.zods.length) return null
-    const first = ctx.zods[0]
-    const z = zodFor(first.file, first.source, first.kind)
-    if (!z) return null
-    for (const m of ctx.zods) { const other = zodFor(m.file, m.source, m.kind); if (!other || other.object !== z.object) return null }
-    let schema
-    try { schema = new Function('__ataZ', src.text)(z) } catch { return null }
+    const schema = schemaOf(name, info, code, file)
+    if (!schema) return null
     const out = []; out.rest = rest
     for (const [step, above] of steps) {
-      let node = schema
-      for (let j = 0; j < above.length; j += 2) { const shape = node && node._zod && node._zod.def.type === 'object' ? node._zod.def.shape : null; node = shape && Object.prototype.hasOwnProperty.call(shape, above[j + 1]) ? shape[above[j + 1]] : null }
-      if (!node || !node._zod || node._zod.def.type !== 'enum') return null
-      const v = node[step.key]
-      if (step.key === 'enum' ? !plainEnum(v) : !(Array.isArray(v) && plainEnum({ ...v }))) return null
+      const v = namesOf(schema, above, step.key)
+      if (!v) return null
       // One name of the enum is written as it is.
       const next = pathOf(step.node, step.up)[0]
       if (step.key === 'enum' && next && Object.prototype.hasOwnProperty.call(v, next.key)) { out.push([next.node, write(v[next.key]), next.up]); continue }
@@ -298,6 +295,52 @@ export function readsForPage (code, file, { resolve, text, kind, inert, importer
       out.push([step.node, hoist(to + '\0' + from + '\0' + [...above, step.key].join('.'), js), step.up])
     }
     return others(to, from, (ast, local) => usesIn(ast.program, local).every(([n, up]) => { const p = pathOf(n, up).find((p) => p.key === 'options' || p.key === 'enum'); return !p || !changed(p.node, p.up) })) ? out : null
+  }
+  // The schema a name of a module stands for, built with the application's zod.
+  function schemaOf (name, of, code, file) {
+    const ctx = { resolve, read: (f) => { files.add(f); return readModule(f, parse) }, changed: (f, name) => changedByImporter(f, name, importers, (g) => readModule(g, parse)), file, depth: 0, stack: new Set(), zods: [] }
+    const src = schemaSource(name, { ...of, zod: of.zod }, code, true, {}, ctx)
+    if (!src) return null
+    const zods = ctx.zods.length ? ctx.zods : of.zod ? [{ file, source: of.zod.source, kind: of.zod.kind }] : []
+    if (!zods.length) return null
+    const z = zodFor(zods[0].file, zods[0].source, zods[0].kind)
+    if (!z) return null
+    for (const m of zods) { const other = zodFor(m.file, m.source, m.kind); if (!other || other.object !== z.object) return null }
+    try { return new Function('__ataZ', (of.zod ? `const ${of.zod.local} = __ataZ;\n` : '') + src.text)(z) } catch { return null }
+  }
+  // The names of the enum at a place of a schema (`['shape', 'role']`).
+  function namesOf (node, above, key) {
+    for (let j = 0; j < above.length; j += 2) { const shape = node && node._zod && node._zod.def.type === 'object' ? node._zod.def.shape : null; node = shape && Object.prototype.hasOwnProperty.call(shape, above[j + 1]) ? shape[above[j + 1]] : null }
+    if (!node || !node._zod || node._zod.def.type !== 'enum') return null
+    const v = node[key]
+    return (key === 'enum' ? plainEnum(v) : Array.isArray(v) && plainEnum({ ...v })) ? v : null
+  }
+  // `export const ROLES = roleSchema.options`: the constant is the list.
+  function namedReads (to, from, name, uses) {
+    const code = text(to)
+    const ast = code && parseModule(code); const of = ast && readZodFile(ast, false)
+    const local = of && of.exports.get(from); const c = local && of.consts.get(local)
+    if (!c || c.local || declared(ast.program, local, declaratorOf(ast, local))) return null
+    const init = uncast(c.init); let at = init; const keys = []
+    while (at && isMember(at)) { if (at.computed || at.optional || at.property.type !== 'Identifier') return null; keys.unshift(at.property.name); at = uncast(at.object) }
+    const key = keys.pop()
+    if (!at || at.type !== 'Identifier' || (key !== 'options' && key !== 'enum') || keys.length % 2 || keys.some((k, i) => i % 2 === 0 && k !== 'shape')) return null
+    const quiet = (list) => list.every(([n, up]) => !changed(n, up))
+    if (!quiet(uses) || !quiet(usesIn(ast.program, local).filter(([, up]) => !(up[0].type === 'VariableDeclarator' && up[1] === 'id')))) return null
+    const schema = schemaOf(at.name, of, code, to)
+    const v = schema && namesOf(schema, keys, key); const js = v && write(v)
+    if (!js || js.length > MOST) return null
+    if (!others(to, from, (ast, local) => !declared(ast.program, local) && quiet(usesIn(ast.program, local)))) return null
+    files.add(to)
+    const out = []
+    for (const [n, up] of uses) {
+      const next = key === 'enum' ? pathOf(n, up)[0] : null
+      if (next && Object.prototype.hasOwnProperty.call(v, next.key)) { out.push([next.node, write(v[next.key]), next.up]); continue }
+      // `{ ROLES }` would lose its name, and a tag is not a list.
+      if (n.type !== 'Identifier' || (up[0].type === 'ObjectProperty' && up[0].shorthand)) return null
+      out.push([n, hoist(to + '\0' + from, js), up])
+    }
+    return out
   }
   function objectReads (to, from, name) {
     const other = parseModule(text(to) || '')

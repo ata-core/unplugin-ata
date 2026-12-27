@@ -562,9 +562,10 @@ function of the project that returns them). Not carried, so the call stays as
 written and zod stays on that page: a union read through `safeParse`, a discriminated union with `unionFallback`, a check written after
 `nullable()` or `default()`, a default the field would refuse or rewrite, a
 default inside an array's items, `catch`, `prefault`, `url()` with
-`hostname`, `protocol` or `normalize` or with a check other than `refine` after
+`hostname`, `protocol` or `normalize` or with a rewrite such as `trim` after
 it, an async `refine`, any other `superRefine` (`fatal`, another `code`), one read through `safeParse`,
-`transform`, `coerce` on anything but a number, a
+a `transform` whose function takes more than the value, is async, or stands in
+a union or before a `pipe`, `coerce` on anything but a number, a
 rewrite such as `trim` between two checks, an object with a catchall of
 its own (`.catchall(z.string())`), a strict object whose
 message is a function of the keys, number formats other than `int`, a schema

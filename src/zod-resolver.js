@@ -22,12 +22,14 @@
 // nested objects, arrays of these, and refine where its function reads its
 // argument and what of its module cannot change (helpersOf), also after
 // url(), and strict objects; nullable(), nullish() and optional()
-// around any of them in any order, default() with a constant the field
-// itself passes, any() and unknown(), loose objects, in a form a union of
-// these outside an array, and arrays whose items may be missing. Refused: a
-// discriminated union, a refine that reads anything else, transform, catch, a default the field would
-// refuse, coerce on anything but a number, a rewrite between two checks, an
-// object with a catchall of its own, zod 3.
+// around any of them in any order, transform() with a function of the value
+// alone and the refines after it, lengths and patterns after url(), default()
+// with a constant the field itself passes, any() and unknown(), loose objects,
+// in a form a union of these, and arrays whose items may be missing. Refused:
+// a refine that reads anything else, a transform that takes the context or has
+// a pipe after it, catch, a default the field would refuse, coerce on anything
+// but a number, a rewrite between two checks, an object with a catchall of its
+// own, zod 3.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -74,7 +76,7 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   const ops = OPS.filter((_, i) => rewrites && (!kinds.ops || kinds.ops.has(i)))
   for (const k of OPS) parts[k] = ops.includes(k)
   parts.ops = ops.length > 0; parts.asis = !parts.ops; parts.folds = kinds.unions || kinds.records
-  for (const k of ['issues', 'nulls', 'defaults', 'missing', 'loose', 'unions', 'tagged', 'records', 'holes']) parts[k] = kinds[k]
+  for (const k of ['transforms', 'issues', 'nulls', 'defaults', 'missing', 'loose', 'unions', 'tagged', 'records', 'holes']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
   // The last rewrite left needs no question: every number in the plans is one of them.
@@ -180,6 +182,37 @@ const PROBE = {}; let probed = null
 export const superFn = (fn) => { const w = (v, ctx) => { if (v === PROBE) { probed = w; return } return w.fn(v, ctx) }; w.fn = fn; w.reports = true; return w }
 const superOf = (c) => { probed = null; try { c._zod.check({ value: PROBE, issues: [] }) } catch { return null } return probed }
 
+// What a transform can stand on.
+const TURNS = new Set(['string', 'number', 'boolean', 'enum', 'literal', 'array', 'pipe'])
+// Why a transform's function is more than a function of its value that
+// answers at once, or null. zod hands it a context too, which is not on the
+// page. A function of the module is written among the copies it stands in
+// (HELD) and named at their end.
+function valueAlone (fn) {
+  if (typeof fn !== 'function') return 'a transform that is not a function is not carried'
+  const ONE_VALUE = 'a transform that takes more than the value is not carried'
+  const text = String(fn)
+  if (/\b(?:async|await|Promise|import|fetch|arguments|this)\b|\.then\b/.test(text)) return 'a transform that may not answer at once is not carried'
+  let node
+  // The function a copy ends in, through the names and the scopes around it.
+  const last = (n, scope) => {
+    if (n && n.type === 'CallExpression' && !n.arguments.length && n.callee.type === 'ArrowFunctionExpression' && n.callee.body.type === 'BlockStatement') {
+      const { body } = n.callee.body; const end = body[body.length - 1]
+      return end && end.type === 'ReturnStatement' ? last(end.argument, body) : null
+    }
+    if (!n || n.type !== 'Identifier') return n
+    for (const st of scope) {
+      if (st.type === 'FunctionDeclaration' && st.id.name === n.name) return st
+      if (st.type === 'VariableDeclaration') for (const d of st.declarations) if (d.id.name === n.name) return last(d.init, scope.slice(0, scope.indexOf(st)))
+    }
+    return null
+  }
+  try { node = last(parseExpression(text.startsWith(HELD[0]) ? text.slice('(...__ataA) => '.length, -'(...__ataA)'.length) : text), []) } catch { return ONE_VALUE }
+  if (!node || !/^(?:ArrowFunctionExpression|FunctionExpression|FunctionDeclaration)$/.test(node.type)) return ONE_VALUE
+  if (node.params.length > 1 || node.params.some((q) => q.type === 'RestElement')) return ONE_VALUE
+  return null
+}
+
 export function planZod (schema, opts = {}) {
   const table = {}      // schemaPath -> [rank, code, message] | { type entries }
   const paths = {}      // instancePath -> { o: order, u: [code, message] when undefined }
@@ -209,11 +242,31 @@ export function planZod (schema, opts = {}) {
   const URL_CHECK = new Function(`return (${urlCheckText({})})`)()
   const url = (d, rank, ip, here, last) => {
     if ('normalize' in d || 'hostname' in d || 'protocol' in d) no('url() with normalize, hostname or protocol is not carried')
-    if (!last) no('a check other than refine() written after url() is not carried (url() rewrites the value it passes)')
+    if (!last) no('a check written after url() that is not a refine, a length or a pattern is not carried (url() rewrites the value it passes)')
     urls.add(ip)
     const [code, message] = one(node0(ip), 'not a url', (i) => i.code === 'invalid_format' && i.format === 'url', 'url')
     asked.push(null); refines.push([ip, rank, fns.push(URL_CHECK) - 1, message, '', d.abort ? 1 : 0, code])
     here.x = (here.x || []).concat(4); rewrites = true
+  }
+  // The checks url() may have after it. A length or a pattern reads the value
+  // url() hands back, which the written schema does not see: the page runs it
+  // as it runs a refine, with zod's own code and message.
+  const AFTER = new Set(['custom', 'min_length', 'max_length', 'length_equals'])
+  const canFollow = (c) => { const d = c._zod.def; return AFTER.has(d.check) || (d.check === 'string_format' && d.pattern instanceof RegExp && !(d.includes instanceof String) && patternRefusal(c, d) === null) }
+  const follow = (ip, rank, d, test, [code, message]) => { asked.push(null); refines.push([ip, rank, fns.push(afterUrl(new Function(`return ${test}`)())) - 1, message, '', d.abort ? 1 : 0, code]) }
+  // transform(): a function of the value alone that answers at once.
+  const transform = (d, rank, ip, here) => {
+    const fn = d.transform
+    if (options) no('a transform inside a union is not carried')
+    if (ip === '') no('the schema is a transform or a pipe, which is not carried')
+    const under = Object.keys(paths).filter((p) => p === ip || p.startsWith(ip + '/')).map((p) => paths[p])
+    if (under.some((n) => n.s || n.g || n.t || n.e || n.m)) no('a transform of a union, a record, a strict object or a field of any() is not carried')
+    const why = valueAlone(fn)
+    if (why) no(why)
+    const outside = closesOver(String(fn), opts.zodNames || null)
+    if (outside.length) no(`a transform that reads ${outside.map((n) => '`' + n + '`').join(', ')} from outside its own argument is not carried`)
+    here.f = rank; rewrites = true; kinds.transforms = true
+    asked.push(null); refines.push([ip, rank, fns.push(fn) - 1, null, 1, 0])
   }
   const refine = (d, rank, ip, owner, c) => {
     // superRefine(): the function reports its own issues, each a custom one
@@ -273,6 +326,14 @@ export function planZod (schema, opts = {}) {
     // to a second string schema. The first says what is not text, and the
     // second is not asked then, so its message for a wrong type is never
     // said: the probes below are put to the whole.
+    // z.string().transform(fn), and the refines written after it: the page
+    // runs the function between the checks of what is under it and those.
+    let turned = null
+    if (def.type === 'pipe' && def.out._zod.def.type === 'transform' && !def.transform && !def.reverseTransform) {
+      turned = def; node = def.in; def = node._zod.def
+      if (!TURNS.has(def.type)) no(`a transform of ${def.type === 'pipe' ? 'a transform or a pipe' : def.type} is not carried`)
+      if ((turned.out._zod.def.checks || []).length || (turned.checks || []).some((c) => c._zod.def.check !== 'custom')) no('a check other than refine() written after a transform is not carried')
+    }
     let before = null; let piped = null
     if (def.type === 'pipe') {
       const [from, to] = [def.in._zod.def, def.out._zod.def]
@@ -358,7 +419,7 @@ export function planZod (schema, opts = {}) {
       if (post.length) { here.x = post; rewrites = true }
       // z.email() and the like: the format is the schema itself and is
       // checked before its checks.
-      if (def.check === 'string_format' && def.format === 'url' && !(def.pattern instanceof RegExp)) url(def, -0.5, ip, here, checks.every((c) => c._zod.def.check === 'custom'))
+      if (def.check === 'string_format' && def.format === 'url' && !(def.pattern instanceof RegExp)) url(def, -0.5, ip, here, checks.every(canFollow))
       else if (def.check === 'string_format') {
         const refusal = patternRefusal(before ? piped : node, def)
         if (refusal) no(refusal)
@@ -387,7 +448,20 @@ export function planZod (schema, opts = {}) {
           refines.push([ip, rank, fns.push(Object.assign((v) => v.includes(has), { page: true, toString: () => `(v) => v.includes(__ataM[${i}])` })) - 1, message, '', d.abort ? 1 : 0, code])
           return
         }
-        if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, checks.slice(rank + 1).every((x) => x._zod.def.check === 'custom')); return }
+        if (d.check === 'string_format' && d.format === 'url' && !(d.pattern instanceof RegExp)) { url(d, rank, ip, here, checks.slice(rank + 1).every(canFollow)); return }
+        if (urls.has(ip)) {
+          const long = countsCharacters(c) ? '[...v].length' : 'v.length'
+          if (d.check === 'min_length') { if (d.minimum >= 1) follow(ip, rank, d, `(v) => ${long} >= ${d.minimum}`, one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')) } else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); follow(ip, rank, d, `(v) => ${long} <= ${d.maximum}`, one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')) } else if (d.check === 'length_equals') {
+            if (d.length > 100000) no('a very long length')
+            if (d.length >= 1) follow(ip, rank, d, `(v) => ${long} >= ${d.length}`, one(node, 'a'.repeat(d.length - 1), (i) => i.code === 'too_small' && i.exact === true, 'length'))
+            follow(ip, rank, d, `(v) => ${long} <= ${d.length}`, one(node, 'a'.repeat(d.length + 1), (i) => i.code === 'too_big' && i.exact === true, 'length'))
+          } else {
+            const bad = ['', ' ', '\u0000', 'x', '@', '0', 'A', '~', 'a b'].find((s) => !new RegExp(d.pattern.source, d.pattern.flags).test(s))
+            if (bad === undefined) no('a pattern no probe breaks')
+            follow(ip, rank, d, `(v) => new RegExp(${JSON.stringify(d.pattern.source)}, ${JSON.stringify(d.pattern.flags)}).test(v)`, one(node, bad, (i) => i.code === 'invalid_format' && i.format === d.format && (i.pattern === undefined || i.pattern === String(d.pattern)), 'format'))
+          }
+          return
+        }
         if (d.check === 'min_length') { if (d.minimum < 1) return; atLeast(c, d.minimum, [rank, ...one(node, 'a'.repeat(d.minimum - 1), (i) => i.code === 'too_small' && i.minimum === d.minimum, 'min')]) }
         else if (d.check === 'max_length') { if (d.maximum > 100000) no('a very long maximum'); atMost(c, d.maximum, [rank, ...one(node, 'a'.repeat(d.maximum + 1), (i) => i.code === 'too_big' && i.maximum === d.maximum, 'max')]) }
         else if (d.check === 'length_equals') {
@@ -526,6 +600,10 @@ export function planZod (schema, opts = {}) {
       if (required.length) out.required = required
       checks.forEach((c, rank) => refine(c._zod.def, rank, ip, def, c))
     } else no(KINDS[def.type] || `${def.type} is not carried`)
+    if (turned) {
+      transform(turned.out._zod.def, checks.length, ip, here)
+      ;(turned.checks || []).forEach((c, i) => refine(c._zod.def, checks.length + 1 + i, ip, turned, c))
+    }
     // null beside what the field takes: a type the check lets through, and
     // a member of an enum.
     if (nullable) {
@@ -580,7 +658,7 @@ export function parseRefusal (plan) {
   if (plan.indexed) return 'a refine whose path names an index is not carried for safeParse'
   for (const r of plan.refines || []) {
     let pat = r[0]
-    if (r[4] === '') continue
+    if (r[4] === '' || r[4] === 1) continue
     if (plan.paths[pat] && plan.paths[pat].a) return 'a refine with a path, written on an array, is not carried for safeParse'
     for (const seg of r[4].slice(1).split('/')) { pat += '/' + seg; if (plan.paths[pat] && plan.paths[pat].a) return 'a refine whose path leads into an array is not carried for safeParse' }
   }
@@ -778,6 +856,9 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
     // The sample is one the field itself takes, under optional(), nullable()
     // and default(): null and a missing value are handed to it further down.
     while (def.type === 'optional' || def.type === 'nullable' || def.type === 'default') { if (def.type !== 'nullable') optional = true; node = def.innerType; def = node._zod.def }
+    // Under a transform, what it is given; the sample is put to the whole.
+    const whole = node
+    if (def.type === 'pipe' && def.out._zod.def.type === 'transform') { node = def.in; def = node._zod.def }
     if (def.type === 'union') { leaves.push(ip); unions = Math.max(unions, def.options.length); if (def.discriminator !== undefined) named.push([ip.concat(def.discriminator), def.options.flatMap((o) => [...(o._zod.propValues || {})[def.discriminator] || []])]); return good(def.options[turn % def.options.length], ip) }
     if (def.type === 'object') { objects.push(ip); const out = {}; for (const [k, child] of Object.entries(def.shape)) out[k] = good(child, ip.concat(k)); return out }
     if (def.type === 'record') {
@@ -799,7 +880,7 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
       return Array.from({ length: n }, () => copyOf(item))
     }
     const candidates = def.type === 'enum' ? Object.values(def.entries) : def.type === 'literal' ? def.values : POOL.concat(regexSamples(def.type === 'pipe' ? def.out._zod.def : def))
-    const ok = candidates.find((c) => c !== undefined && ran(() => node.safeParse(c)).success)
+    const ok = candidates.find((c) => c !== undefined && ran(() => whole.safeParse(c)).success)
     if (ok === undefined && !optional) throw Object.assign(new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`), { sample: true })
     leaves.push(ip)
     const near = def.type === 'pipe' ? def.out._zod.def : def
