@@ -16,7 +16,7 @@ const uncast = (n) => { while (/^(?:TSAsExpression|TSSatisfiesExpression|TSNonNu
 
 // The constants of a parsed module that only build a schema: [statement,
 // declarator, holder], `holder` for a list or an object that has schemas in
-// it and is not one. `ask(spec, name)` says whether what another module
+// it, or the names of an enum, and is not one. `ask(spec, name)` says whether what another module
 // exports under a name is a schema.
 export function pureSchemas (ast, ask = null) {
   const zod = new Set(); const taken = new Map()
@@ -92,6 +92,9 @@ export function pureSchemas (ast, ask = null) {
     }
     return look(n) && (made || n.properties?.some((p) => p.type === 'SpreadElement'))
   }
+  // `role.options`, `user.shape.role.enum`: the names of an enum, which
+  // reading does nothing.
+  const lists = (n) => { n = uncast(n); return n.type === 'MemberExpression' && !n.computed && /^(?:options|enum)$/.test(n.property.name) && builds(n.object) }
   const held = new Set()
   const out = []; const named = []; out.named = named
   for (const st of ast.program.body) {
@@ -101,6 +104,7 @@ export function pureSchemas (ast, ask = null) {
     for (const x of d.declarations) {
       if (x.id.type !== 'Identifier' || !x.init) continue
       if (holds(x.init)) { held.add(x.id.name); out.push([st, x, true]); continue }
+      if (lists(x.init)) { out.push([st, x, true]); continue }
       // Another name for a schema: nothing to mark, and a call on it builds.
       if (uncast(x.init).type === 'Identifier') { if (!zod.has(uncast(x.init).name) && builds(x.init)) { schemas.add(x.id.name); named.push(x.id.name) } continue }
       if (uncast(x.init).type !== 'CallExpression' || !builds(x.init)) continue

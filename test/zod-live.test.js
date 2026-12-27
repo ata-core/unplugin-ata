@@ -301,6 +301,6 @@ export function resolver() { useT(); return zodResolver(z.object({ key: z.string
     const check = (s) => { const p = planZod(s); const v = new ata.Validator(p.json, { richErrors: false }); assert.equal(selfCheck(s, p, (d) => v.validate(d)), null) }
     check(z.object({ a: z.string().trim().pipe(z.email('M')), b: z.string().toLowerCase().pipe(z.string().min(3).max(5)).optional() }))
     check(z.object({ a: z.string().pipe(z.string().trim().length(2).refine((v) => v !== 'ab')).nullable() }))
-    for (const s of [z.string().min(2).pipe(z.email()), z.string().pipe(z.coerce.number()), z.string().pipe(z.email()).refine(() => true), z.string().transform((v) => v)]) assert.throws(() => planZod(z.object({ a: s })), /pipe/)
+    for (const s of [z.string().min(2).pipe(z.email()), z.string().pipe(z.coerce.number()), z.string().pipe(z.email()).refine(() => true), z.string().transform((v) => v).pipe(z.string())]) assert.throws(() => planZod(z.object({ a: s })), /pipe/)
   })
 })

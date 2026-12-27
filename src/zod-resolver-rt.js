@@ -42,8 +42,16 @@ const __ataZKey = (P, ip) => {
 // copy: each field is read once and as zod reads it, an inherited one too
 // (the name of a DOMException, a getter of a class), and what is handed back
 // is what was checked. A value of the wrong type is left for the check to refuse.
-const __ataZStrip = (P, pat, v) => {
+const __ataZStrip = (P, pat, v
+//<transforms>
+  , before
+//</transforms>
+) => {
   const n = P[pat]
+//<transforms>
+  // What a transform left (__ataZRefine) is handed back as it is.
+  if (n.f !== undefined && !before) return v
+//</transforms>
 //<records>
   if (n.e) { if (!Array.isArray(v)) return v; const out = {}; v.of.forEach((k, i) => { out[k] = __ataZStrip(P, pat + '/*', v[i]) }); return out }
 //</records>
@@ -227,7 +235,7 @@ const __ataZFold = (P, issues, doc, below = '') => {
 // value, an enum that does not match or an oversized array anywhere under
 // it, or an earlier check of its own that stops. A length or a pattern that
 // fails does not stop it. R is [pattern, rank, function, message, path, stops,
-// code: 'custom' when left out]
+// code: 'custom' when left out], and a transform is one whose path is 1,
 // in that order of evaluation; an issue is [order key, rank, path, code,
 // message, stop, owner, stops (2: outright), an array's own length check].
 const __ataZRefine = (issues, P, R, F, doc) => {
@@ -242,12 +250,39 @@ const __ataZRefine = (issues, P, R, F, doc) => {
     }
     return out
   }
+//<transforms>
+  const turned = new Set()
+//</transforms>
   for (const r of R) for (const ip of places(r[0])) {
     const v = __ataZAt(doc, ip)
-    if (v === undefined) continue
+//<transforms>
+    // transform(): run once, where nothing was said of the value or of what
+    // is in it, and its answer takes the value's place in the copy. A refine
+    // written after it is handed that answer, whatever it is, or not run.
+    const late = r[1] > P[r[0]].f
+    if (late && !turned.has(ip)) continue
+//</transforms>
+    if (v === undefined
+//<transforms>
+      && !late
+//</transforms>
+    ) continue
 //<nulls>
-    if (v === null && P[r[0]].n) continue
+    if (v === null && P[r[0]].n
+//<transforms>
+      && !late
+//</transforms>
+    ) continue
 //</nulls>
+//<transforms>
+    if (r[4] === 1) {
+      const left = __ataZStrip(P, r[0], v, true); const at = ip.lastIndexOf('/')
+      const said = issues.some((i) => i[6] === ip || i[6].startsWith(ip + '/'))
+      if (!said) turned.add(ip)
+      __ataZAt(doc, ip.slice(0, at))[__ataZSeg(ip.slice(at + 1))] = said ? left : F[r[2]](left)
+      continue
+    }
+//</transforms>
     if (issues.some((i) => (i[5] === 1 || i[7]) && (i[6] === ip ? i[1] < r[1] : ip.startsWith(i[6] + '/') || i[6].startsWith(ip + '/')
 //<unions>
       && !P[''].v

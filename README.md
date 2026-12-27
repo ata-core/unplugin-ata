@@ -531,7 +531,7 @@ unknown keys are handed back after the fields as zod hands them back, unions of 
 these in a form, as a field, as an item of an array or as the whole form (`z.email().or(z.literal(''))`,
 `z.union([a, b])`), discriminated unions whose options are named by texts,
 numbers or booleans, whose errors are placed as the installed
-`@hookform/resolvers` places them (5.1.0 to 7.0.34; with any other version such
+`@hookform/resolvers` places them (5.1.0 to 7.0.34, and a later one whose zod resolver is the same; with any other version such
 a form keeps zod), arrays whose items may be missing (`z.array(item.optional())`), records of any
 names (`z.record(z.string(), value)`; one whose keys are held to more than
 `z.string()`, or that is the whole form, keeps zod), and `refine` on any of them where its function reads its own argument
@@ -562,9 +562,10 @@ function of the project that returns them). Not carried, so the call stays as
 written and zod stays on that page: a union read through `safeParse`, a discriminated union with `unionFallback`, a check written after
 `nullable()` or `default()`, a default the field would refuse or rewrite, a
 default inside an array's items, `catch`, `prefault`, `url()` with
-`hostname`, `protocol` or `normalize` or with a check other than `refine` after
+`hostname`, `protocol` or `normalize` or with a rewrite such as `trim` after
 it, an async `refine`, any other `superRefine` (`fatal`, another `code`), one read through `safeParse`,
-`transform`, `coerce` on anything but a number, a
+a `transform` whose function takes more than the value, is async, or stands in
+a union or before a `pipe`, `coerce` on anything but a number, a
 rewrite such as `trim` between two checks, an object with a catchall of
 its own (`.catchall(z.string())`), a strict object whose
 message is a function of the keys, number formats other than `int`, a schema

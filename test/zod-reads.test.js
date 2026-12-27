@@ -21,6 +21,8 @@ export const role = z.enum(['admin', 'member'])
 export const level = z.enum({ LOW: 1, HIGH: 2 })
 export const user = z.object({ name: z.string(), role })
 export const api = { notes: { get: { method: 'GET', path: '/notes', secure: true, responses: { 200: z.array(Note) } } }, limit: 5 }
+export const ROLES = role.options
+export const FIELD = user.shape.role.enum
 `
 const CALL = `const send = (base: string, route: any) => [base + route.path, route.method]\n`
 
@@ -61,6 +63,14 @@ describe('plain reads of a zod constant in a build for a page', () => {
 
   it('writes the names of a field\'s enum, and reads under a cast or a type', async () => {
     await written(`import { user, role as r } from '../api'\ntype R = typeof r\nexport const a = user.shape.role.options\nexport const b = (r as any).options\nexport const c: R[] = [r!.enum.member as any]\n`)
+  })
+
+  it('writes a constant that is an enum\'s names', async () => {
+    const code = await written(`import { ROLES, FIELD } from '../api'\nconst last = (l: readonly string[]) => l[l.length - 1]\nexport const a = ROLES.map((r) => r + '!')\nexport const b = last(ROLES)\nexport const c = [FIELD.admin, FIELD]\n`)
+    assert.equal(code.match(/\["admin","member"\]/g).length, 1)
+    for (const use of ['ROLES.push("x")', 'ROLES[0] = "x"', '({ ROLES })']) await left(`import { ROLES } from '../api'\nexport const a = ${use}\n`)
+    await left(`import { ROLES } from '../api'\nexport const a = ROLES\n`, { 'app/other.ts': `import { ROLES } from '../api'\nROLES.reverse()\n` })
+    await left(`import { ROLES } from '../api'\nexport const a = ROLES\n`, { 'api.ts': API + 'ROLES.sort()\n' })
   })
 
   it('writes a route\'s strings where a function of the file reads only those', async () => {

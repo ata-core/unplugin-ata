@@ -56,6 +56,24 @@ const FORMS = {
   'items that may be missing': [z.object({ votes: z.array(z.object({ id: z.string(), type: z.enum(['yes', 'no']).optional() }).optional()), tags: z.array(z.string().min(2).optional()).min(1).max(3) }), () => ({ votes: pick([undefined, [], [undefined, { id: pick(LEAVES), type: pick(LEAVES) }], [null], [{ id: 'a' }, pick(LEAVES)]]), tags: Array.from({ length: next(5) }, () => pick(LEAVES)) })],
 }
 
+it('a later @hookform/resolvers is taken where its zod files are those of one that was read', async () => {
+  const at = createRequire(from).resolve('@hookform/resolvers/zod'); const dist = path.dirname(at)
+  const dir = await fs.mkdtemp(path.join(here, 'fixtures', 'resolvers-'))
+  try {
+    const put = async (name, version, change = '') => {
+      const own = path.join(dir, name, 'node_modules/@hookform/resolvers')
+      await fs.mkdir(path.join(own, 'zod/dist'), { recursive: true })
+      await fs.writeFile(path.join(own, 'package.json'), JSON.stringify({ name: '@hookform/resolvers', version, exports: { './zod': { import: './zod/dist/zod.mjs', require: './zod/dist/zod.js' } } }))
+      for (const f of ['zod.js', 'zod.mjs']) await fs.writeFile(path.join(own, 'zod/dist', f), await fs.readFile(path.join(dist, f), 'utf8') + (f === change ? '\n' : ''))
+      return resolverUnions(path.join(dir, name, 'form.js'))
+    }
+    assert.equal(await put('same', '7.0.999'), 3)
+    assert.equal(await put('major', '8.0.0'), 3)
+    assert.equal(await put('esm', '7.0.999', 'zod.mjs'), null)
+    assert.equal(await put('cjs', '7.0.999', 'zod.js'), null)
+  } finally { await fs.rm(dir, { recursive: true, force: true }) }
+})
+
 describe('unions and missing items against zodResolver', () => {
   for (const [name, [schema, doc]] of Object.entries(FORMS)) {
     it(name, async () => {

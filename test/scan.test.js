@@ -27,7 +27,7 @@ describe('scan', () => {
 let limit = (text: string) => text.length >= 8; limit = (text) => text.length > 9
 const passwords = z.object({ password: z.string().min(8), confirm: z.string() }).refine((v) => limit(v.password))
 const tags = z.object({ profile: z.object({ tags: z.set(z.string()) }) })
-const site = z.object({ site: z.string().url().max(200) })
+const site = z.object({ site: z.string().url().trim() })
 export const make = (min: number) => { const schema = z.object({ name: z.string().min(min) }); return zodResolver(schema) }
 export const a = zodResolver(passwords)
 export const b = zodResolver(tags)
@@ -47,7 +47,7 @@ export const e = zodResolver(loginSchema, undefined, { raw: true })
     assert.match(reasons['schema@8'], /the schema uses `min`, which is not zod, a constant of the file or a constant imported by name/)
     assert.match(reasons['passwords@9'], /a refine reads `limit`, which its module changes/)
     assert.match(reasons['tags@10'], /profile\.tags: set is not carried/)
-    assert.match(reasons['site@11'], /site: a check other than refine\(\) written after url\(\) is not carried/)
+    assert.match(reasons['site@11'], /site: a check written after url\(\) that is not a refine, a length or a pattern is not carried/)
     assert.match(reasons['loginSchema@13'], /passes options/)
     assert.match(reasons['loginSchema@12'], /also used as a value elsewhere/)
     assert.deepEqual(r.failed, [])
@@ -122,7 +122,7 @@ export const e = zodResolver(loginSchema, undefined, { raw: true })
         'apps/b/package.json': '{ "name": "b" }',
         'apps/b/tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }',
         'apps/b/form.ts': form('@/features/schema'),
-        'apps/b/features/schema.ts': `import { z } from 'zod'\nexport const schema = z.object({ site: z.string().url().max(200) })\n`,
+        'apps/b/features/schema.ts': `import { z } from 'zod'\nexport const schema = z.object({ site: z.string().url().trim() })\n`,
         // A name only another application has is not found.
         'apps/b/other.ts': form('@/features/none'),
         'apps/a/src/features/none.ts': schema(2),
@@ -140,7 +140,7 @@ export const e = zodResolver(loginSchema, undefined, { raw: true })
       const kept = Object.fromEntries(r.zod.kept.map((k) => [k.file.split(path.sep).join('/'), k.reason]))
       assert.deepEqual(Object.keys(kept).sort(), ['apps/a/src/memo.tsx', 'apps/a/src/up.ts', 'apps/b/form.ts', 'apps/b/other.ts'])
       assert.equal(r.zod.compiled, 3)
-      assert.match(kept['apps/b/form.ts'], /site: a check other than refine/)
+      assert.match(kept['apps/b/form.ts'], /site: a check written after url/)
       assert.match(kept['apps/b/other.ts'], /`@\/features\/none` was not found among the project's files/)
       assert.match(kept['apps/a/src/up.ts'], /`@acme\/forms\/up` was not found/)
       assert.match(kept['apps/a/src/memo.tsx'], /what a call of `useMemo` from `react` returns, which the build does not run/)
