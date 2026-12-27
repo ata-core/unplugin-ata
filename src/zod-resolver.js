@@ -148,7 +148,17 @@ export class ZodRefused extends Error { get name () { return 'ZodRefused' } }
 const no = (why) => { throw new ZodRefused(why) }
 const esc = (k) => k.replace(/~/g, '~0').replace(/\//g, '~1')
 
-const issuesOf = (node, v) => { const r = node.safeParse(v); return r.success ? [] : r.error.issues }
+// A refine that throws on a value zod's own checks turn away is no part of
+// what those checks say: the field is asked again with its refines quiet.
+const issuesOf = (node, v) => {
+  let r
+  try { r = node.safeParse(v) } catch (e) {
+    const held = (node._zod.def.checks || []).map((c) => c._zod.def).filter((d) => typeof d.fn === 'function').map((d) => [d, d.fn])
+    if (!held.length) throw e
+    try { for (const [d] of held) d.fn = () => true; r = node.safeParse(v) } finally { for (const [d, fn] of held) d.fn = fn }
+  }
+  return r.success ? [] : r.error.issues
+}
 const one = (node, v, pick, what) => { const hit = issuesOf(node, v).filter((i) => i.path.length === 0 && pick(i)); if (hit.length !== 1) no(hit.length ? 'two checks of one kind on this field, which the build cannot tell apart' : `zod did not report the ${what} check the build asked about`); return [hit[0].code, hit[0].message] }
 
 // The type rule of a leaf: a custom message is one zod gives whatever came.
@@ -749,6 +759,7 @@ export function selfCheck (schema, plan, validate, parse = false) {
   } finally { plan.asked.forEach((a, k) => { if (a) a[0].fn = real[k] }) }
   return given ? null : holdTo(schema, plan, validate, parse, null, made)
 }
+const ran = (f) => { try { return f() } catch (e) { return { threw: `${e && e.name}: ${e && e.message}` } } }
 function holdTo (schema, plan, validate, parse, log = null, made = null, keep = null) {
   const rt = RT[+!!plan.rewrites][+!!(plan.kinds && plan.kinds.number)]
   const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) { if (k === '__proto__') Object.defineProperty(o, k, { value: copyOf(d[k]), enumerable: true, writable: true, configurable: true }); else o[k] = copyOf(d[k]) } return o }
@@ -788,7 +799,7 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
       return Array.from({ length: n }, () => copyOf(item))
     }
     const candidates = def.type === 'enum' ? Object.values(def.entries) : def.type === 'literal' ? def.values : POOL.concat(regexSamples(def.type === 'pipe' ? def.out._zod.def : def))
-    const ok = candidates.find((c) => c !== undefined && node.safeParse(c).success)
+    const ok = candidates.find((c) => c !== undefined && ran(() => node.safeParse(c)).success)
     if (ok === undefined && !optional) throw Object.assign(new ZodRefused(`${ip.join('.')}: the build has no sample value that passes this field's rules, so it could not hold the form to zod`), { sample: true })
     leaves.push(ip)
     const near = def.type === 'pipe' ? def.out._zod.def : def
@@ -857,14 +868,18 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
   return docs
   }
   const copy = copyOf
+  // A refine that throws, throws out of zod too: the same error, or the two
+  // differ like any other answer.
+  const fell = (want, got, d) => want.threw === got.threw ? null : `what is thrown on ${show(d)}`
   // The answer of safeParse itself: success, the data, and each issue's
   // code, path and message, the path as zod gives it (a number for an index).
   if (parse) {
     const mine = rt.schema({ validate }, plan.table, plan.paths, plan.refines, plan.fns)
     for (const d of docs) {
-      const want = schema.safeParse(copy(d)); const theirAsk = asked(); const got = mine.safeParse(copy(d))
+      const want = ran(() => schema.safeParse(copy(d))); const theirAsk = asked(); const got = ran(() => mine.safeParse(copy(d)))
       if (theirAsk !== asked()) return `what a refine is asked on ${show(d)}`
       calls += theirAsk.length
+      if (want.threw || got.threw) { const why = fell(want, got, d); if (why) return why; continue }
       if (want.success !== got.success) return `verdict on ${show(d)}`
       if (want.success) { if (show(want.data) !== show(got.data)) return `data on ${show(d)}`; continue }
       const theirs = want.error.issues.map((i) => ({ code: i.code, path: i.path, message: i.message }))
@@ -873,10 +888,11 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
     return log && !calls ? 'a refine zod never asked' : null
   }
   for (const d of docs) {
-    const want = schema.safeParse(copy(d)); const theirAsk = asked()
-    const got = rt.run(validate, plan.table, plan.paths, copy(d), plan.refines, plan.fns)
+    const want = ran(() => schema.safeParse(copy(d))); const theirAsk = asked()
+    const got = ran(() => rt.run(validate, plan.table, plan.paths, copy(d), plan.refines, plan.fns))
     if (theirAsk !== asked()) return `what a refine is asked on ${show(d)}`
     calls += theirAsk.length
+    if (want.threw || got.threw) { const why = fell(want, got, d); if (why) return why; continue }
     if (want.success !== (got.issues === undefined)) return `verdict on ${show(d)}`
     if (want.success) { if (show(want.data) !== show(got.data)) return `data on ${show(d)}`; continue }
     const flat = (l) => l.map((i) => i[3] ? [i[0], i[1], i[2], i[3].map(flat)] : [i[0], i[1], i[2]])

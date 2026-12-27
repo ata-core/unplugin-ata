@@ -29,6 +29,21 @@ export function pureSchemas (ast, ask = null) {
     }
   }
   if (!zod.size && !taken.size) return []
+  // Objects of the file written as names and literals: Object.values() of one,
+  // and keys() and entries(), read it and do nothing else.
+  const tables = new Set(); let shadowed = false
+  for (const st of ast.program.body) {
+    const d = st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st
+    if (d.id?.name === 'Object' || (d.specifiers || d.declarations || []).some((x) => (x.local || x.id)?.name === 'Object')) shadowed = true
+    if (d.type !== 'VariableDeclaration' || d.kind !== 'const') continue
+    for (const x of d.declarations) if (x.id.type === 'Identifier' && x.init && uncast(x.init).type === 'ObjectExpression' && uncast(x.init).properties.every((p) => p.type === 'ObjectProperty' && !p.computed && /^(?:String|Numeric|Boolean|Null)Literal$/.test(uncast(p.value).type))) tables.add(x.id.name)
+  }
+  const reads = (n) => {
+    const c = n.callee
+    if (shadowed || c.type !== 'MemberExpression' || c.computed || c.object.type !== 'Identifier' || c.object.name !== 'Object' || !/^(?:values|keys|entries)$/.test(c.property.name) || n.arguments.length !== 1) return false
+    const of = uncast(n.arguments[0])
+    return of.type === 'Identifier' && tables.has(of.name)
+  }
   // Constants already found to be schemas: a call on one builds another.
   const schemas = new Set()
   // The value of an expression made of nothing but builders, literals, names
@@ -41,13 +56,16 @@ export function pureSchemas (ast, ask = null) {
       case 'Identifier': case 'ArrowFunctionExpression': case 'FunctionExpression': return true
       case 'TemplateLiteral': return n.expressions.every((x) => uncast(x).type === 'Identifier')
       case 'UnaryExpression': return n.operator !== 'delete' && plain(n.argument)
+      // 60 * 24 * 7: numbers alone, which call nothing.
+      case 'BinaryExpression': return sum(n)
       case 'ArrayExpression': return n.elements.every((x) => !x || (x.type === 'SpreadElement' ? uncast(x.argument).type === 'Identifier' : plain(x)))
-      case 'ObjectExpression': return n.properties.every((p) => p.type === 'SpreadElement' ? plain(p.argument) : p.type === 'ObjectMethod' || (!p.computed && plain(p.value)))
+      case 'ObjectExpression': return n.properties.every((p) => p.type === 'SpreadElement' ? plain(p.argument) : (!p.computed || uncast(p.key).type === 'Identifier') && (p.type === 'ObjectMethod' || plain(p.value)))
       case 'MemberExpression': return !n.computed && plain(n.object)
-      case 'CallExpression': return builds(n)
+      case 'CallExpression': return reads(n) || builds(n)
       default: return false
     }
   }
+  const sum = (n) => { n = uncast(n); return n.type === 'NumericLiteral' || (n.type === 'BinaryExpression' && /^(?:[-+*/%]|\*\*)$/.test(n.operator) && sum(n.left) && sum(n.right)) }
   const builds = (n) => {
     n = uncast(n)
     if (n.type === 'Identifier') {
@@ -75,7 +93,7 @@ export function pureSchemas (ast, ask = null) {
     return look(n) && (made || n.properties?.some((p) => p.type === 'SpreadElement'))
   }
   const held = new Set()
-  const out = []
+  const out = []; const named = []; out.named = named
   for (const st of ast.program.body) {
     if (st.type === 'ExportDefaultDeclaration') { if (holds(st.declaration)) out.push([st, { id: { type: 'Identifier', name: '*default*' }, init: st.declaration }, true]); continue }
     const d = st.type === 'ExportNamedDeclaration' && st.declaration ? st.declaration : st
@@ -83,6 +101,8 @@ export function pureSchemas (ast, ask = null) {
     for (const x of d.declarations) {
       if (x.id.type !== 'Identifier' || !x.init) continue
       if (holds(x.init)) { held.add(x.id.name); out.push([st, x, true]); continue }
+      // Another name for a schema: nothing to mark, and a call on it builds.
+      if (uncast(x.init).type === 'Identifier') { if (!zod.has(uncast(x.init).name) && builds(x.init)) { schemas.add(x.id.name); named.push(x.id.name) } continue }
       if (uncast(x.init).type !== 'CallExpression' || !builds(x.init)) continue
       schemas.add(x.id.name)
       out.push([st, x])
@@ -97,7 +117,8 @@ export function schemaExports (code, ask) {
   const out = new Map(); const stars = []
   let ast
   try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return { out, stars } }
-  const made = new Set(pureSchemas(ast, ask).filter((x) => !x[2]).map(([, x]) => x.id.name))
+  const found = pureSchemas(ast, ask)
+  const made = new Set([...found.filter((x) => !x[2]).map(([, x]) => x.id.name), ...(found.named || [])])
   for (const st of ast.program.body) {
     if (st.type === 'ExportAllDeclaration' && st.exportKind !== 'type' && !st.exported) stars.push(st.source.value)
     if (st.type !== 'ExportNamedDeclaration' || st.exportKind === 'type') continue

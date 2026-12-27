@@ -58,9 +58,10 @@ describe('createEnv in a build for a page', () => {
   let dir; let n = 0
   before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-env-')) })
   after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
-  const build = async (source, { on = true, options = {}, ssr = false } = {}) => {
+  const build = async (source, { on = true, options = {}, ssr = false, old = false } = {}) => {
     const root = path.join(dir, 'e' + n++); await fs.mkdir(root, { recursive: true })
     for (const [name, text] of Object.entries({ ...HELPERS, 'env.ts': source })) await fs.writeFile(path.join(root, name), text)
+    if (old) await fs.cp(path.join(here, 'fixtures', 'env-0.11'), path.join(root, 'node_modules', '@t3-oss'), { recursive: true })
     const log = []; const say = (m) => log.push(m); const customLogger = { info: say, warn: say, warnOnce: say, error: say, clearScreen () {}, hasErrorLogged: () => false, hasWarned: false }
     const { build: vite } = await import('vite')
     const r = await vite({ root, customLogger, configFile: false, plugins: on ? [plugins.vite({ verify: false, ...options })] : [], build: { write: false, ssr: ssr && 'env.ts', minify: false, rollupOptions: { input: path.join(root, 'env.ts'), output: { format: ssr ? 'es' : 'iife' } } } })
@@ -89,6 +90,31 @@ describe('createEnv in a build for a page', () => {
     for (let i = 0; i < texts.length; i++) same(Object.fromEntries(keys.map((k, j) => [k, texts[(i + j * 5) % texts.length]])))
     assert.ok(good > 100 && bad > 50, `${good} ${bad}`)
     assert.match(run(a.text, { NEXT_PUBLIC_NAME: 'n' }, false).threw, /built for a page and runs without a window/)
+  })
+  // Before 0.12 createEnv built one zod object of the fields and brought zod
+  // itself; the fixture is the code of 0.11.1.
+  it('0.10.1 to 0.11.1: answers as the module with zod does, a refine that throws included, without zod', async () => {
+    const client = CLIENT + "\n    NEXT_PUBLIC_CDN: z.url().refine((value) => new URL(value).pathname === '/', { message: 'no path' }).optional(),"
+    for (const more of ['', ' emptyStringAsUndefined: true,', ' skipValidation: values.SKIP === "1",', " onInvalidAccess: (name) => { throw new Error('not for a page: ' + name) },"]) {
+      const source = env(client, more)
+      const a = await build(source, { old: true }); const b = await build(source, { on: false, old: true })
+      assert.ok(a.log.some((l) => /createEnv: the browser fields of env\.ts compiled/.test(l)), a.log.join('\n'))
+      assert.doesNotMatch(a.text, /ZodError|_zod\b|SECRET/); assert.match(b.text, /ZodError|_zod\b/)
+      const keys = [...client.matchAll(/NEXT_PUBLIC_\w+/g)].map((m) => m[0]).concat('NODE_ENV')
+      const texts = [undefined, '', ' ', '0', '7', '1.5', 'x', 'abc', 'true', 'false', 'a,b', 'US', 'production', 'https://a.co', 'https://a.co/b', '2024-01-01T00:00:00Z']
+      const seen = (text, values) => {
+        const said = []; const c = vm.createContext({ values: { ...values }, URL, window: {}, console: { error: (...x) => said.push(JSON.stringify(x)) } })
+        try { vm.runInContext(text, c) } catch (e) { return { threw: e.message, said } }
+        const read = (k) => { try { return String(JSON.stringify(c.env[k])) } catch (e) { return `threw ${e.message}` } }
+        return { names: Object.keys(c.env), held: ['NEXT_PUBLIC_KEY' in c.env, 'nope' in c.env], values: [...keys, 'SECRET', 'other', 'NEXT_PUBLIC_other', '__esModule'].map(read) }
+      }
+      let good = 0; const threw = new Set()
+      const same = (values) => { const x = seen(a.text, values); assert.deepEqual(x, seen(b.text, values), more + JSON.stringify(values)); if (x.threw) threw.add(x.threw); else good++ }
+      same({}); same({ NEXT_PUBLIC_NAME: 'n', SKIP: '1', NEXT_PUBLIC_KEY: 'x' })
+      for (const k of keys) for (const v of texts) same({ NEXT_PUBLIC_NAME: 'n', [k]: v })
+      for (let i = 0; i < texts.length; i++) same(Object.fromEntries(keys.map((k, j) => [k, texts[(i + j * 5) % texts.length]])))
+      assert.ok(good > 80 && threw.has('Invalid environment variables') && threw.has('Invalid URL'), `${good} ${[...threw]}`)
+    }
   })
   it('leaves a server build, and `zodEnv: false`, as written', async () => {
     assert.match((await build(env(), { ssr: true })).text, /SECRET/)
