@@ -27,18 +27,54 @@ export const mayHoldEnv = (code) => code.includes('@t3-oss/env-') && code.includ
 class Refused extends Error {}
 const no = (why) => { throw new Refused(why) }
 
-// Whether the env package the file resolves asks schemas through the Standard
-// Schema interface alone: 0.13 and later. An older one brings zod itself.
-function standardEnv (file, spec) {
+// The version of a package a file resolves, and where its code is.
+function installed (file, spec) {
   try {
-    let dir = path.dirname(fs.realpathSync(createRequire(file).resolve(spec)))
+    const entry = fs.realpathSync(createRequire(file).resolve(spec))
+    let dir = path.dirname(entry)
     for (let i = 0; i < 6; i++, dir = path.dirname(dir)) {
       const p = path.join(dir, 'package.json')
-      if (fs.existsSync(p)) { const j = JSON.parse(fs.readFileSync(p, 'utf8')); if (j.name === spec) { const [a, b] = j.version.split('.').map(Number); return a > 0 || b >= 13 } }
+      if (fs.existsSync(p)) { const j = JSON.parse(fs.readFileSync(p, 'utf8')); if (j.name === spec) return { entry, version: j.version } }
     }
   } catch {}
   return null
 }
+// From 0.12 createEnv asks schemas through the Standard Schema interface
+// alone. Before it, it built one zod object of them and brought zod itself:
+// its code is the same from 0.10.1 to 0.11.1, and is written out here.
+const CORE = '@t3-oss/env-core'
+const BEFORE = new Set(['0.10.1', '0.11.0', '0.11.1'])
+const PREFIX = { nextjs: 'NEXT_PUBLIC_', nuxt: 'NUXT_PUBLIC_' }
+
+// What that createEnv does with `client`, `shared` and `runtimeEnv` where the
+// fields are checks: an answer key by key as a zod object gives it (a name
+// that holds undefined stays a name), and the texts of flatten().fieldErrors.
+const OLD_PARSE = `(fields, env) => {
+  const data = {}, errors = {}; let bad = false
+  for (const k of Object.keys(fields)) {
+    const r = fields[k]['~standard'].validate(env[k])
+    if (r.issues) { bad = true; errors[k] = r.issues.map((i) => i.message) } else if (r.value !== undefined || k in env) data[k] = r.value
+  }
+  return { bad, data, errors }
+}`
+const oldCreate = (env, prefix) => `(opts) => {
+  const env = ${env}
+  if (opts.emptyStringAsUndefined ?? false) for (const [k, v] of Object.entries(env)) if (v === '') delete env[k]
+  if (opts.skipValidation) return env
+  const server = typeof window === 'undefined' || 'Deno' in window
+  const shared = opts.shared || {}
+  const r = __ataEnv_parse(server ? { ...shared, ...opts.client } : { ...opts.client, ...shared }, env)
+  if (r.bad) { console.error('❌ Invalid environment variables:', r.errors); throw new Error('Invalid environment variables') }
+  const denied = opts.onInvalidAccess ?? (() => { throw new Error('❌ Attempted to access a server-side environment variable on the client') })
+  const prefix = ${prefix}
+  return new Proxy(r.data, {
+    get (target, prop) {
+      if (typeof prop !== 'string' || prop === '__esModule' || prop === '$$typeof') return undefined
+      if (!server && prefix && !prop.startsWith(prefix) && !(prop in shared)) return denied(prop)
+      return Reflect.get(target, prop)
+    }
+  })
+}`
 
 // The pieces the page is given, each only where a field uses it. A field is a
 // function of the value that says { value } or { issues }.
@@ -76,12 +112,16 @@ export function envForPage (code, file, opts) {
   const { call, stmt } = calls[0]
   const line = call.loc ? call.loc.start.line : null
   try {
-    const standard = standardEnv(file, imported.spec)
-    if (standard === null) no(`\`${imported.spec}\` was not found from this file`)
-    if (!standard) no(`\`${imported.spec}\` before 0.13 brings zod itself; with 0.13 or later the page can leave it out`)
+    const pkg = installed(file, imported.spec)
+    const core = pkg && (imported.spec === CORE ? pkg : installed(pkg.entry, CORE))
+    if (!core) no(`\`${imported.spec}\` was not found from this file`)
+    const [major, minor] = core.version.split('.').map(Number)
+    const old = major === 0 && minor < 12
+    if (old && !BEFORE.has(core.version)) no(`\`${CORE}\` ${core.version} brings zod itself; with 0.10.1 or later the page can leave it out`)
     if (!info.zod) no('zod is not imported under one name (`import { z } from \'zod\'`)')
     const z = zodFor(file, info.zod.source, info.zod.kind)
     if (!z) no('zod was not found from this file')
+    if (old) { const own = zodFor(core.entry, 'zod', 'module'); if (!own || own.object !== z.object) no(`\`${CORE}\` has another copy of zod than this file`) }
     const arg = call.arguments[0]
     if (call.arguments.length !== 1 || arg.type !== 'ObjectExpression') no('createEnv is not given an object written in the call')
     const props = new Map()
@@ -152,16 +192,47 @@ export function envForPage (code, file, opts) {
     // fields, which are not here: it is told so.
     if (server) { gone.add(server.value); s.overwrite(server.value.start, server.value.end, `typeof window === 'undefined' ? __ataEnvNoWindow() : {}`) }
     const head = [...used].map((k) => `const ${NAME(k)} = ${PIECES[k]};\n`)
+    const swapped = new Set()
+    if (old) {
+      const kind = imported.spec.slice('@t3-oss/env-'.length)
+      const env = kind === 'nuxt' ? 'opts.runtimeEnvStrict ?? process.env' : kind === 'nextjs' ? 'opts.runtimeEnvStrict ?? (opts.runtimeEnv ? opts.runtimeEnv : { ...process.env, ...opts.experimental__runtimeEnv })' : 'opts.runtimeEnvStrict ?? opts.runtimeEnv ?? process.env'
+      head.push(`const __ataEnv_parse = ${OLD_PARSE};\n`, `const __ataEnv_create = ${oldCreate(env, PREFIX[kind] ? `'${PREFIX[kind]}'` : 'opts.clientPrefix')};\n`)
+      swapped.add(call.callee); s.overwrite(call.callee.start, call.callee.end, '__ataEnv_create')
+    }
     // The composition is held to the schemas, the leaves answered by zod
     // here; the leaves' own checks are held to zod where they are compiled.
     const real = z.object(shape)
     const mine = new Function('__ataEnvSchema', `${head.join('')}return [${fields.map((f) => f.js).join(',\n')}]`)(real)
     fields.forEach((f, i) => {
       for (const v of new Set([...TEXTS, process.env[f.name]])) {
-        const run = (fn) => { try { return show(fn(v)) } catch (e) { return `threw ${e && e.message}` } }
-        if (run(mine[i]) !== run((x) => f.schema['~standard'].validate(x))) no(`${f.name}: the compiled field did not answer as zod`)
+        const run = (fn) => { try { return show(fn(v)) } catch (e) { if (e instanceof Refused) throw e; return `threw ${e && e.message}` } }
+        // Where a function of the schema throws, a zod object throws too, and
+        // the Standard Schema interface answers with a promise that fails,
+        // which createEnv refuses in its own words.
+        const theirs = run((x) => {
+          if (old) { const r = f.schema.safeParse(x); return r.success ? { value: r.data } : { issues: r.error.issues } }
+          const r = f.schema['~standard'].validate(x)
+          if (r instanceof Promise) { r.catch(() => {}); let said = 'it answers later'; try { f.schema.safeParse(x) } catch (e) { said = String(e && e.message).slice(0, 60) } no(`${f.name}: a function of its schema throws on a value it is given (${said})`) }
+          return r
+        })
+        if (run(mine[i]) !== theirs) no(`${f.name}: the compiled field did not answer as zod`)
       }
     })
+    if (old) {
+      // The object as a whole: which names the answer has, and the texts of
+      // every field that fails.
+      const parse = new Function(`return ${OLD_PARSE}`)()
+      const checks = Object.fromEntries(fields.map((f, i) => [f.name, { '~standard': { validate: mine[i] } }]))
+      const whole = z.object(Object.fromEntries(fields.map((f) => [f.name, f.schema])))
+      const texts = [...TEXTS]
+      for (let i = 0; i < texts.length * 2; i++) {
+        const env = i ? {} : Object.fromEntries(fields.map((f) => [f.name, process.env[f.name]]))
+        if (i) fields.forEach((f, j) => { if ((i + j) % 5) env[f.name] = texts[(i + j * 7) % texts.length] })
+        const run = (fn) => { try { return JSON.stringify(fn(), (k, v) => v === undefined ? '~undefined' : typeof v === 'number' && !Number.isFinite(v) ? `~${v}` : v) } catch (e) { return `threw ${e && e.message}` } }
+        const theirs = run(() => { const r = whole.safeParse(env); return r.success ? [r.data] : [null, r.error.flatten().fieldErrors] })
+        if (run(() => { const r = parse(checks, env); return r.bad ? [null, r.errors] : [r.data] }) !== theirs) no('the compiled fields did not answer as the zod object of them')
+      }
+    }
     s.appendLeft(stmt.start, `${leaves.size ? 'const __ataEnvSchema = null;\n' : ''}${head.join('')}${server ? "const __ataEnvNoWindow = () => { throw new Error('[unplugin-ata] this env module was built for a page and runs without a window; build it for a server, or set zodEnv: false') };\n" : ''}`)
 
     // What only the replaced parts read leaves the file: names of imports,
@@ -182,7 +253,7 @@ export function envForPage (code, file, opts) {
     for (const st of ast.program.body) {
       if (st.type !== 'ImportDeclaration' || st.importKind === 'type' || !st.specifiers.length) continue
       const locals = st.specifiers.map((sp) => sp.local.name)
-      const now = usesOf(ast, new Set(locals), removed, new Set()); const before = usesOf(ast, new Set(locals), new Set(), new Set())
+      const now = usesOf(ast, new Set(locals), removed, swapped); const before = usesOf(ast, new Set(locals), new Set(), new Set())
       const left = st.specifiers.filter((sp) => now.get(sp.local.name).values + now.get(sp.local.name).types > 0 || before.get(sp.local.name).values === 0)
       if (left.length === st.specifiers.length) continue
       if (!left.length) { s.remove(st.start, st.end); continue }

@@ -58,6 +58,23 @@ describe('zodResolver compiled away: the plan against zod', () => {
     assert.ok(taken >= 120, `only ${taken} of 220 forms were taken (${refused} refused: ${JSON.stringify(why)})`)
     assert.ok(rejected > answers / 2 && rejected < answers, `${rejected} of ${answers} answers were rejections`)
   })
+  it('a refine that throws, throws out of the compiled form as out of zod', async () => {
+    const schema = z.object({ n: z.string().min(2), u: z.string().min(3).refine((v) => new URL(v).pathname === '/', { message: 'no path' }) })
+    const plan = planZod(schema)
+    const v = new ata.Validator(plan.json, { richErrors: false })
+    assert.equal(selfCheck(schema, plan, (d) => v.validate(d)), null)
+    const mine = RT.resolver({ validate: (d) => v.validate(d) }, plan.table, plan.paths, {}, plan.refines, plan.fns); const theirs = zodResolver(schema)
+    const said = (r, d, o) => { let p; try { p = r(clone(d), undefined, o) } catch (e) { return `at once ${e.message}` } return p.then(show, (e) => `rejects ${e.name}: ${e.message}`) }
+    const seen = new Set()
+    for (const n of ['a', 'ab']) for (const u of [undefined, 1, '', 'x', 'abc', 'https://a.co', 'https://a.co/b']) for (const o of OPTS) {
+      const want = await said(theirs, { n, u }, o); seen.add(want.slice(0, 7))
+      assert.equal(await said(mine, { n, u }, o), want, show({ n, u }))
+    }
+    assert.ok(seen.has('rejects') && seen.size > 1, [...seen].join())
+    // One that throws something else than zod's run saw is a difference.
+    const other = { ...plan, fns: plan.fns.map(() => () => { throw new Error('other') }) }
+    assert.match(selfCheck(schema, other, (d) => v.validate(d)), /thrown/)
+  })
   it('coerces a number as zod does, an optional one left alone when it is not there', async () => {
     const schema = z.object({ a: z.coerce.number().min(1, 'At least one').optional(), b: z.coerce.number().int(), c: z.array(z.coerce.number().max(9)).optional() })
     const plan = planZod(schema)

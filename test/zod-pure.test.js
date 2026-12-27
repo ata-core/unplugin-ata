@@ -51,6 +51,13 @@ describe('schemas nothing reads', () => {
       assert.equal(u.safeParse({ id: 'a', name: 'a', role: 'user' }).error.issues[0].message, 'not over 40')
     })
   }
+  it('marks a schema that reads a table of the file, a computed name, a sum or another name of a schema', () => {
+    const head = "import { z } from 'zod'\nimport { KEY } from './key'\nconst T = { A: 'a', B: 'b' } as const\nexport const base = z.object({ a: z.string() })\nexport const again = base\n"
+    for (const init of ['z.enum(Object.values(T))', 'z.enum(Object.keys(T))', 'z.object({ [KEY]: z.string() })', 'z.number().max(60 * 24 * 7)', 'again.extend({ b: z.string() })']) assert.equal(markPure(head + `export const s = ${init}\n`)?.marked, 2, init)
+    for (const init of ['z.enum(Object.values(KEY))', 'z.enum(Object.values(make()))', 'z.object({ [make()]: z.string() })', 'z.number().max(60 * KEY)', 'z.enum(Object.freeze(T))']) assert.equal(markPure(head + `export const s = ${init}\n`)?.marked, 1, init)
+    assert.equal(markPure("import { z } from 'zod'\nimport { Object } from './o'\nconst T = { A: 'a' }\nexport const s = z.enum(Object.values(T))\n"), null)
+    assert.equal(markPure("import { z } from 'zod'\nconst T = { get A () { return stop() } }\nexport const s = z.enum(Object.values(T))\n"), null)
+  })
   it('marks nothing that does more than build', () => {
     for (const init of ["z.string().meta({ id: 'x' })", 'z.config({})', "z.string().parse('a')", 'make(z.string())', 'z.object({ a: make() })', 'z.string().register(reg, {})', 'z.toJSONSchema(z.string())', 'z.literal(count++)', 'z[name]()', 'other.string()', 'z.enum(Object.keys(await load()))']) assert.equal(markPure(`import { z } from 'zod'\nimport { other, make, reg, name } from './o'\nlet count = 0\nexport const a = ${init}\n`), null, init)
     assert.equal(markPure("import { z } from './zod'\nexport const a = z.string()\n"), null)
