@@ -78,7 +78,7 @@ export function envForPage (code, file, opts) {
   try {
     const standard = standardEnv(file, imported.spec)
     if (standard === null) no(`\`${imported.spec}\` was not found from this file`)
-    if (!standard) no(`\`${imported.spec}\` before 0.13 brings zod itself`)
+    if (!standard) no(`\`${imported.spec}\` before 0.13 brings zod itself; with 0.13 or later the page can leave it out`)
     if (!info.zod) no('zod is not imported under one name (`import { z } from \'zod\'`)')
     const z = zodFor(file, info.zod.source, info.zod.kind)
     if (!z) no('zod was not found from this file')

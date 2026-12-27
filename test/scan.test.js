@@ -107,6 +107,56 @@ export const e = zodResolver(loginSchema, undefined, { raw: true })
       assert.match(text, / {2}a\.ts:7 {2}wide\.safeParse\(\): a union/)
     } finally { await fs.rm(own, { recursive: true, force: true }) }
   })
+  it('reads each application of a repository by its own paths, installed or not', async () => {
+    const own = await fs.mkdtemp(path.join(here, 'fixtures', 'scan-repository-'))
+    try {
+      const form = (from) => `'use client'\n${HEAD}import { schema } from '${from}'\nexport const r = zodResolver(schema)\n`
+      const schema = (min) => `import { z } from 'zod'\nexport const schema = z.object({ name: z.string().min(${min}) })\n`
+      const files = {
+        'package.json': '{ "name": "repository", "private": true }',
+        'apps/a/package.json': '{ "name": "a", "dependencies": { "@acme/forms": "workspace:*", "react-hook-form": "*", "next": "*" } }',
+        'apps/a/tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }',
+        'apps/a/src/features/schema.ts': schema(1),
+        'apps/a/src/form.ts': form('@/features/schema'),
+        // The same name in another application, by another folder.
+        'apps/b/package.json': '{ "name": "b" }',
+        'apps/b/tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }',
+        'apps/b/form.ts': form('@/features/schema'),
+        'apps/b/features/schema.ts': `import { z } from 'zod'\nexport const schema = z.object({ site: z.string().url().max(200) })\n`,
+        // A name only another application has is not found.
+        'apps/b/other.ts': form('@/features/none'),
+        'apps/a/src/features/none.ts': schema(2),
+        // A package of the repository that was not built.
+        'packages/forms/package.json': '{ "name": "@acme/forms", "exports": { ".": { "import": "./dist/src/index.js" }, "./login": "./dist/login.js", "./up": "./dist/../../../apps/a/src/features/schema.js" } }',
+        'packages/forms/src/index.ts': schema(3),
+        'packages/forms/src/login.ts': schema(4),
+        'apps/a/src/packed.ts': form('@acme/forms'),
+        'apps/a/src/login.ts': form('@acme/forms/login'),
+        'apps/a/src/up.ts': form('@acme/forms/up'),
+        'apps/a/src/memo.tsx': `${HEAD}import { useMemo } from 'react'\nconst base = z.object({ a: z.string() })\nexport const F = (p: any) => { const schema = useMemo(() => base.superRefine((d, ctx) => { if (!p.state) ctx.addIssue({ code: 'custom', path: ['a'], message: 'x' }) }), [p.state]); return zodResolver(schema) }\n`,
+      }
+      for (const [name, text] of Object.entries(files)) { await fs.mkdir(path.dirname(path.join(own, name)), { recursive: true }); await fs.writeFile(path.join(own, name), text) }
+      const r = await scanProject(own)
+      const kept = Object.fromEntries(r.zod.kept.map((k) => [k.file.split(path.sep).join('/'), k.reason]))
+      assert.deepEqual(Object.keys(kept).sort(), ['apps/a/src/memo.tsx', 'apps/a/src/up.ts', 'apps/b/form.ts', 'apps/b/other.ts'])
+      assert.equal(r.zod.compiled, 3)
+      assert.match(kept['apps/b/form.ts'], /site: a check other than refine/)
+      assert.match(kept['apps/b/other.ts'], /`@\/features\/none` was not found among the project's files/)
+      assert.match(kept['apps/a/src/up.ts'], /`@acme\/forms\/up` was not found/)
+      assert.match(kept['apps/a/src/memo.tsx'], /what a call of `useMemo` from `react` returns, which the build does not run/)
+      assert.ok(r.missing.includes('next'), 'a package the application names and Node cannot find')
+      assert.match(render(r), /Not installed here: .*next.*Install the project's dependencies/)
+      // The application's own folder gives the same answer for its files.
+      assert.equal((await scanProject(path.join(own, 'apps', 'b'))).zod.compiled, 0)
+    } finally { await fs.rm(own, { recursive: true, force: true }) }
+  })
+  it('says one cause once, with the files under it, and why createEnv() keeps zod', () => {
+    const text = render({ files: 9, zod: { compiled: 0, kept: [] }, parse: { compiled: 0, kept: [] }, validators: { compiled: 0, kept: [] }, zodStays: [], envs: [{ file: 'env.mjs', line: '4', reason: 'createEnv(): because' }], missing: [], failed: Array.from({ length: 7 }, (_, i) => ({ file: `f${i}.ts`, error: 'two versions' })) })
+    assert.match(text, / {2}env\.mjs:4 {2}createEnv\(\): because/)
+    assert.equal(text.match(/two versions/g).length, 1)
+    assert.match(text, /7 files could not be read: two versions\n {4}f0\.ts[\s\S]*and 2 more/)
+    assert.doesNotMatch(text, /Not installed/)
+  })
   it('writes nothing', async () => {
     const before = (await fs.readdir(dir, { recursive: true })).sort()
     await scanProject(dir)
