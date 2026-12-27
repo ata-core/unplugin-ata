@@ -167,7 +167,7 @@ describe('zodResolver compiled away: the plan against zod', () => {
   it('refuses what it does not carry', () => {
     for (const schema of [
       z.object({ a: z.string().refine((v) => v !== OUTSIDE) }), z.object({ a: z.string().superRefine(() => {}) }), z.object({ a: z.string().optional().refine((v) => v !== 'x') }), z.object({ a: z.string().refine(async (v) => v !== 'x') }), z.object({ a: z.string().refine((v) => v !== 'x', { error: (i) => String(i.input) }) }), z.object({ a: z.string().min(1).trim().max(5) }), z.object({ a: z.string().normalize() }), z.object({ a: z.coerce.string() }), z.object({ a: z.coerce.boolean() }), z.object({ a: z.any().refine((v) => v !== 1) }), z.object({ a: z.array(z.string()).min(1).min(2) }), z.object({ a: z.set(z.string()) }),
-      z.object({ a: z.string().url().min(10) }), z.object({ a: z.url({ protocol: /^https$/ }) }), z.object({ a: z.string().url({ normalize: true }) }), z.object({ a: z.string().nullable().refine((v) => v !== 'x') }), z.object({ a: z.date().nullable() }), z.object({ a: z.array(z.union([z.string(), z.number()])) }), z.object({ a: z.string().min(3).default('x') }), z.object({ a: z.string().default('x').default('y') }), z.object({ a: z.array(z.object({ b: z.string() })).default([{ b: 'x' }]) }), z.object({ a: z.string().catch('x') }), z.object({ a: z.array(z.string().default('x')) }), z.object({ a: z.string().prefault('x') }),
+      z.object({ a: z.string().url().min(10) }), z.object({ a: z.url({ protocol: /^https$/ }) }), z.object({ a: z.string().url({ normalize: true }) }), z.object({ a: z.string().nullable().refine((v) => v !== 'x') }), z.object({ a: z.date().nullable() }), z.object({ a: z.string().min(3).default('x') }), z.object({ a: z.string().default('x').default('y') }), z.object({ a: z.array(z.object({ b: z.string() })).default([{ b: 'x' }]) }), z.object({ a: z.string().catch('x') }), z.object({ a: z.array(z.string().default('x')) }), z.object({ a: z.string().prefault('x') }),
       z.looseObject({ a: z.string() }).catchall(z.number()), z.object({ a: z.string() }).catchall(z.string()), z.object({ a: z.string() }).catchall(z.unknown().refine((v) => v !== 1)), z.strictObject({ a: z.string() }, { error: (i) => i.code === 'unrecognized_keys' ? i.keys.join() : undefined }), z.object({ n: z.int32() }), z.object({ n: z.int().int() }), z.object({ a: z.string().transform((v) => v.length) }), z.object({ a: z.date() }), z.string(),
     ]) assert.throws(() => planZod(schema), ZodRefused)
   })
@@ -326,6 +326,27 @@ describe('zodResolver compiled away: a build', () => {
     assert.match(text, /__ataZodResolver/)
     assert.doesNotMatch(text, HAS_ZOD, 'zod is still in the bundle')
     await same(mod.resolver)
+  })
+  it('reads a list taken from the names of an object, through a function of the module too', async () => {
+    const { text, mod } = await build('names.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport { formSchema } from './names-of'\nexport const resolver = zodResolver(formSchema)\n`, { 'names-of.ts': `import { z } from 'zod'
+export const LABELS = { is: 'Is', isNot: 'Is not' } as Record<string, string>
+const KINDS = { a: 1, b: 2 }
+export function namesOf<K extends string>(obj: Record<K, unknown>): [K, ...K[]] {
+  const [first, ...rest] = Object.keys(obj) as K[]
+  return [first!, ...rest]
+}
+export const formSchema = z.object({ op: z.enum(namesOf(LABELS)), kind: z.enum(Object.keys(KINDS) as [string]) })
+` })
+    assert.doesNotMatch(text, /ZodObject/)
+    for (const d of [{ op: 'is', kind: 'a' }, { op: 'x', kind: 'c' }, {}]) {
+      const want = await zodResolver(z.object({ op: z.enum(['is', 'isNot']), kind: z.enum(['a', 'b']) }))(d, undefined, { fields: {} })
+      assert.deepEqual(await mod.resolver(d, undefined, { fields: {} }), want)
+    }
+    // Filled later, or handed to a function that does more than ask its names.
+    for (const [name, rest] of [['grown', ";(KINDS as any).c = 3\n"], ['lent', 'const keep = (o: any) => { (globalThis as any).kept = o; return Object.keys(o) }\nkeep(KINDS)\n']]) {
+      const { text: kept } = await build(`names-${name}.ts`, `import { zodResolver } from '@hookform/resolvers/zod'\nimport { formSchema } from './names-${name}-of'\nexport const resolver = zodResolver(formSchema)\n`, { [`names-${name}-of.ts`]: `import { z } from 'zod'\nconst KINDS = { a: 1, b: 2 }\n${rest}export const formSchema = z.object({ kind: z.enum(Object.keys(KINDS) as [string]) })\n` })
+      assert.match(kept, /ZodObject/, name)
+    }
   })
   it('keeps a type the file infers from an imported schema, and reads an export written as a list', async () => {
     const { text, mod } = await build('imports-typed.ts', `import { zodResolver } from '@hookform/resolvers/zod'\nimport type { z } from 'zod'\nimport { formSchema, searchSchema } from './schemas-b'\ntype Values = z.infer<typeof formSchema>\nexport const resolver = zodResolver(formSchema)\nexport const search = zodResolver(searchSchema)\nexport const first = (v: Values): string => v.username\n`, { 'schemas-b.ts': SCHEMAS })

@@ -26,7 +26,7 @@ describe('scan', () => {
     await fs.writeFile(path.join(dir, 'app', 'mixed.ts'), `${HEAD}import { loginSchema } from '../lib/schemas'
 let limit = (text: string) => text.length >= 8; limit = (text) => text.length > 9
 const passwords = z.object({ password: z.string().min(8), confirm: z.string() }).refine((v) => limit(v.password))
-const tags = z.object({ profile: z.object({ tags: z.array(z.union([z.string(), z.number()])).min(1) }) })
+const tags = z.object({ profile: z.object({ tags: z.record(z.string(), z.number()) }) })
 const site = z.object({ site: z.string().url().max(200) })
 export const make = (min: number) => { const schema = z.object({ name: z.string().min(min) }); return zodResolver(schema) }
 export const a = zodResolver(passwords)
@@ -46,7 +46,7 @@ export const e = zodResolver(loginSchema, undefined, { raw: true })
     for (const k of r.zod.kept) assert.equal(k.file, path.join('app', 'mixed.ts'))
     assert.match(reasons['schema@8'], /the schema uses `min`, which is not zod, a constant of the file or a constant imported by name/)
     assert.match(reasons['passwords@9'], /a refine reads `limit`, which its module changes/)
-    assert.match(reasons['tags@10'], /a union inside an array is not carried/)
+    assert.match(reasons['tags@10'], /profile\.tags: a record is not carried/)
     assert.match(reasons['site@11'], /site: a check other than refine\(\) written after url\(\) is not carried/)
     assert.match(reasons['loginSchema@13'], /passes options/)
     assert.match(reasons['loginSchema@12'], /also used as a value elsewhere/)
