@@ -73,8 +73,8 @@ export function zodRuntimeFor (rewrites, refines, strict, resolver = true, parse
   const parts = { rewrites, plain: !rewrites, take: false, refines, strict, resolver, parse, flat, throws: false, objects: false, received: true, whole: !!kinds.whole, named: !kinds.whole, arrays, tree: arrays || strict || refines }
   const ops = OPS.filter((_, i) => rewrites && (!kinds.ops || kinds.ops.has(i)))
   for (const k of OPS) parts[k] = ops.includes(k)
-  parts.ops = ops.length > 0; parts.asis = !parts.ops
-  for (const k of ['issues', 'nulls', 'defaults', 'missing', 'loose', 'unions', 'tagged', 'holes']) parts[k] = kinds[k]
+  parts.ops = ops.length > 0; parts.asis = !parts.ops; parts.folds = kinds.unions || kinds.records
+  for (const k of ['issues', 'nulls', 'defaults', 'missing', 'loose', 'unions', 'tagged', 'records', 'holes']) parts[k] = kinds[k]
   let text = RT_TEXT
   for (const [part, keep] of Object.entries(parts)) if (!keep) text = without(text, part)
   // The last rewrite left needs no question: every number in the plans is one of them.
@@ -117,7 +117,7 @@ const MAX_SAFE = Number.MAX_SAFE_INTEGER
 const KINDS = {
   union: 'a union is not carried yet', nullable: 'nullable() is not carried yet', default: 'default() is not carried yet',
   pipe: 'a transform or a pipe is not carried', transform: 'a transform is not carried', date: 'a date is not carried',
-  any: 'any() is not carried', unknown: 'unknown() is not carried', record: 'a record is not carried', tuple: 'a tuple is not carried', lazy: 'lazy() is not carried',
+  any: 'any() is not carried', unknown: 'unknown() is not carried', tuple: 'a tuple is not carried', lazy: 'lazy() is not carried',
   intersection: 'an intersection is not carried', catch: 'catch() is not carried', readonly: 'readonly() is not carried', file: 'a file is not carried', bigint: 'a bigint is not carried',
   undefined: 'undefined() is not carried', nonoptional: 'nonoptional() is not carried', template_literal: 'a template literal is not carried',
 }
@@ -462,6 +462,21 @@ export function planZod (schema, opts = {}) {
       if (item.q && !item.y) { item.h = 1; kinds.holes = true }
       delete item.y
       checks.forEach((c, rank) => { if (c._zod.def.check === 'custom') refine(c._zod.def, rank, ip, def, c) })
+    } else if (def.type === 'record') {
+      // A record of any names: the page hands its check the values as a list
+      // and keeps the names beside it, so a value is checked, ordered and
+      // reported as an item of an array is, and named again at the end.
+      const key = def.keyType._zod.def
+      if (key.type !== 'string' || key.check || key.coerce || (key.checks || []).length || (def.mode && def.mode !== 'default')) no('a record whose keys are held to more than z.string() is not carried')
+      if (checks.some((c) => c._zod.def.check !== 'custom')) no('a check on a record other than refine() is not carried')
+      out.type = 'array'; table[`${sp}/type`] = { t: typeEntry(node, 'record', [null, 'a', 1, true, []]) }
+      here.a = 1; here.e = 1; paths[''].v = 1; rewrites = true; kinds.records = true
+      out.items = walk(def.valueType, `${sp}/items`, `${ip}/*`)
+      const item = paths[`${ip}/*`]
+      if ('d' in item) no('a record whose values have a default is not carried')
+      if (item.q && !item.y) { item.h = 1; kinds.holes = true }
+      delete item.y
+      checks.forEach((c, rank) => refine(c._zod.def, rank, ip, def, c))
     } else if (def.type === 'object') {
       // A strict object (z.strictObject, .strict()): zod names every key it
       // was not told about in one issue of the object, after what it says
@@ -551,6 +566,7 @@ export function planZod (schema, opts = {}) {
 // array, is refused; null where there is none.
 export function parseRefusal (plan) {
   if (plan.kinds.unions) return 'a union is not carried for safeParse'
+  if (plan.kinds.records) return 'a record is not carried for safeParse'
   if (plan.indexed) return 'a refine whose path names an index is not carried for safeParse'
   for (const r of plan.refines || []) {
     let pat = r[0]
@@ -745,7 +761,7 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
   asked()
   let calls = 0
   function samples (turn) {
-  const leaves = []; const arrays = []; const objects = []; const bounds = []; const named = []
+  const leaves = []; const arrays = []; const objects = []; const bounds = []; const named = []; const records = []
   const good = (node, ip) => {
     let def = node._zod.def; let optional = false
     // The sample is one the field itself takes, under optional(), nullable()
@@ -753,6 +769,11 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
     while (def.type === 'optional' || def.type === 'nullable' || def.type === 'default') { if (def.type !== 'nullable') optional = true; node = def.innerType; def = node._zod.def }
     if (def.type === 'union') { leaves.push(ip); unions = Math.max(unions, def.options.length); if (def.discriminator !== undefined) named.push([ip.concat(def.discriminator), def.options.flatMap((o) => [...(o._zod.propValues || {})[def.discriminator] || []])]); return good(def.options[turn % def.options.length], ip) }
     if (def.type === 'object') { objects.push(ip); const out = {}; for (const [k, child] of Object.entries(def.shape)) out[k] = good(child, ip.concat(k)); return out }
+    if (def.type === 'record') {
+      // Two names, one of them written as a path is not.
+      objects.push(ip); leaves.push(ip); const value = good(def.valueType, ip.concat('a')); records.push(ip)
+      return { a: value, 'b/~.c': copyOf(value) }
+    }
     if (def.type === 'array') {
       // Two items where the bounds allow, the first of them varied below.
       const bound = (kind) => { const c = (def.checks || []).map((x) => x._zod.def).find((d) => d.check === kind || d.check === 'length_equals'); return c === undefined ? undefined : c.check === 'length_equals' ? c.length : kind === 'min_length' ? c.minimum : c.maximum }
@@ -793,6 +814,10 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
   }
   if (parse) docs.push(undefined, null, 'a', '', 0, 1, NaN, true, false, [], [base], new Date(0))
   for (const ip of leaves) { docs.push(set(base, ip, undefined, true)); for (const v of POOL) docs.push(set(base, ip, v, false)) }
+  for (const ip of records) {
+    const v = at0(base, ip); if (v === null || typeof v !== 'object') continue
+    for (const held of [{}, { 2: v.a, b: v.a, 1: v.a }, { a: v.a, z: null, y: v.a }, { a: undefined }, new Date(0), Object.assign(Object.create(null), v), Object.defineProperty({ a: v.a }, '__proto__', { value: null, enumerable: true })]) docs.push(set(base, ip, held, false))
+  }
   for (const [ip, l] of named) for (const v of [...l, '\u0000none']) docs.push(set(base, ip, v, false))
   for (const [ip, l] of bounds) for (const v of l) docs.push(set(base, ip, v, false))
   // A value of the pool in the first item of an array that is also one short
@@ -1037,7 +1062,7 @@ export function readModule (file, parse) {
   if (had && had.mtime === stat.mtimeMs) return had.info
   let info = null
   try {
-    const code = fs.readFileSync(file, 'utf8')
+    const code = issueCodesAsText(fs.readFileSync(file, 'utf8'), parse)
     const ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false })
     info = { ...readZodFile(ast, false), code, file }
   } catch { info = null }
@@ -1059,12 +1084,28 @@ export function readWhole (file, parse) {
   if (had && had.mtime === stat.mtimeMs) return had.whole
   let whole = null
   try {
-    const code = fs.readFileSync(file, 'utf8')
+    const code = issueCodesAsText(fs.readFileSync(file, 'utf8'), parse)
     const ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false })
     whole = { info: readZodFile(ast, false), code, file, ast, declared: bindingsOf(ast.program) }
   } catch { whole = null }
   wholes.set(file, { mtime: stat.mtimeMs, whole })
   return whole
+}
+// `code: z.ZodIssueCode.custom` in a refine is the text 'custom', which reads
+// nothing of zod: written as that text, padded so that no place in the file
+// moves.
+export function issueCodesAsText (code, parse) {
+  if (!code.includes('ZodIssueCode')) return code
+  let ast
+  try { ast = parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'], errorRecovery: false }) } catch { return code }
+  const { zod } = readZodFile(ast, false)
+  if (!zod) return code
+  if (bindingsOf({ type: 'Program', body: ast.program.body.filter((st) => st.type !== 'ImportDeclaration') }).has(zod.local)) return code
+  const member = (n, name) => n.type === 'MemberExpression' && !n.computed && n.property.name === name
+  walk(ast.program, (n, up) => {
+    if (member(n, 'custom') && member(n.object, 'ZodIssueCode') && n.object.object.type === 'Identifier' && n.object.object.name === zod.local && up && up[0].type === 'ObjectProperty' && up[1] === 'value') code = code.slice(0, n.start) + "'custom'".padEnd(n.end - n.start) + code.slice(n.end)
+  })
+  return code
 }
 // How often each name is bound under a node.
 function bindingsOf (root) {
