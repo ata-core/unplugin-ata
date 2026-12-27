@@ -31,6 +31,7 @@
 // but a number, a rewrite between two checks, an object with a catchall of its
 // own, zod 3.
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { parseExpression } from '@babel/parser'
@@ -127,8 +128,12 @@ const KINDS = {
 // 5.4.0 (the first option's message, the options' issues by their paths inside
 // the union), 2 from 5.4.0 (paths from the form's root), 3 from 5.4.3 (the
 // message of the option with the fewest issues). Read off every release from
-// 5.1.0 to 7.0.34. Null for any other, a later one included until it is read, and
-// for one whose code does not look like its version: its unions stay with zod.
+// 5.1.0 to 7.0.34. A later one is taken where its zod files are, byte for byte,
+// those of a release that was read (READ): most releases change another
+// library's resolver. Null for any other, and for one whose code does not look
+// like its version: its unions stay with zod.
+const READ = new Set(['01324bbb53af6a2d48938aa489447ed07d6ed4c5934152531011707b40ec742e e64d23e875473332fa2c725b3a6ebcd0794abe96f7168e67e82d685c09254f5f'])
+const sha = (at) => createHash('sha256').update(fs.readFileSync(at)).digest('hex')
 const resolvers = new Map()
 export function resolverUnions (file) {
   let at
@@ -141,7 +146,7 @@ export function resolverUnions (file) {
     const text = fs.readFileSync(at, 'utf8'); const code = text.slice(text.indexOf('invalid_union'))
     const by = a === 5 && b < 4 ? 1 : a === 5 && b === 4 && c < 3 ? 2 : 3
     const seen = /\.reduce\(/.test(code) ? 3 : /path:/.test(code) ? 2 : 1
-    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 34)) && by === seen) kind = by
+    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 34) || READ.has(`${sha(at)} ${sha(at.replace(/\.js$/, '.mjs'))}`)) && by === seen) kind = by
   } catch {}
   resolvers.set(at, kind)
   return kind
