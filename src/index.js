@@ -97,7 +97,10 @@ function scanOnce(session) {
   const sources = scanSources(root, session.outDirs instanceof Set ? session.outDirs : null)
   session.scanned = new Set(sources.map(([, id]) => path.resolve(id)))
   session.scannedSources = sources
-  const resolve = resolverFor(new Set(sources.imports.keys()), root, aliasesFor(root, session.options && session.options.alias))
+  const byRoot = resolverFor(new Set(sources.imports.keys()), root, aliasesFor(root, session.options && session.options.alias))
+  // The scan of a repository's folder says how each file's own application
+  // reads an import (src/scan.js).
+  const resolve = typeof session.scanPaths === 'function' ? (spec, from) => session.scanPaths(spec, from) || byRoot(spec, from) : byRoot
   session.resolveImport = resolve
   session.loads = firstLoads(sources.imports, resolve, entryFiles(session.entries, session.entryBase || root, root, resolve))
   return sources
@@ -161,6 +164,7 @@ function cachedApi(session, api) {
 const realFile = (f) => { try { return fs.realpathSync(f) } catch { return path.resolve(f) } }
 export const unpluginFactory = (userOptions = {}) => {
   const session = createSession(userOptions)
+  session.scanPaths = userOptions.scanPaths
   if (userOptions.zodSkip !== undefined && ![userOptions.zodSkip].flat().every((p) => typeof p === 'string')) throw new Error('[unplugin-ata] zodSkip takes a file or a glob, or a list of them, from the project\'s root')
   const skips = [userOptions.zodSkip ?? []].flat().map((p) => __internal.globToRegExp(p.replace(/^\.\//, '')))
   const zodSkip = skips.length === 0 ? undefined : (file) => { const at = path.relative(session.root || process.cwd(), realFile(file)).split(path.sep).join('/'); return skips.some((re) => re.test(at)) }

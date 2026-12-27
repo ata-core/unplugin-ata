@@ -1062,7 +1062,7 @@ function pieceOf (call, info, ctx, live, out, fail) {
   for (let i = 0; i < 8 && local === undefined; i++) {
     const file = ctx.resolve(source, from)
     mod = file && ctx.whole(file)
-    if (!mod) return fail(`its module \`${source}\` was not found among the project's files`)
+    if (!mod) return fail(notFound(source, exported))
     local = mod.info.exports.get(exported)
     if (local !== undefined) break
     const re = mod.info.reexports.named.get(exported)
@@ -1597,6 +1597,9 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
   return { names: order.filter((o) => !o.imp && !o.stays).map((o) => o.name), enums: order.filter((o) => o.stays).map((o) => o.name), copied: [...helpers.names, ...helpers.imports.map((x) => x.name)], imports: [...order.filter((o) => o.imp).map((o) => ({ name: o.name, stmt: o.imp.stmt, sp: o.imp.sp })), ...helpers.imports.filter((x) => !order.some((o) => o.name === x.name))], text: order.map((o) => o.text).join('') + last }
 }
 
+// React's useMemo and other hooks of a package: what one returns is known to
+// the page alone. Anything else is a module the build was not given.
+const notFound = (source, exported) => /^use[A-Z]/.test(exported) && /^@?[a-z]/.test(source) ? `it is what a call of \`${exported}\` from \`${source}\` returns, which the build does not run; a schema written outside the component can be read` : `its module \`${source}\` was not found among the project's files`
 // The source of what a module exports under `exported`, as the body of a
 // function of that module's name for zod: its constants, and what it takes
 // from other modules in turn. The module is found by the build's resolver
@@ -1606,7 +1609,7 @@ export function schemaSource (name, info, code, exportedToo = false, out = {}, c
 function moduleSource (source, exported, ctx, out, fail) {
   if (ctx.depth >= 8) return fail('the schema is put together from more modules than the build follows')
   const file = ctx.resolve(source, ctx.file)
-  if (!file) return fail(`its module \`${source}\` was not found among the project's files`)
+  if (!file) return fail(notFound(source, exported))
   const mod = ctx.read(file)
   if (!mod) return fail(`its module \`${source}\` could not be read`)
   const key = file + '\u0000' + exported

@@ -73,6 +73,66 @@ export function appPaths (aliases) {
   }
 }
 
+// The scan of a repository's folder: a file's imports are read by the
+// tsconfig.json or jsconfig.json nearest above it that has `paths`, as the
+// application it is in reads them, and a package of the repository is found by
+// its name where nothing is installed. A build has one application and does
+// not come here.
+export function repositoryPaths (root, aliasesFor, manifests) {
+  const near = new Map()
+  const within = (dir) => dir === root || dir.startsWith(root + path.sep)
+  const readerFor = (dir) => {
+    if (!within(dir)) return null
+    let read = near.get(dir)
+    if (read === undefined) {
+      const aliases = ['tsconfig.json', 'jsconfig.json', 'package.json'].some((n) => fs.existsSync(path.join(dir, n))) ? aliasesFor(dir) : null
+      read = aliases ? appPaths(aliases) : null
+      near.set(dir, read)
+    }
+    return read
+  }
+  let named = null
+  return (spec, from) => {
+    if (typeof spec !== 'string' || spec === '' || spec[0] === '.' || spec[0] === '/') return null
+    // The nearest folder that is an application or a package answers alone:
+    // `@/` of another one is not its own.
+    for (let dir = path.dirname(path.resolve(from)); within(dir); dir = path.dirname(dir)) {
+      const read = readerFor(dir)
+      if (read) { const hit = read(spec, from); if (hit) return hit; break }
+      if (dir === path.dirname(dir)) break
+    }
+    if (named === null) {
+      named = new Map()
+      for (const file of manifests()) { try { const pkg = JSON.parse(fs.readFileSync(file, 'utf8')); if (typeof pkg.name === 'string' && !named.has(pkg.name)) named.set(pkg.name, { real: path.dirname(file), pkg }) } catch {} }
+    }
+    const plain = spec.split('?')[0]
+    const parts = plain.split('/')
+    const name = plain[0] === '@' ? parts.slice(0, 2).join('/') : parts[0]
+    const found = named.get(name)
+    return found ? inPackage(found, '.' + plain.slice(name.length)) || beforeBuild(found, '.' + plain.slice(name.length)) : null
+  }
+}
+
+// A package whose exports name its built files, read before it was built: the
+// source each of them is written from, where the folders say so
+// (./dist/src/a.js from ./src/a.ts, ./dist/a.js from ./src/a.ts).
+function beforeBuild ({ real, pkg }, sub) {
+  const rel = pkg.exports !== undefined ? fromExports(pkg.exports, sub) : sub === '.' ? pkg.module || pkg.main : sub
+  const m = typeof rel === 'string' && /^(?:\.\/)?(?:dist|build|lib|out)\/(?:(?:esm|cjs|es)\/)?(.+?)\.[cm]?js$/.exec(rel)
+  if (!m || m[1].split('/').includes('..')) return null
+  return existing(path.join(real, m[1])) || existing(path.join(real, 'src', m[1]))
+}
+
+// The file a path of a package names, or null.
+function inPackage ({ real, pkg }, sub) {
+  const rel = pkg.exports !== undefined ? fromExports(pkg.exports, sub) : sub === '.' ? (pkg.source || pkg.module || pkg.main || './index') : sub
+  if (typeof rel !== 'string') return null
+  const file = path.resolve(real, rel)
+  // Never outside the package it names.
+  if (file !== real && !file.startsWith(real + path.sep)) return null
+  return existing(file)
+}
+
 const packages = new Map()
 export function workspaceResolve (spec, from) {
   if (typeof spec !== 'string' || spec === '' || spec[0] === '.' || spec[0] === '/' || spec[0] === '#' || spec.includes('\u0000') || /^[a-z]+:/i.test(spec)) return null
@@ -99,15 +159,7 @@ export function workspaceResolve (spec, from) {
       packages.set(at, found)
     }
     if (found === false) return null
-    if (found) {
-      const { real, pkg } = found
-      let rel = pkg.exports !== undefined ? fromExports(pkg.exports, sub) : sub === '.' ? (pkg.source || pkg.module || pkg.main || './index') : sub
-      if (typeof rel !== 'string') return null
-      const file = path.resolve(real, rel)
-      // Never outside the package it names.
-      if (file !== real && !file.startsWith(real + path.sep)) return null
-      return existing(file)
-    }
+    if (found) return inPackage(found, sub)
     if (path.dirname(dir) === dir) return null
   }
 }
