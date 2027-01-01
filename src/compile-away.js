@@ -381,11 +381,35 @@ function moduleExport(file, name, seen) {
   return NOT_STATIC
 }
 
-// The one piece the entry with every piece registered leaves to the page: an
-// option asks for it, no schema does. The rest are on it, and a second copy of
-// one, from a file of its own, only adds to the page (about 2 KB gzipped for
-// the eight common formats).
-const WHOLE_LACKS = new Set(['patternFallback'])
+// The root entry registers pieces by itself. A second copy of one, from a file
+// of its own, only adds to the page (about 2 KB gzipped for the eight common
+// formats), so a file that keeps that entry gets the pieces it lacks and no
+// other. `registered` is the entry's own list (src/web-entry.js); a copy with
+// none has every piece but the one an option asks for and no schema does.
+//
+// featuresFor() answers a schema of several formats with their group, where
+// that is the smaller file. The entry has most of the group already, so what
+// is added is the piece of each format the schemas name and the entry lacks.
+function lackedPieces(names, registered, formats, files) {
+  if (registered === null) return names.filter((n) => n === 'patternFallback')
+  const out = new Set()
+  for (const n of names) {
+    if (n !== 'formats' && n !== 'uri') { if (!registered.has(n)) out.add(n); continue }
+    for (const f of formats) {
+      const piece = 'format' + f.split('-').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('')
+      if (!registered.has(piece) && files.has(piece)) out.add(piece)
+    }
+  }
+  return [...out].sort()
+}
+
+// The names under a `format` keyword, and any other string so keyed: one too
+// many is a piece the page would not have needed, never a wrong answer.
+function addNamedFormats(value, out) {
+  let text
+  try { text = JSON.stringify(value) } catch { return }
+  for (const m of (text || '').matchAll(/"format":("(?:[^"\\]|\\.)*")/g)) out.add(JSON.parse(m[1]))
+}
 
 // `const name = new Validator(...)`, declared once, not exported, and used only
 // as `name.<method>(...)` with a supported method.
@@ -1179,6 +1203,8 @@ function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
   }
   const vctx = { ...ctx, addSchemaOf: instances }
   const need = new Set()
+  const formats = new Set()
+  const registered = web.whole ? web.registered() : null
   const idna = new Set()
   const unread = []
   const refused = []
@@ -1217,12 +1243,17 @@ function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
       }
       if (!all) { unread.push({ line, reason: 'a document given to addSchema() is not a value the build reads' }); continue }
     }
-    // An entry with every piece gives the rich errors unless told not to, and
-    // they can need a piece the verdict does not (draft7, for an older spelling).
-    const asked = web.whole && (!opts || opts.richErrors === undefined) ? { ...opts, richErrors: true } : opts
+    // The errors of an entry with pieces registered, the rich ones or the code
+    // alone, can need a piece the verdict does not (draft7, for an older
+    // spelling): asked for with the rich ones, which are then left out where
+    // the entry does not give them and the file did not ask.
+    const unsaid = web.whole && (!opts || opts.richErrors === undefined)
+    const asked = unsaid ? { ...opts, richErrors: true } : opts
     const got = web.needs(schema, asked, docs)
     if (got.refused !== undefined) { refused.push({ line, reason: got.refused }); continue }
-    for (const n of got.names) need.add(n)
+    const plain = unsaid && registered !== null && !registered.has('richErrors')
+    for (const n of got.names) if (!plain || n !== 'richErrors') need.add(n)
+    addNamedFormats([schema, docs, opts && opts.schemas], formats)
     for (const n of got.idna) idna.add(n)
     sites++
     if (!branches) { try { branches = /"(?:anyOf|oneOf)":/.test(JSON.stringify([schema, docs, opts && opts.schemas])) } catch { branches = true } }
@@ -1236,7 +1267,7 @@ function planWeb(ast, ctx, refs, validatorName, replaced, web, id) {
       for (const sp of stmt.specifiers || []) if (sp.local && instances.has(sp.local.name)) open = true
     } else if (stmt.type === 'ExportDefaultDeclaration' && (holdsNew(stmt.declaration, validatorName) || (stmt.declaration.type === 'Identifier' && instances.has(stmt.declaration.name)))) open = true
   }
-  return { names: [...need].sort(), idna: idna.size > 0, resolvers, all, sites, open, branches, unread, refused }
+  return { names: [...need].sort(), formats, registered, idna: idna.size > 0, resolvers, all, sites, open, branches, unread, refused }
 }
 
 // Whether a validator the module keeps on the full entry asks for IDNA2008:
@@ -2741,25 +2772,30 @@ function rewrite(code, id, ata, options) {
   if (web) {
     const inDone = (node) => { for (const e of done) if (node.start >= e.start && node.end <= e.end) return true; return false }
     webPlan = planWeb(ast, ctx, refs, validatorName, inDone, web, id)
-    // An entry with every piece registered (web.whole): a file that is read
-    // whole, in a browser build, takes `ata-validator/v2` and its own pieces.
-    // They are what its schemas name and what gives a rejection the errors
-    // that entry reports: the rich fields, their order and an anyOf's branches.
-    // Any other file keeps that entry, and a schema not read is no gap there.
+    // An entry with pieces registered (web.whole): a file that is read whole,
+    // in a browser build, takes `ata-validator/v2` and its own pieces. They are
+    // what its schemas name and what gives a rejection the errors that entry
+    // reports: the rich fields, or the code where the entry leaves those out,
+    // their order and an anyOf's branches. Any other file keeps that entry
+    // and gets the pieces it lacks. A schema not read is a gap there only
+    // where the entry lacks a piece a schema can name.
     const ready = !!(ata.zodResolverReady && ata.zodResolverReady(id))
     if (web.whole) {
+      const registered = webPlan.registered
+      const fields = registered === null || registered.has('richErrors') ? 'richErrors' : 'errorCode'
       const NAMES = new Set(['Validator', 'defineSchema'])
       webSmall = options.webSmall === true && webPlan.sites > 0 && !webPlan.open && !webPlan.unread.length && !webPlan.refused.length &&
-        (webPlan.all.length === 0 || ready) && [...webPlan.names, 'order', 'branches', 'richErrors'].every((n) => web.files.has(n)) &&
+        (webPlan.all.length === 0 || ready) && [...webPlan.names, 'order', 'branches', fields].every((n) => web.files.has(n)) &&
         (!importDecl || importDecl.specifiers.every((sp) => sp.type === 'ImportSpecifier' && (sp.importKind === 'type' || NAMES.has(sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value))))
       if (webSmall) {
-        webPlan.names = [...new Set([...webPlan.names, 'order', 'richErrors', ...(webPlan.branches ? ['branches'] : [])])].sort()
+        webPlan.names = [...new Set([...webPlan.names, 'order', fields, ...(webPlan.branches ? ['branches'] : [])])].sort()
         webPlan.resolvers = webPlan.all
-        // An A-label (`xn--`) in a hostname is checked by IDNA2008, which that
-        // entry has, and rejected where it is missing.
-        if (webPlan.names.some((n) => n === 'formatHostname' || n === 'formats')) webPlan.idna = true
-      } else webPlan.names = webPlan.names.filter((n) => WHOLE_LACKS.has(n))
-      webPlan.unread = []
+        // An A-label (`xn--`) in a hostname is checked by IDNA2008 and rejected
+        // where it is missing. An entry with every piece has it; one with a
+        // list of its pieces does not, and says so in the error.
+        if (registered === null && webPlan.names.some((n) => n === 'formatHostname' || n === 'formats')) webPlan.idna = true
+      } else webPlan.names = lackedPieces(webPlan.names, registered, webPlan.formats, web.files)
+      if (registered === null) webPlan.unread = []
     }
     // richErrors registered would give every validator of the bundle the
     // rich error fields: left to the page, which is refused where it asks.

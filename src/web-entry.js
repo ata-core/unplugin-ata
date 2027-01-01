@@ -89,11 +89,14 @@ export function exportFile(dir, ex, sub) {
 
 const copies = new Map()
 
-// The web entry of the copy `file` resolves: { dir, version, files, needs, whole }.
+// The web entry of the copy `file` resolves: { dir, version, files, needs, whole, registered }.
 // Null where that copy has none: every 1.x release, a 2.0 copy whose root a
 // browser build takes is not the 2.0 browser entry, and one without
 // `ata-validator/features`. `files.has(name)` says whether the copy exports
-// `ata-validator/features/<name>`.
+// `ata-validator/features/<name>`. `whole`: the root registers pieces by
+// itself, and `ata-validator/v2` is the engine with none. `registered()` is
+// the set of those pieces as the copy lists them, null where it has no list:
+// 2.0.0-rc.4 to rc.11, whose root has every piece but patternFallback.
 export function webEntryFor(file) {
   const dir = packageDir(file)
   if (dir === null) return null
@@ -112,7 +115,8 @@ export function webEntryFor(file) {
       }
       const alone = exportFile(dir, ex, './v2')
       const whole = alone !== null && path.basename(alone) !== V2_BROWSER_ENTRY
-      out = { dir, version: pkg.version || null, files: { has }, needs: asker(index), sameAta, whole }
+      const needs = asker(index)
+      out = { dir, version: pkg.version || null, files: { has }, needs, sameAta, whole, registered: whole ? needs.registered : () => null }
     }
   } catch { out = null }
   copies.set(dir, out)
@@ -140,7 +144,7 @@ function asker(index, script = WORKER, wait = WAIT_MS) {
   let port = null
   let failed = null
   const drop = () => { if (worker !== null) { worker.terminate(); port.close() } worker = null; port = null }
-  return (schema, options, docs) => {
+  const ask = (question) => {
     if (failed !== null) return { refused: failed }
     if (worker === null) {
       const ch = new MessageChannel()
@@ -158,6 +162,17 @@ function asker(index, script = WORKER, wait = WAIT_MS) {
       worker.unref()
       port.unref()
     }
+    const flag = new Int32Array(new SharedArrayBuffer(4))
+    try { worker.postMessage({ flag, question }) } catch (e) { return { refused: String(e && e.message) } }
+    const got = Atomics.wait(flag, 0, 0, wait) === 'timed-out' ? null : receiveMessageOnPort(port)
+    if (got) return got.message.answer || {}
+    // A thread that did not answer is let go, with its port: a late answer
+    // must not be read as the next question's.
+    drop()
+    failed = 'the entry did not answer'
+    return { refused: failed }
+  }
+  const needs = (schema, options, docs) => {
     // A function in the options is a check of the caller's for a format: the
     // entry is told the name, with a stand-in.
     const formats = []
@@ -167,20 +182,17 @@ function asker(index, script = WORKER, wait = WAIT_MS) {
       o = { ...o }
       delete o.formats
     }
-    const flag = new Int32Array(new SharedArrayBuffer(4))
-    try { worker.postMessage({ flag, question: { schema, options: o, formats, docs: docs || [] } }) } catch (e) { return { refused: String(e && e.message) } }
-    const got = Atomics.wait(flag, 0, 0, wait) === 'timed-out' ? null : receiveMessageOnPort(port)
-    if (got) {
-      const a = got.message.answer
-      if (a && Array.isArray(a.names)) return { names: a.names, idna: idnFormats(schema, options, docs) }
-      return { refused: a && typeof a.refused === 'string' ? a.refused : 'the entry gave no answer the build reads' }
-    }
-    // A thread that did not answer is let go, with its port: a late answer
-    // must not be read as the next question's.
-    drop()
-    failed = 'the entry did not answer'
-    return { refused: failed }
+    const a = ask({ schema, options: o, formats, docs: docs || [] })
+    if (Array.isArray(a.names)) return { names: a.names, idna: idnFormats(schema, options, docs) }
+    return { refused: typeof a.refused === 'string' ? a.refused : 'the entry gave no answer the build reads' }
   }
+  // Asked once, where a file first needs it.
+  let list
+  needs.registered = () => {
+    if (list === undefined) { const a = ask({ root: true }); list = Array.isArray(a.root) ? new Set(a.root) : null }
+    return list
+  }
+  return needs
 }
 
 export const __internal = { asker }

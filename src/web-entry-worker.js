@@ -12,7 +12,15 @@ import { parentPort, workerData } from 'node:worker_threads'
 import { pathToFileURL } from 'node:url'
 
 const { index, port } = workerData
-const api = import(pathToFileURL(index).href).then((m) => (typeof m.featuresFor === 'function' ? m.featuresFor : null))
+const features = import(pathToFileURL(index).href)
+const api = features.then((m) => (typeof m.featuresFor === 'function' ? m.featuresFor : null))
+
+// The pieces that copy's root entry registers by itself, as it lists them
+// (rootFeatures); null for a copy with no such list.
+async function root() {
+  const list = (await features).rootFeatures
+  return { root: Array.isArray(list) && list.every((n) => typeof n === 'string') ? [...list] : null }
+}
 
 async function needs({ schema, options, formats, docs }) {
   const featuresFor = await api
@@ -32,7 +40,7 @@ async function needs({ schema, options, formats, docs }) {
 
 parentPort.on('message', async ({ flag, question }) => {
   let answer
-  try { answer = await needs(question) } catch (e) { answer = { refused: String(e && e.message) } }
+  try { answer = question.root ? await root() : await needs(question) } catch (e) { answer = { refused: String(e && e.message) } }
   port.postMessage({ answer })
   Atomics.store(flag, 0, 1)
   Atomics.notify(flag, 0)

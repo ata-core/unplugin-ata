@@ -33,6 +33,9 @@ const skip = rootBrowser === './index.v2.browser.mjs' ? false : `the installed a
 const web = webEntryFor(path.join(here, 'probe.js'))
 // Where the engine is with nothing registered: `ata-validator/v2`, or the root
 // of a copy from before the root had every piece.
+// The pieces the entry registers by itself, as it lists them; null for one that
+// has every piece but patternFallback (2.0.0-rc.4 to rc.11).
+const LIST = web ? web.registered() : null
 const ALONE = web && web.whole ? 'ata-validator/v2' : 'ata-validator'
 const V2 = process.env.ATA_V2_TEST || null
 
@@ -222,18 +225,18 @@ after(async () => { if (dir) await fsp.rm(dir, { recursive: true, force: true })
 // Every piece, and IDNA2008: what a page that registers everything has. The
 // pages built with the plugin must answer as this one.
 const ALL = ['formats', 'uri', 'pattern', 'patterns', 'deepEqual', 'more', 'unevaluated', 'dynamic', 'resources', 'uniqueItems', 'defaults', 'draft7', 'metaschemas', 'verbose', 'errorMessages', 'coerceTypes', 'removeAdditional', 'formatsOff']
-const everyPiece = () => {
-  const p = path.join(dir, 'every-piece.mjs')
-  if (!fs.existsSync(p)) fs.writeFileSync(p, `import 'ata-validator/idna'\nimport { Validator } from ${JSON.stringify(path.join(ATA, 'index.v2.browser.mjs'))}\n${ALL.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}Validator.use(${ALL.join(', ')})\nexport { Validator }\n`)
+const everyPiece = (idna = true) => {
+  const p = path.join(dir, idna ? 'every-piece.mjs' : 'every-piece-no-idna.mjs')
+  if (!fs.existsSync(p)) fs.writeFileSync(p, `${idna ? "import 'ata-validator/idna'\n" : ''}import { Validator } from ${JSON.stringify(path.join(ATA, 'index.v2.browser.mjs'))}\n${ALL.map((n) => `import { ${n} } from 'ata-validator/features/${n}'\n`).join('')}Validator.use(${ALL.join(', ')})\nexport { Validator }\n`)
   return p
 }
 const run = (pack, entry, out) => new Promise((resolve, reject) => pack({ mode: 'production', entry, target: 'web', output: { path: out, filename: 'a.js' } }, (e, s) => e || s.hasErrors() ? reject(e || new Error(s.toString({ all: false, errors: true }))) : resolve()))
-const asEvery = () => ({ name: 'ata-every', setup(b) { b.onResolve({ filter: /^ata-validator$/ }, (a) => a.importer === everyPiece() ? undefined : { path: everyPiece() }) } })
+const asEvery = (idna) => ({ name: 'ata-every', setup(b) { b.onResolve({ filter: /^ata-validator$/ }, (a) => a.importer === everyPiece(idna) ? undefined : { path: everyPiece(idna) }) } })
 async function esbuildPage(root, entries, every, extra = {}) {
   const { build } = await import('esbuild')
-  const outdir = `${root}-${every ? 'every' : 'plugin'}`
+  const outdir = `${root}-${every ? 'every' + every : 'plugin'}`
   await fsp.rm(outdir, { recursive: true, force: true })
-  await build({ entryPoints: entries.map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', external: ['react'], ...extra, plugins: every ? [asEvery(), esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, compileAway: false, features: false })] : [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })] })
+  await build({ entryPoints: entries.map((e) => path.join(root, e)), absWorkingDir: root, bundle: true, format: 'esm', platform: 'browser', outdir, write: true, logLevel: 'silent', external: ['react'], ...extra, plugins: every ? [asEvery(every !== 'no-idna'), esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false, compileAway: false, features: false })] : [esbuildPlugin({ schemas: 'none/*.json', verify: false, report: false })] })
   return (e) => path.join(outdir, e)
 }
 const IDNA = Symbol.for('ata-validator.idna')
@@ -267,10 +270,13 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     for (const [f, [src]] of Object.entries(PAGES)) fs.writeFileSync(path.join(root, f), src)
     const entries = Object.keys(PAGES)
     const every = await esbuildPage(root, entries, true)
+    // An entry that lists its pieces has no IDNA2008: a page whose schemas name
+    // no idn format rejects an `xn--` label, as that entry alone does.
+    const bare = LIST === null ? every : await esbuildPage(root, entries, 'no-idna')
     const plugin = await esbuildPage(root, entries, false)
     for (const f of entries) {
       const docs = PAGES[f][1]
-      const a = rows((await fresh(every(f))).check, docs)
+      const a = rows((await fresh((f === 'idn.js' ? every : bare)(f))).check, docs)
       const b = rows((await fresh(plugin(f))).check, docs)
       assert.ok(!JSON.stringify(a).includes('ata2:'), `${f} on every piece: ${JSON.stringify(a)}`)
       assert.ok(!JSON.stringify(b).includes('ata2:'), `${f} refused: ${JSON.stringify(b)}`)
@@ -295,7 +301,9 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     const code = small(KEPT(fm(['duration']), '{ abortEarly: false }'))
     assert.match(code, /^import \{ Validator \} from 'ata-validator\/v2'$/m)
     assert.match(code, /^import \{ Validator as __ataWeb \} from 'ata-validator\/v2';$/m)
-    for (const n of ['formatDuration', 'order', 'richErrors']) assert.match(code, new RegExp(`features/${n}'`))
+    const fields = LIST === null ? 'richErrors' : 'errorCode'
+    for (const n of ['formatDuration', 'order', fields]) assert.match(code, new RegExp(`features/${n}'`))
+    if (LIST !== null) assert.doesNotMatch(code, /features\/richErrors'/)
     assert.doesNotMatch(code, /features\/branches|from 'ata-validator'/)
     assert.match(small(KEPT({ anyOf: [{ type: 'string' }, { type: 'number' }] }, '{ abortEarly: false }')), /features\/branches'/)
   })
@@ -307,18 +315,38 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     const lax = `import { Validator } from 'ata-validator'\nexport const v = new Validator({ type: 'string', pattern: '^a' }, { patternFallback: true })\n`
     assert.match(small(lax), /features\/patternFallback'/)
   })
-  // The plugin leaves a piece out of such a file by name (WHOLE_LACKS), so what
-  // the entry does not carry is held here: a piece a later ata-validator leaves
-  // off it fails this test, not a page.
+  // The plugin leaves a piece out of such a file by the entry's own list, or by
+  // name for an entry that has none, so what a bundle of the entry does not
+  // carry is held here: a list that is off fails this test, not a page.
   it('what the entry with every piece does not carry is what the plugin knows of', onWhole, async () => {
     const { build } = await import('esbuild')
     const r = await build({ stdin: { contents: "export { Validator } from 'ata-validator'", resolveDir: dir }, bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser', logLevel: 'silent' })
     const on = new Set(Object.keys(r.metafile.inputs).map((f) => path.basename(f).replace(/\.m?js$/, '')))
     const names = fs.readdirSync(path.join(web.dir, 'features')).filter((f) => f.endsWith('.d.ts')).map((f) => f.slice(0, -5)).filter((n) => n !== 'index')
+    if (LIST !== null) {
+      for (const n of LIST) assert.ok(n === 'branchCollapse' || on.has(n), `${n} is on the list and not in a bundle of the entry`)
+      for (const n of ['richErrors', 'verbose', 'coerceTypes', 'removeAdditional', 'errorMessages', 'metaschemas', 'patternFallback', 'codegen', 'formats']) assert.ok(!LIST.has(n) && !on.has(n), n)
+      return
+    }
     assert.ok(on.has('formats') && on.has('uri'), 'every format is on it by its group')
     const lacks = names.filter((n) => !on.has(n) && !/^format[A-Z]/.test(n))
     // No schema or option is answered with codegen or standardSchema.
     assert.deepEqual(lacks.sort(), ['codegen', 'patternFallback', 'standardSchema'])
+  })
+  it('a file that keeps an entry with a list gets the pieces that entry lacks, a format by its own piece', { skip: LIST === null ? 'the installed entry has every piece' : false }, async () => {
+    const page = (schema, o = '{ abortEarly: false }') => `import { Validator } from 'ata-validator'\nexport const v = new Validator(${JSON.stringify(schema)}, ${o})\nexport const check = (d) => v.validate(d)\n`
+    const pieces = (code) => [...code.matchAll(/features\/(\w+)'/g)].map((m) => m[1])
+    const many = fm([...COMMON, 'duration', 'ipv6', 'json-pointer', 'iri', 'uri-template'])
+    assert.deepEqual(pieces(small(page(many))), ['formatIri', 'formatJsonPointer', 'formatUriTemplate'])
+    assert.deepEqual(pieces(small(page({ $ref: D7 }))), ['metaschemas'])
+    assert.deepEqual(pieces(small(page({ type: 'integer' }, '{ coerceTypes: true, abortEarly: false }'))), ['coerceTypes'])
+    assert.deepEqual(pieces(small(page({ type: 'integer', errorMessage: 'a number' }))), ['errorMessages'])
+    // Built and run: nothing is refused, and the rejection names each format.
+    const root = await fsp.mkdtemp(path.join(dir, 'lacks-'))
+    fs.writeFileSync(path.join(root, 'a.js'), page(many))
+    const { check } = await fresh((await esbuildPage(root, ['a.js'], false))('a.js'))
+    assert.equal(check({ 'json-pointer': '/a', iri: 'https://e.com/\u00fc', 'uri-template': '{a}' }).valid, true)
+    assert.deepEqual(check({ 'json-pointer': 'a', iri: 'x', 'uri-template': '{' }).errors.map((e) => e.params.format), ['json-pointer', 'iri', 'uri-template'])
   })
   it('a file it does not read whole, or whose validator leaves it, keeps the entry', onWhole, () => {
     const s = JSON.stringify(fm(['duration']))
@@ -353,7 +381,7 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
         vm.runInContext(text, context)
         return { text, answer: context.answer }
       }
-      const asked = "globalThis.answer = JSON.stringify([new Validator({ format: 'email' }).validate('x').errors[0].code, new Validator({ format: 'idn-hostname' }).validate('a..b').valid, new Validator({ properties: { a: { type: 'string' } } }).validate({ a: 'b' }).valid])"
+      const asked = `globalThis.answer = JSON.stringify([new Validator({ format: 'email' }).validate('x').errors[0].code, new Validator({ format: '${LIST === null ? 'idn-hostname' : 'hostname'}' }).validate('a..b').valid, new Validator({ properties: { a: { type: 'string' } } }).validate({ a: 'b' }).valid])`
       assert.equal((await page('import', "import { Validator } from 'ata-validator'\n" + asked)).answer, '["ATA3001",false,true]')
       const { text } = await page('declared', "import { defineSchema } from 'ata-validator'\nglobalThis.answer = defineSchema({ type: 'string' }).type")
       assert.ok(text.length < 2048, `${text.length} bytes for defineSchema alone`)
@@ -373,7 +401,7 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
     const out = compileAway("import { Validator } from 'ata-validator'\nexport const mk = (s) => new Validator(s, { abortEarly: false })\n", path.join(dir, 'c.js'), ata, { webEntry: web, coreOut })
     assert.equal(out, null)
     // No gap where the entry has every piece: the file keeps that entry.
-    assert.equal((coreOut.unread || []).length, web.whole ? 0 : 1)
+    assert.equal((coreOut.unread || []).length, web.whole && LIST === null ? 0 : 1)
   })
 
   it('a validator the entry refuses for something no piece gives is reported with its line', async () => {
@@ -390,12 +418,12 @@ describe('a page built with the plugin on the web entry', { skip }, () => {
   it('richErrors is not registered: it would give every validator of the bundle the rich fields', () => {
     const coreOut = {}
     const out = compileAway(KEPT(fm(['duration']), '{ richErrors: true }'), path.join(dir, 'd.js'), ata, { webEntry: web, coreOut })
-    if (web.whole) assert.equal(out, null, 'the entry has every piece: the file is left as written')
+    if (web.whole) assert.equal(out, null, 'the entry has the pieces of the schema: the file is left as written')
     else {
       assert.doesNotMatch(out.code, /features\/richErrors/)
       assert.match(out.code, /features\/formatDuration/)
     }
-    assert.equal((coreOut.refused || []).some((r) => /richErrors/.test(r.reason)), !web.whole)
+    assert.equal((coreOut.refused || []).some((r) => /richErrors/.test(r.reason)), !web.whole || LIST !== null)
   })
 
   it('ataResolver: email, uniqueItems, a default under useDefaults and an idn format answer as on every piece', async () => {
