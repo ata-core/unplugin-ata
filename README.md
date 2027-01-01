@@ -1425,7 +1425,9 @@ with it:
 | unions | 7 to 7 ns | 319 to 13 ns | 321 to 304 ns | 594 to 591 ns |
 
 The bundle takes the error pipeline in, 126 to 145 KB unminified for these
-against 14 to 43, which is why it is not the default.
+against 14 to 43, which is why it is not the default. In one bundle of 40
+validators, loading went from 3.6 to 7.0 ms and the first errors of all 40 from
+6.1 to 12.5 ms.
 
 ## How it works
 
