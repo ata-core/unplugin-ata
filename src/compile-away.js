@@ -68,7 +68,7 @@ import MagicString from 'magic-string'
 import { plainFieldsRead, readsOnlyPlainFields, readsOnlyIssueFields, readsOnlySuccess, readsOnlyValid, readsOnlyNodeFields } from './error-use.js'
 import { needsIdna, IDNA_SPECIFIER, ataSpecifier } from './feature-core.js'
 import { closesOver } from './zod.js'
-import { keywordsFor, keywordsModule } from './keywords.js'
+import { keywordsFor, keywordsModule, keywordsPlaces } from './keywords.js'
 import { ownKernel } from './nodes-kernel.js'
 import { directModule } from './direct.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
@@ -2467,6 +2467,60 @@ function rewrite(code, id, ata, options) {
   // change what a constructor's name stands for.
   let keywordsWritten = false
   const keywordsPlain = () => keywordsOnly && keywordsImport !== null && refs.every((r) => r.node.name !== withKeywords || (r.parent && ((r.parent.type === 'CallExpression' && r.key === 'callee') || r.parent.type === 'ImportSpecifier')))
+  // The server form of a validator (ata-validator/build serverModuleFor), or
+  // false. `keywords`: withKeywords() around it, whose check is written into the
+  // module's own; the call to it goes with the one inside.
+  const placeServer = (expr, binding, schema, optionsArg) => {
+    if (!(options && options.server) || !ata.serverModuleFor || virtual || !noJson(binding.methods)) return false
+    if (optionsArg !== '' && optionsArg !== '{"richErrors":false}' && optionsArg !== '{"richErrors":true}') return false
+    // Defaults filled unasked (1.x) have no server form.
+    if (unasked) return false
+    const outer = expr.__parent
+    const wrapped = outer && outer.type === 'CallExpression' && outer.arguments[0] === expr && outer.callee.type === 'Identifier' && outer.callee.name === withKeywords
+    const handed = binding.standardOnly || (wrapped ? binding.calls === null : binding.handed)
+    // Only isValidObject() is called, or validate() for `valid` alone: the
+    // verdict, in a module that imports nothing. Without keywords the IR's.
+    const calls = [...(wrapped && binding.calls ? binding.calls : binding.methods)]
+    const callsOnly = !handed && calls.every((m) => m === 'isValidObject')
+    const validOnly = !handed && !callsOnly && errorFields !== 'all' && binding.validateCalls.length > 0 && readsOnlyValid(binding.validateCalls, scan)
+    const verdictOnly = callsOnly || validOnly
+    if (verdictOnly && !wrapped) return false
+    let opts = { plain: optionsArg === '{"richErrors":false}', verdictOnly, issues: handed }
+    if (wrapped) {
+      const src = keywordsPlain() ? keywordsFor(schema, id, declared) : null
+      if (!src) return false
+      if (!src.none) {
+        const places = keywordsPlaces(schema, id, src)
+        if (!places) return false
+        opts = { ...opts, ...places }
+      }
+    }
+    let src = null
+    try { src = ata.serverModuleFor(schema, opts) } catch { src = null }
+    const head = src ? /^import \{ server as _ataServer \} from 'ata-validator\/compiled-server';\n/m : null
+    if (!src || (!verdictOnly && !head.test(src))) return false
+    const index = modules.length
+    if (!verdictOnly) wrappers.server = true
+    if (handed) wrappers.serverObject = true
+    const body = src.replace(head, '').replace(/^export const /gm, 'const ').replace(/^'use strict';\n/m, '')
+    const asked = calls.includes('isValidObject') ? ', isValidObject: isValid' : ''
+    const ret = callsOnly ? '{ isValidObject: isValid }' : validOnly ? `{ validate: (d) => ({ valid: isValid(d) })${asked} }` : handed ? `__ataServerObject({ validate, isValid }, ${JSON.stringify(compiledSchemaFor(schema))})` : '{ validate, isValidObject: isValid }'
+    placeOnce(index, `const __ataCompiled${index} = /*#__PURE__*/ (() => {\n${verdictOnly ? '' : 'const _ataServer = __ataServer;\n'}${body}\nreturn ${ret};\n})();\n`)
+    if (options.verifying instanceof Map && ata.serverUrl) {
+      let key = `${id}:${expr.loc ? expr.loc.start.line : '?'}`
+      for (let n = 2; options.verifying.has(key); n++) key = `${id}:${expr.loc ? expr.loc.start.line : '?'}#${n}`
+      // The runtime it is held against has no keywords: the module without them.
+      let held = src
+      if (opts.checks || verdictOnly) { try { held = ata.serverModuleFor(schema, { plain: opts.plain }) } catch { held = null } }
+      if (held) options.verifying.set(key, { schema, src: held.replace("'ata-validator/compiled-server'", JSON.stringify(ata.serverUrl)), ...(opts.plain ? { options: { richErrors: false } } : {}) })
+    }
+    const at = wrapped ? outer : expr
+    s.overwrite(at.start, at.end, `__ataCompiled${index}`)
+    if (wrapped) { keywordsWritten = true; done.add(outer) }
+    done.add(expr)
+    if (verdictOnly) kinds.verdict++; else if (opts.plain) kinds.plain++; else kinds.errors++
+    return true
+  }
   // A wrapped call whose module the IR does not write is taken again from the
   // start with withKeywords left in place: which wrapper it gets follows from
   // the handover, and one without _extendChecks would drop the keywords.
@@ -2495,6 +2549,7 @@ function rewrite(code, id, ata, options) {
     if (!binding) { keep(expr, 'the validator is not a const used only through validate(), isValidObject(), validateJSON(), isValidJSON() or handed over as a value; a property read, an export, a return or a reassignment keeps the runtime'); continue }
     const schema = staticValue(expr.arguments[0], ctx)
     if (schema === NOT_STATIC || schema === null || typeof schema !== 'object' || Array.isArray(schema)) { keep(expr, 'the schema is not a value the build can read: an object literal, a const bound to one, the default import of a relative .json file, or defineSchema(...) around one'); continue }
+    if (!built && placeServer(expr, binding, schema, optionsArg)) continue
     // withKeywords(new Validator(schema)), only called, and only through the
     // two methods the module has: the keywords' check goes into the page with
     // it, and the call to withKeywords with the one inside it. A schema the IR
@@ -2822,6 +2877,8 @@ function rewrite(code, id, ata, options) {
   if (wrappers.object) addImport(`import { fromCompiledObject as __ataFromCompiledObject } from ${ataFrom('ata-validator/compiled-object')};\n`)
   if (wrappers.plain) addImport(`import { fromCompiledPlain as __ataFromCompiledPlain } from ${ataFrom('ata-validator/compiled-plain')};\n`)
   if (wrappers.standard) addImport(`import { bareStandard as __ataBareStandard } from ${ataFrom('ata-validator/compiled-standard')};\n`)
+  if (wrappers.server) addImport(`import { server as __ataServer } from ${ataFrom('ata-validator/compiled-server')};\n`)
+  if (wrappers.serverObject) addImport(`import { serverObject as __ataServerObject } from ${ataFrom('ata-validator/compiled-server-object')};\n`)
   if (wrappers.bareRich) addImport(`import { bareRich as __ataBareRich } from ${ataFrom('ata-validator/compiled-bare-rich')};\n`)
   if (wrappers.bare) addImport(`import { bareVerdict as __ataBareVerdict, barePlain as __ataBarePlain } from ${ataFrom('ata-validator/compiled-bare')};\n`)
   // compileSafe is the pattern engine a compact module with a pattern the

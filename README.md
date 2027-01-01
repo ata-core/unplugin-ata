@@ -1398,6 +1398,35 @@ A schema the form does not cover (an `errorMessage`, a default to fill, a
 under `prefer: 'bytes'` as nodes with their kernel in the file, which takes
 about ten times longer.
 
+#### The server form
+
+`prefer: 'speed'` also writes a validator as the verdict and the error programs
+the runtime generates, in a build that is not known to be for a browser. It
+answers as the runtime does, every error field included, and builds the errors
+of a refused document when they are first read. It needs ata-validator 2.0.0
+with `serverModuleFor` in `ata-validator/build`. The checks of
+`@ata-project/keywords` are written into the same walk, with a version of that
+package that has `keywordPlaces`; where they cannot be (behind a `$ref`, in
+`allOf`, under an object or a list that may be absent) the validator is written
+as before. So is a schema the form does not cover, and one with a default to
+fill.
+
+Six schemas without keywords (esbuild, `platform: 'node'`; medians of 13 rounds
+in one process, Node 24, Apple M4 Pro), `prefer: 'speed'` before the form and
+with it:
+
+| schema | valid | refused, errors not read | refused, errors read | many errors read |
+|---|---|---|---|---|
+| sign-in | 39 to 27 ns | 106 to 7 ns | 102 to 55 ns | 135 to 73 ns |
+| user | 36 to 29 ns | 60 to 8 ns | 60 to 57 ns | 424 to 354 ns |
+| order with a list | 65 to 64 ns | 107 to 7 ns | 109 to 75 ns | 960 to 401 ns |
+| 20 fields | 16 to 17 ns | 104 to 16 ns | 108 to 49 ns | 964 to 384 ns |
+| two references | 10 to 9 ns | 122 to 10 ns | 124 to 91 ns | 392 to 274 ns |
+| unions | 7 to 7 ns | 319 to 13 ns | 321 to 304 ns | 594 to 591 ns |
+
+The bundle takes the error pipeline in, 126 to 145 KB unminified for these
+against 14 to 43, which is why it is not the default.
+
 ## How it works
 
 Output goes to disk, not to virtual modules. That is what makes the plugin

@@ -214,6 +214,11 @@ async function loadAta() {
   if (canCompileAway) {
     try { compiledStandardWrapper = typeof (await import('ata-validator/compiled-standard')).bareStandard === 'function' } catch { compiledStandardWrapper = false }
   }
+  // The module for code that stays on a server (ata-validator 2.0), and what it imports.
+  let serverForm = false
+  if (canCompileAway && typeof build.serverModuleFor === 'function') {
+    try { serverForm = typeof (await import('ata-validator/compiled-server-object')).serverObject === 'function' } catch { serverForm = false }
+  }
   let compiledBareRich = false
   if (canCompileAway) {
     try { compiledBareRich = typeof (await import('ata-validator/compiled-bare-rich')).bareRich === 'function' } catch { compiledBareRich = false }
@@ -252,6 +257,8 @@ async function loadAta() {
   // Where the installed ata-validator keeps the kernels, as a URL: `verify`
   // loads a written module from a temporary directory, where the package
   // name its imports carry resolves to nothing.
+  let serverUrl = null
+  if (serverForm) { try { const u = import.meta.resolve('ata-validator/compiled-server'); serverUrl = typeof u === 'string' ? u : null } catch { serverUrl = null } }
   let kernelsUrl = null
   if (ir !== null) {
     try { const u = import.meta.resolve('ata-validator/kernels'); kernelsUrl = typeof u === 'string' ? u : null } catch { kernelsUrl = null }
@@ -401,6 +408,7 @@ async function loadAta() {
     // which the IR's module writer takes where its own fill declines.
     defaultsSource: canCompileAway && typeof build.defaultsSource === 'function' ? build.defaultsSource : null,
     compiledSchemaFor: canCompileAway ? build.compiledSchemaFor : null,
+    serverModuleFor: serverForm ? build.serverModuleFor : null,
     // The Validator options fromCompiled() reproduces, from ata-validator
     // 1.37.0; before it, only calls without options are replaced.
     compiledOptions: canCompileAway && Array.isArray(build.compiledOptions) ? build.compiledOptions : [],
@@ -424,6 +432,7 @@ async function loadAta() {
     compiledStandard,
     ir,
     kernelsUrl,
+    serverUrl,
     nodesUrl,
     irDefault,
     t,

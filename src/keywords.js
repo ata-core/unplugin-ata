@@ -39,6 +39,26 @@ export function keywordsFor (schema, id, declared) {
   return src
 }
 
+// The same keywords for a module of the server form: where in the schema each
+// check stands, which ata-validator writes into its own walk, and the text of
+// the function that lists the errors. Null from a package without the places,
+// or where the two walks could part.
+export function keywordsPlaces (schema, id, src) {
+  const build = keywordsBuild(id)
+  if (build === null || typeof build.keywordPlaces !== 'function') return null
+  let checks = null
+  try { checks = build.keywordPlaces(schema) } catch { return null }
+  if (!checks || !Array.isArray(checks.globals) || checks.globals.some((n) => !src.constructors.includes(n))) return null
+  return { checks, more: `(() => {\n${errorHeads(src).join('\n')}\n${src.errorsDefs}return (d) => {\n${src.errors}};\n})()` }
+}
+
+const TYPE_LISTS = (src) => src.types.map((t, i) => `t${i} = ${JSON.stringify(t.join(' | '))}`)
+const MAKE_ERROR = "const mk = (keyword, instancePath, expected) => ({ keyword, instancePath, schemaPath: '', params: { expected }, message: 'expected ' + keyword + ' ' + expected });"
+const errorHeads = (src) => {
+  const heads = [...src.constructors.map((n, i) => `c${i} = ${n}`), ...TYPE_LISTS(src)]
+  return heads.length ? [`const ${heads.join(', ')};`, MAKE_ERROR] : [MAKE_ERROR]
+}
+
 // The object the page calls: the compiled module's answers under the check.
 // The schema's errors come first, then the keywords', as at run time.
 //   'verdict'  isValidObject() alone
@@ -53,8 +73,8 @@ export function keywordsModule (name, inner, src, use, asked = true, small = fal
   const heads = src.constructors.map((n, i) => `c${i} = ${n}`)
   const lines = []
   if (use === 'errors') {
-    heads.push(...src.types.map((t, i) => `t${i} = ${JSON.stringify(t.join(' | '))}`))
-    lines.push("const mk = (keyword, instancePath, expected) => ({ keyword, instancePath, schemaPath: '', params: { expected }, message: 'expected ' + keyword + ' ' + expected });")
+    heads.push(...TYPE_LISTS(src))
+    lines.push(MAKE_ERROR)
   }
   if (heads.length) lines.unshift(`const ${heads.join(', ')};`)
   // Each body beside the functions it calls, in a scope of its own.

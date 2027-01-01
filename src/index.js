@@ -196,8 +196,11 @@ export const unpluginFactory = (userOptions = {}) => {
   // webpack or Rspack compiler with the node externals preset, a loader
   // whose target is node. Everything else may resolve the browser entry, a
   // Worker through its conditions under any platform, and gets the import.
-  // `prefer`: 'bytes' takes the nodes form wherever it is smaller, 'speed'
-  // never, 'auto' (the default) on a browser target only.
+  // `prefer`: 'bytes' takes the nodes form wherever it is smaller, 'auto' (the
+  // default) on a browser target only, 'speed' never. 'speed' also takes the
+  // server form (ata-validator/build serverModuleFor) in a build that is not
+  // known to be for a browser; its bundle carries the error pipeline: on the product schema of a public benchmark it took 1 ms
+  // more to load and 1.5 ms more at the first errors read.
   const prefer = userOptions.prefer === 'bytes' || userOptions.prefer === 'speed' ? userOptions.prefer : 'auto'
   const nodesWanted = (hook) => prefer === 'bytes' || (prefer === 'auto' && targetsBrowser(hook))
   const targetsNode = (hook) => {
@@ -772,7 +775,7 @@ export const unpluginFactory = (userOptions = {}) => {
     const zodOptions = zodOptionsFor(api)
     const zodStays = SITE_FILE(code, parseOn, throws) && (zodOptions.zodResolver || parseOn || throws) ? zodStaysFor(file, code, hook, cachedApi(session, api), zodOptions) : undefined
     const standalone = !!session.standalone && session.standalone === realFile(file)
-    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodSkip, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, importers: importersOf, resolveImport: byPaths(), table: tableOn, nodes: nodesOwn ? 'own' : nodesOn, smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, webSmall: targetsBrowser(hook), coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
+    const out = compileAway(code, file, cachedApi(session, api), { standalone, zodStays, zodSkip, zodResolver: zodOptions.zodResolver, zodOff: userOptions.zodResolver !== false && session.zodConfigured ? session.zodConfiguredWhy : undefined, zodSafeParse: parseOn, zodParse: throws, watch: watchFile, importers: importersOf, resolveImport: byPaths(), table: tableOn, nodes: nodesOwn ? 'own' : nodesOn, server: prefer === 'speed' && !targetsBrowser(hook), smallFormats: forBrowser(hook), errorFields: userOptions.errorFields, sharedErrors: scanned ? (session.sharedFiles && session.sharedFiles.has(path.resolve(file)) ? 'smaller' : false) : userOptions.sharedErrors, typeSchema: session.typeSchemas.schemaFor, kept, bunTarget: session.bunAot && api.bunTarget ? api.bunTarget : null, verifying: session.verifying, virtual, standardConsumers: userOptions.standardConsumers, ir: zodOptions.ir, webEntry, webSmall: targetsBrowser(hook), coreOut, pageAta, idna: targetsNode(hook) ? null : idnaFor(file) })
     if (zodStays && watchFile && session.pageReads) for (const f of session.pageReads.get(path.resolve(file)) || []) watchFile(f)
     // A file the build rewrote runs what the plugin's ata-validator wrote on
     // the ata-validator the file resolves: the build stops where their
