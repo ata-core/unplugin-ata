@@ -1,0 +1,113 @@
+// A form of plain fields handed straight to useForm is written as one
+// function per field (src/zod-direct.js). Each form here is built as a page
+// with and without the plugin, and the two resolvers are asked the same.
+import { describe, it, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+import unplugin from '../src/esbuild.js'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+let dir; let n = 0
+before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-direct-')) })
+after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
+
+const HEAD = "import { useForm } from 'react-hook-form'\nimport { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\n"
+// useForm hands back what it was given; the resolvers read the real package.
+const stub = { name: 'stub', setup (b) { b.onResolve({ filter: /^react-hook-form$/ }, () => ({ path: 'stub', namespace: 'stub' })); b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const useForm = (o) => o.resolver; export const createFormControl = useForm; export { appendErrors } from "react-hook-form/real"' })) } }
+async function pages (text, files = {}) {
+  const root = path.join(dir, String(n++))
+  await fs.mkdir(root); await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}')
+  for (const [k, t] of Object.entries({ ...files, 'form.js': text })) await fs.writeFile(path.join(root, k), t)
+  const make = async (as, plugins) => {
+    const outfile = path.join(root, 'dist', as + '.mjs')
+    await build({ entryPoints: [path.join(root, 'form.js')], outfile, bundle: true, format: 'esm', platform: 'browser', absWorkingDir: root, logLevel: 'silent', alias: {}, external: ['@hookform/resolvers', '@hookform/resolvers/*', 'zod', 'react-hook-form/real'], plugins: [...plugins, stub] })
+    const out = (await fs.readFile(outfile, 'utf8')).replaceAll('react-hook-form/real', 'react-hook-form'); await fs.writeFile(outfile, out)
+    return { text: out, f: (await import(pathToFileURL(outfile).href)).f }
+  }
+  return { zod: await make('zod', []), ata: await make('ata', [unplugin({ report: false })]) }
+}
+// The order of the names is compared too: a page may show the first error.
+const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefined' : typeof v === 'number' && !Number.isFinite(v) ? '\u0000' + v : typeof v === 'bigint' || typeof v === 'symbol' || typeof v === 'function' ? '\u0000' + String(v) : v)
+const same = async (zod, ata, docs, keys, label) => {
+  let passed = 0; let turn = 0
+  for (const d of docs) {
+    const t = turn++
+    const fields = Object.fromEntries(keys.filter((_, i) => (i + t) % 5).map((k, i) => [k, [{}, { ref: { name: k } }, { ref: { name: k }, refs: [{ name: 'first' }, { name: 'second' }] }][(i + t) % 3]]))
+    const o = { criteriaMode: 'firstError', shouldUseNativeValidation: false, names: keys, fields }
+    const [want, got] = [await zod(d, undefined, o), await ata(d, undefined, o)]
+    assert.equal(show({ values: got.values, errors: got.errors }), show({ values: want.values, errors: want.errors }), `${label} on ${show(d)}`)
+    if (Object.keys(want.errors).length === 0) { passed++; assert.equal(Object.getPrototypeOf(got.values), Object.getPrototypeOf(want.values)) }
+  }
+  return passed
+}
+
+const WRONG = [undefined, null, '', ' ', 'a', 'ab', 'abc', 'Abc1', 'x-y', 'a@b.co', 'a@b..co', '.a@b.co', '\u{1f600}', '\u{1f600}\u{1f600}', '\u{1f600}'.repeat(4), 'x'.repeat(9), '123456', 'line\nbreak', 0, -0, 1, 7, 0.5, -3, 2 ** 60, -(2 ** 60), NaN, Infinity, -Infinity, 10n, true, false, [], ['a', 'b', 'c'], {}, { length: 1 }, new Date(0), new Map(), Object.create(null), () => 1, Symbol.iterator]
+const LEAVES = [
+  ['z.string()', 'x'], ["z.string().min(2)", 'abc'], ["z.string('Text, please').min(1, 'Required').max(8, 'Too long')", 'abc'], ["z.string().length(6, 'Six digits')", '123456'],
+  ['z.email()', 'a@b.co'], ["z.string().min(5, 'Short').email('Not an address')", 'a@b.co'], ["z.string().regex(/^[a-z]+$/, 'Letters')", 'abc'], ['z.string().regex(/[A-Z]/).regex(/[0-9]/)', 'Abc1'], ['z.uuid()', '123e4567-e89b-42d3-a456-426614174000'],
+  ["z.string().startsWith('x')", 'x-y'], ["z.string().endsWith('y', 'Ends in y')", 'x-y'], ["z.string().includes('-')", 'x-y'], ["z.string().min(1, 'A \\u2028 and a \"quote\" and ${x}')", 'x'],
+  ['z.number()', 1], ['z.number().min(1).max(10)', 7], ["z.number('A number').int('Whole').positive()", 7], ['z.int()', 7], ['z.number().gt(0).lt(8)', 7], ['z.number().min(5).int()', 7], ["z.number().int().min(18, 'Adults')", 20],
+  ['z.boolean()', true], ["z.boolean('Choose')", false], ['z.literal(true)', true], ["z.literal(7, 'Seven')", 7], ["z.enum(['a', 'ab', 'abc'])", 'ab'], ["z.enum(['a', 'b'], 'Choose one')", 'a'], ["z.literal(['x', 2])", 2],
+]
+const WRAPS = ['', '', '', '.optional()', '.nullable()', '.nullish()', '.nullable().optional()']
+
+describe('a form of plain fields', () => {
+  let seed = 11; const int = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 8) % k }
+  const NAMES = ['email', 'password', 'name', 'age', 'a', 'firstName', 'x1', '$b', '_c', 'plan']
+  const list = Array.from({ length: 120 }, (_, i) => {
+    const fields = {}
+    // Every kind once by itself, then mixed.
+    if (i < LEAVES.length) fields.only = [...LEAVES[i], '']
+    else for (let k = 1 + int(5); k > 0; k--) fields[NAMES[int(NAMES.length)]] = [...LEAVES[int(LEAVES.length)], WRAPS[int(WRAPS.length)]]
+    return fields
+  })
+  it('answers as zodResolver does', async () => {
+    const text = HEAD + list.map((f, i) => `const s${i} = z.object({ ${Object.entries(f).map(([k, [src, , w]]) => `${k}: ${src}${w}`).join(', ')} })\n`).join('') + `export const f = [${list.map((_, i) => `() => useForm({ mode: 'onBlur', resolver: zodResolver(s${i}), defaultValues: {} })`).join(',\n')}]\n`
+    const { zod, ata } = await pages(text)
+    assert.ok(!/from "zod"|hookform/.test(ata.text), 'nothing of zod or its resolver is left')
+    assert.equal(ata.text.split(/__ataZForm\(\{/).length - 1, list.length)
+    for (const [i, f] of list.entries()) {
+      const good = Object.fromEntries(Object.entries(f).map(([k, [, v]]) => [k, v])); const keys = Object.keys(f)
+      const docs = [good, {}, { extra: 1, ...good }, undefined, null, 'a', 5, [], [good], new Date(0), new Map(), Object.assign(Object.create({ plan: 'a' }), good), Object.assign(Object.create(null), good), JSON.parse('{"__proto__":{"email":"a@b.co"}}')]
+      for (const k of keys) { const { [k]: _, ...rest } = good; docs.push(rest); for (const v of WRONG) docs.push({ ...good, [k]: v }) }
+      for (let j = 0; j < 20 && keys.length > 1; j++) docs.push(Object.fromEntries(keys.filter(() => int(5)).map((k) => [k, int(2) ? good[k] : WRONG[int(WRONG.length)]])))
+      assert.ok(await same(zod.f[i](), ata.f[i](), docs, keys, JSON.stringify(f)) > 0, 'a document passes')
+    }
+  })
+})
+
+describe('what keeps the other form', () => {
+  const S = 'const s = z.object({ code: z.string().min(2) })\n'
+  const REST = {
+    'criteriaMode': "useForm({ resolver: zodResolver(s), criteriaMode: 'all' })",
+    'native validation': 'useForm({ shouldUseNativeValidation: true, resolver: zodResolver(s) })',
+    'a name in quotes': "useForm({ resolver: zodResolver(s), 'criteriaMode': 'all' })",
+    'options spread in': 'useForm({ ...more, resolver: zodResolver(s) })',
+    'a computed name': "useForm({ resolver: zodResolver(s), [more.x]: 'all' })",
+    'a control made elsewhere': 'useForm({ resolver: zodResolver(s), formControl: more })',
+    'a second argument': 'useForm({ resolver: zodResolver(s) }, more)',
+    'another function': 'hook({ resolver: zodResolver(s) })',
+    'an object of its own': '(() => { const o = { resolver: zodResolver(s) }; o.criteriaMode = "all"; return useForm(o) })()',
+    'the resolver kept': '(() => { const r = zodResolver(s); return useForm({ resolver: r }) })()',
+    'a name inside a field': "[useForm({ resolver: zodResolver(s) }), 'code.0'][0]",
+  }
+  for (const [name, call] of Object.entries(REST)) {
+    it(name, async () => {
+      const { zod, ata } = await pages(`${HEAD}${S}const more = {}\nconst hook = (o) => o.resolver\nexport const f = () => ${call}\n`)
+      assert.ok(!/from "zod"/.test(ata.text) && !ata.text.includes('__ataZForm'), 'compiled, in the other form')
+      for (const o of [{ criteriaMode: 'all', fields: {} }, { fields: {}, names: ['code.0'] }]) for (const d of [{}, { code: 'a' }, { code: 'ab' }, { code: [] }]) assert.deepEqual(await ata.f()(d, undefined, o), await zod.f()(d, undefined, o))
+    })
+  }
+  const FIELDS = { 'a nested object': 'z.object({ b: z.string() })', 'an array': 'z.array(z.string())', 'a rewrite': 'z.string().trim().min(1)', 'a refine': "z.string().refine((v) => v !== 'a')", 'a default': "z.string().default('a')", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
+  for (const [name, field] of Object.entries(FIELDS)) {
+    it(name, async () => {
+      const { zod, ata } = await pages(`${HEAD}const s = z.object({ a: ${field} })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+      assert.ok(!ata.text.includes('__ataZForm'))
+      for (const d of [{}, { a: 'a' }, { a: 'aa' }, { a: { b: 'x' } }, { a: ['x'] }, { a: ' ' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
+    })
+  }
+})

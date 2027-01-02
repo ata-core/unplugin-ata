@@ -73,6 +73,7 @@ import { ownKernel } from './nodes-kernel.js'
 import { directModule } from './direct.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
+import { directForm, directRuntime, namesInside, usesDefaults } from './zod-direct.js'
 import { ZOD_RESOLVERS, issueCodesAsText, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, readWhole, schemaSource, usesOf, liveSchema, liveText, givenFn, givenText, superFn, MARK } from './zod-resolver.js'
 
 // How `file` names what `from` imports as `spec`: a path is written from
@@ -2038,6 +2039,9 @@ function rewrite(code, id, ata, options) {
   // them as values, so zod leaves the bundle; where something does, the call
   // stays as written.
   let zodDone = 0
+  // Those written as one function per field (src/zod-direct.js), and whether
+  // the errors of one of them have to be put in the order zodResolver lists them.
+  const zodForms = []; let zodSorts = false
   // Each zodResolver call left as written, with the reason, in the build's
   // report beside the validators kept on the runtime.
   const zodKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `zodResolver(${call.arguments[0] && call.arguments[0].type === 'Identifier' ? call.arguments[0].name : '...'}): ${reason}`, zod: true }) }
@@ -2145,6 +2149,8 @@ function rewrite(code, id, ata, options) {
       const of = { call: c, whole: true }
       for (const side of [arg.consequent, arg.alternate]) sites.push({ node: r.node, key: 'callee', parent: { type: 'CallExpression', callee: c.callee, arguments: [side], start: side.start, end: side.end, loc: side.loc, of } })
     }
+    // react-hook-form's useForm, by the name the file has for it.
+    const useFormName = [...named].filter(([local, x]) => x.stmt.source.value === 'react-hook-form' && x.imported === 'useForm' && declared.get(local) === 1).map(([local]) => local)[0]
     for (const r of sites) {
       if (r.node.name !== zodFile.resolver.local || declared.get(zodFile.resolver.local) !== 1) continue
       const call = r.parent
@@ -2168,7 +2174,7 @@ function rewrite(code, id, ata, options) {
         }
       }
       if (!from) { zodKeep(call, why); continue }
-      let plan = null; let ir = null; let text = null
+      let plan = null; let ir = null; let text = null; let direct = null
       // A union's errors are written as the application's own resolver does.
       const planned = (schema, texts = false) => {
         const p = planZod(schema, { zodNames: from.zodNames, texts })
@@ -2176,7 +2182,7 @@ function rewrite(code, id, ata, options) {
         return p
       }
       try {
-        const plans = []; let differs = null; let zodNo = null; let not = false
+        const plans = []; let docs = null; let only = null; let differs = null; let zodNo = null; let not = false
         const given = (live && live.given) || new Set()
         const saying = (say) => given.size ? (i) => given.has(i) ? (live.texts && live.texts.has(i) ? givenText(i) : givenFn(i)) : say(i) : say
         for (const say of live && live.length ? [MARK, () => '', () => undefined] : [undefined]) {
@@ -2186,7 +2192,8 @@ function rewrite(code, id, ata, options) {
           zodNo = say === MARK && JSON.stringify(plan.json).includes(MARK(0).slice(0, 14)) ? 'a value a call gives the schema is more than a message' : zodRefusal(plan, from)
           if (zodNo) break
           const check = new ata.Validator(plan.json, { richErrors: false })
-          differs = selfCheck(schema, plan, (d) => check.validate(d))
+          differs = selfCheck(schema, plan, (d) => check.validate(d), false, (l) => { docs = l })
+          only = schema
           if (differs !== null) break
           plans.push(plan)
         }
@@ -2196,9 +2203,10 @@ function rewrite(code, id, ata, options) {
         plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
         ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse(plan, made))
+        if (ir && !live && !call.of && usesDefaults(call, useFormName) && !namesInside(code, plan.paths[''].k || [])) direct = directForm(only, plan, ata.ir, docs, id)
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
-      found.push({ call, names: from.names, imp: from.imp, parts: [...from.parts, ...((live && live.pieces) || [])], plan, ir, made, live, text })
+      found.push({ call, names: from.names, imp: from.imp, parts: [...from.parts, ...((live && live.pieces) || [])], plan, ir, made, live, text, direct })
     }
     // name.safeParse(value): every use of the schema in the file has to be
     // such a call, and what each returns has to be read only through the
@@ -2347,6 +2355,15 @@ function rewrite(code, id, ata, options) {
           if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: true, label: `${f.name}.parse()` })
           zodThrows = true
           parseDone++
+          continue
+        }
+        if (f.direct) {
+          const local = `__ataZF${zodForms.length}`
+          zodForms.push(`const ${local} = /*#__PURE__*/ __ataZForm(${f.direct.text});\n`)
+          zodSorts = zodSorts || f.direct.sorts
+          s.overwrite(f.call.start, f.call.end, local)
+          if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: false, label: `zodResolver(${f.call.arguments[0].type === 'Identifier' ? f.call.arguments[0].name : '...'})` })
+          done.add(f.call)
           continue
         }
         const index = modules.length
@@ -2904,6 +2921,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
+  if (zodForms.length) addImport(directRuntime(zodSorts))
   if (copyText) addImport(copyText)
   if (zodTake) addImport(ZOD_TAKE)
   if (zodThrows) addImport(ZOD_THROWS + (zodObjects ? zodObjectFor(!(zodDone || parseRuntime), zodEarly) + piecesText(zodObjects) : ''))
@@ -2937,6 +2955,6 @@ function rewrite(code, id, ata, options) {
   // Imports run in the order written and before the module's own code, so
   // the checks are there before any validator of the file is built.
   if (idna) addImport(`import ${ataFrom(IDNA_SPECIFIER)};\n`)
-  s.appendLeft(lastImportEnd, '\n' + kernelText + modules.join('') + zodSchemas.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone, zodParse: parseDone, zodBound, core: webUse ? webPlan.names : null, idna, small }
+  s.appendLeft(lastImportEnd, '\n' + kernelText + modules.join('') + zodSchemas.join('') + zodForms.join(''))
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone + zodForms.length, zodParse: parseDone, zodBound, core: webUse ? webPlan.names : null, idna, small }
 }

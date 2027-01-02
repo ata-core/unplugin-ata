@@ -317,7 +317,7 @@ export function planZod (schema, opts = {}) {
   }
   // Inside a union, an option that stopped is one that says so.
   let options = 0
-  const nodes = new Map(); const node0 = (ip) => nodes.get(ip)
+  const nodes = new Map(); const notes = new Map(); const node0 = (ip) => nodes.get(ip)
   const walkNode = (node, sp, ip) => {
     let def = node._zod.def
     // optional(), nullable() and default() around a field, in any order
@@ -378,7 +378,9 @@ export function planZod (schema, opts = {}) {
     }
     const out = {}
     const dup = new Set()
-    const put = (kw, value, entry) => {
+    const seen = []; notes.set(ip, { type: def.type, seen })
+    const put = (kw, value, entry, as = null) => {
+      seen.push([as || kw, value, entry])
       if (dup.has(kw)) { (out.allOf || (out.allOf = [])).push({ [kw]: value }); table[`${sp}/allOf/${out.allOf.length - 1}/${kw}`] = entry } else { dup.add(kw); out[kw] = value; table[`${sp}/${kw}`] = entry }
     }
     const checks = def.checks || []
@@ -405,8 +407,8 @@ export function planZod (schema, opts = {}) {
     } else if (def.type === 'string') {
       const len = []
       if (def.coerce) no('coerce on a string is not carried')
-      const atLeast = (c, n, entry) => countsCharacters(c) ? put('minLength', n, entry) : put('pattern', unitsPattern(n), entry)
-      const atMost = (c, n, entry) => countsCharacters(c) ? put('maxLength', n, entry) : put('pattern', unitsPattern(0, n), entry)
+      const atLeast = (c, n, entry) => countsCharacters(c) ? put('minLength', n, entry) : put('pattern', unitsPattern(n), entry, ['minUnits', n])
+      const atMost = (c, n, entry) => countsCharacters(c) ? put('maxLength', n, entry) : put('pattern', unitsPattern(0, n), entry, ['maxUnits', n])
       out.type = 'string'; table[`${sp}/type`] = { t: typeEntry(node, 'string', [null, 1, true, {}]), l: before ? undefined : len }
       // zod runs a length check on anything that has a length, a string or
       // not, and words the default message by what it was given.
@@ -435,7 +437,7 @@ export function planZod (schema, opts = {}) {
         if (refusal) no(refusal)
         const bad = ['', ' ', '\u0000', 'x', '@', '0'].find((v) => !def.pattern.test(v))
         if (bad === undefined) no('a pattern no probe breaks')
-        put('pattern', def.pattern.source, [-0.5, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === def.format, 'format')])
+        put('pattern', def.pattern.source, [-0.5, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === def.format, 'format')], ['format', def])
       }
       checks.forEach((c, rank) => {
         const d = c._zod.def
@@ -481,7 +483,7 @@ export function planZod (schema, opts = {}) {
         } else if (d.check === 'string_format' && patternRefusal(c, d) === null) {
           const bad = ['', ' ', '\u0000', 'x', '@', '0', 'A', '~', 'a b'].find((s) => !d.pattern.test(s))
           if (bad === undefined) no('a pattern no probe breaks')
-          put('pattern', d.pattern.source, [rank, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === d.format && !(i.includes instanceof String) && (i.pattern === undefined || i.pattern === String(d.pattern)), 'format')])
+          put('pattern', d.pattern.source, [rank, ...one(node, bad, (i) => i.code === 'invalid_format' && i.format === d.format && !(i.includes instanceof String) && (i.pattern === undefined || i.pattern === String(d.pattern)), 'format')], ['format', d])
         } else no(d.check === 'string_format' ? patternRefusal(c, d) : d.check === 'custom' ? 'refine() is not carried' : `the string check ${d.check} is not carried`)
       })
     } else if (def.type === 'number') {
@@ -654,7 +656,7 @@ export function planZod (schema, opts = {}) {
   // How this zod words a number that is not finite, asked of the schema.
   const each = (l) => l.flatMap((i) => i.code === 'invalid_union' ? [i, ...i.errors.flatMap(each)] : [i])
   if (each(issuesOf(schema, Infinity)).some((i) => i.code === 'invalid_type' && /^Invalid input: expected \w+, received number$/.test(i.message))) kinds.number = true
-  return { json, table, paths, rewrites, refines: refines.length ? refines : null, fns, asked, strict: paths[''].z === 1, indexed, kinds }
+  return { json, table, paths, rewrites, refines: refines.length ? refines : null, fns, asked, strict: paths[''].z === 1, indexed, kinds, notes }
 }
 
 // Why a plan cannot answer safeParse, where it can answer a resolver: an
@@ -802,9 +804,10 @@ function samplesOf (re) {
 }
 const regexSamples = (def) => def.type === 'string' ? (def.checks || []).map((c) => c._zod.def).filter((d) => d.check === 'string_format' && d.pattern instanceof RegExp).flatMap((d) => patternSamples(d.pattern)) : []
 
+export const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) { if (k === '__proto__') Object.defineProperty(o, k, { value: copyOf(d[k]), enumerable: true, writable: true, configurable: true }); else o[k] = copyOf(d[k]) } return o }
 // An object that is not a plain one is written with what it inherits, so a
 // prototype an answer should not have is a difference like any other.
-const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefined' : typeof v === 'number' && !Number.isFinite(v) ? '\u0000' + String(v) : v !== null && typeof v === 'object' && !Array.isArray(v) && k !== '\u0000proto' && Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null ? { '\u0000proto': Object.getPrototypeOf(v), ...v } : v)
+export const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefined' : typeof v === 'number' && !Number.isFinite(v) ? '\u0000' + String(v) : v !== null && typeof v === 'object' && !Array.isArray(v) && k !== '\u0000proto' && Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null ? { '\u0000proto': Object.getPrototypeOf(v), ...v } : v)
 
 // Whether the plan answers as the schema does: zod's issues (path, code,
 // message, in order) and the data it returns, on a document that passes, on
@@ -818,10 +821,11 @@ const show = (x) => JSON.stringify(x, (k, v) => v === undefined ? '\u0000undefin
 // in turn, and by the value. Both sides then have to ask the same functions
 // for the same values in the same order. The build's own copy of a function is
 // asked too, on the same documents.
-export function selfCheck (schema, plan, validate, parse = false) {
+// `keep` is handed the documents, for a second comparison (src/zod-direct.js).
+export function selfCheck (schema, plan, validate, parse = false, keep = null) {
   const given = plan.fns.some((fn) => fn.given !== undefined)
   if (!given) {
-    try { return holdTo(schema, plan, validate, parse) } catch (e) { if (!e || !e.sample || !plan.asked.some(Boolean)) throw e }
+    try { return holdTo(schema, plan, validate, parse, null, null, keep) } catch (e) { if (!e || !e.sample || !plan.asked.some(Boolean)) throw e }
   }
   const real = plan.asked.map((a) => a && a[0].fn)
   const log = []; let answer = () => true; let made = null
@@ -850,7 +854,6 @@ export function selfCheck (schema, plan, validate, parse = false) {
 const ran = (f) => { try { return f() } catch (e) { return { threw: `${e && e.name}: ${e && e.message}` } } }
 function holdTo (schema, plan, validate, parse, log = null, made = null, keep = null) {
   const rt = RT[+!!plan.rewrites][+!!(plan.kinds && plan.kinds.number)]
-  const copyOf = (d) => { if (Array.isArray(d)) return d.map(copyOf); if (d === null || typeof d !== 'object' || Object.getPrototypeOf(d) !== Object.prototype) return d; const o = {}; for (const k of Object.keys(d)) { if (k === '__proto__') Object.defineProperty(o, k, { value: copyOf(d[k]), enumerable: true, writable: true, configurable: true }); else o[k] = copyOf(d[k]) } return o }
   // Each option of a union is the sample in turn.
   let unions = 1; const docs = made || []
   for (let turn = 0; !made && turn < unions; turn++) docs.push(...samples(turn))

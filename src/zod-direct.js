@@ -1,0 +1,153 @@
+// A form of plain fields, written as one function per field that says what
+// zod says of it: no compiled module, no error list, no table of messages.
+// Each function gives [code, message] for the first thing zod reports, which
+// is all react-hook-form reads in its default settings (criteriaMode
+// 'firstError', no native validation). So it is written only where the call
+// stands in a useForm({ ... }) the build reads whole and that sets neither
+// (usesDefaults); any other call keeps the form src/zod-resolver.js writes.
+//
+// The plan (planZod) says what each field checks and zod's messages for it.
+// What is written here is then run, as it is written, beside zod itself and
+// the application's own @hookform/resolvers, on the documents the plan was
+// held to zod with (holdDirect). Any difference, and the form is not used.
+import { createRequire } from 'node:module'
+import { copyOf, show } from './zod-resolver.js'
+
+const lit = (v) => JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
+
+// zod's email pattern, which a regular expression of the platform runs in
+// time that grows with the text alone: it is anchored, the character that
+// ends each repeated group is not one the group holds, and `@` is in no class
+// before it, so a text can be split in one way. The linear check of
+// ata-validator does not prove that and compiles the pattern to a table.
+const LINEAR = new Set(["^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"])
+// Whether ata's own module would run a pattern as a regular expression of the
+// platform, or as a plain loop: one it takes a kernel for (a table, its own
+// engine) is one a text can be written against, and the form stays with ata.
+const onPlatform = (source, ir) => {
+  if (LINEAR.has(source)) return true
+  try { const text = ir.specialize({ type: 'string', pattern: source }, { richErrors: false }); return !/^import /m.test(text) && /new RegExp\(|charCodeAt\(/.test(text) } catch { return false }
+}
+
+const test = ([kw, n], ir) => {
+  if (kw === 'format') {
+    const d = n
+    if (d.format === 'starts_with' && typeof d.prefix === 'string') return `v.startsWith(${lit(d.prefix)})`
+    if (d.format === 'ends_with' && typeof d.suffix === 'string') return `v.endsWith(${lit(d.suffix)})`
+    if (d.format === 'includes' && typeof d.includes === 'string' && d.position === undefined) return `v.includes(${lit(d.includes)})`
+    return onPlatform(d.pattern.source, ir) ? `/${d.pattern.source}/${d.pattern.flags}.test(v)` : null
+  }
+  if (kw === 'minLength') return `[...v].length>=${n}`
+  if (kw === 'maxLength') return `[...v].length<=${n}`
+  if (kw === 'minUnits') return `v.length>=${n}`
+  if (kw === 'maxUnits') return `v.length<=${n}`
+  const op = { minimum: '>=', maximum: '<=', exclusiveMinimum: '>', exclusiveMaximum: '<' }[kw]
+  return op && !Object.is(n, -0) ? `v${op}${n}` : null
+}
+
+// A name react-hook-form reads as one name and every object lacks.
+const plainName = (k) => /^[A-Za-z_$][\w$]*$/.test(k) && !(k in Object.prototype)
+
+// The fields of the form as text, and whether a wrong type is named in it;
+// null where the form has anything else in it. `ir` is ata-validator/ir.
+export function directFields (plan, ir) {
+  const { json, table, paths, notes } = plan
+  if (plan.rewrites || plan.refines || plan.strict || json.type !== 'object' || !json.properties) return null
+  const root = paths['']; const top = table['#/type']
+  if (Object.keys(root).some((k) => !['o', 'u', 'k'].includes(k)) || top.t.x !== 'object' || root.u[1] !== 'Invalid input: expected object, received undefined') return null
+  const fields = []
+  for (const k of root.k) {
+    const at = paths['/' + k]; const note = notes.get('/' + k); const own = json.properties[k]
+    if (!plainName(k) || !at || Object.keys(at).some((x) => !['o', 'u', 'q', 'n'].includes(x))) return null
+    const issue = (code, message) => `[${lit(code)},${lit(message)}]`
+    const entry = table[`#/properties/${k}/type`]; let text; let missing
+    if (note.type === 'enum' || note.type === 'literal') {
+      const e = table[`#/properties/${k}/enum`]
+      text = `${own.enum.map((x) => `v!==${lit(x)}`).join('&&')}?${issue(e[1], e[2])}:0`; missing = issue(e[1], e[2])
+    } else if (note.type === 'string' || note.type === 'number' || note.type === 'boolean') {
+      const is = note.type === 'number' ? 'Number.isFinite(v)' : `typeof v=='${note.type}'`
+      const wrong = entry.t.m !== undefined ? issue('invalid_type', entry.t.m) : `__ataZWrong('${entry.t.x}',v)`
+      missing = entry.t.m !== undefined ? wrong : issue('invalid_type', `Invalid input: expected ${entry.t.x}, received undefined`)
+      const steps = note.seen.map(([as, value, e]) => [e[0], Array.isArray(as) ? test(as, ir) : test([as, value], ir), e[1], e[2]])
+      if (entry.i) steps.unshift([entry.i[0], 'Number.isInteger(v)', entry.i[1], entry.i[2]])
+      if (steps.some((x) => x[1] === null)) return null
+      steps.sort((a, b) => a[0] - b[0])
+      text = `!(${is})?${wrong}:${steps.map(([, yes, code, message]) => `!(${yes})?${issue(code, message)}:`).join('')}0`
+    } else return null
+    // What zod takes for a missing value, and for null.
+    const free = [at.q && 'v===void 0', at.n && !own.enum && 'v===null'].filter(Boolean)
+    if (at.u && issue(...at.u) !== missing) free.unshift(null)
+    fields.push(`${lit(k)}:(v)=>${free[0] === null ? `v===void 0?${issue(...at.u)}:` : ''}${free.filter(Boolean).length ? `${free.filter(Boolean).join('||')}?0:` : ''}${text}`)
+  }
+  return fields.length ? { text: `{${fields.join(',')}}`, keys: root.k } : null
+}
+
+// Written once in a file with such a form. An error is made as the resolver
+// and toNestErrors make it: message, type and the field's element.
+export const directRuntime = (sorts) => `const __ataZWrong = (x, v, t = typeof v) => ['invalid_type', \`Invalid input: expected \${x}, received \${t == 'number' && !isFinite(v) ? '' + v : t != 'object' ? t : v === null ? 'null' : Array.isArray(v) ? 'array' : Object.getPrototypeOf(v) !== Object.prototype && v.constructor ? v.constructor.name : t}\`]
+const __ataZForm = (S) => async (d, _, o) => {
+  const e = {}; const out = {}; let b
+  const say = (k, i) => { if (i) { const f = o.fields[k]; b = e[k] = { message: i[1], type: i[0], ref: f && (f.refs ? f.refs[0] : f.ref) } } }
+  if (typeof d != 'object' || !d || Array.isArray(d)) say('', __ataZWrong('object', d))
+  else for (const k in S) { const v = d[k]; if (k in d) out[k] = v; say(k, S[k](v)) }
+  return { values: b ? {} : out, errors: ${sorts ? 'Object.fromEntries(Object.entries(e).sort((a, b) => a[0].length - b[0].length))' : 'e'} }
+}
+`
+
+// toNestErrors of the @hookform/resolvers a file finds.
+const nests = new Map()
+function nestFor (file) {
+  try {
+    const from = createRequire(file); const at = from.resolve('@hookform/resolvers')
+    if (!nests.has(at)) nests.set(at, from(at).toNestErrors)
+    return nests.get(at) || null
+  } catch { return null }
+}
+// Whether that one lists the errors by the length of their names.
+const sortsBy = (nest) => Object.keys(nest({ bb: { type: 'a' }, a: { type: 'a' } }, { fields: {} }))[0] === 'a'
+
+// What zodResolver of that package answers in the default settings.
+const answer = (schema, nest, d, o) => {
+  const r = schema.safeParse(d)
+  if (r.success) return { values: r.data, errors: {} }
+  const errors = Object.create(null)
+  for (const { code, message, path } of r.error.issues) { const k = path.join('.'); if (!errors[k]) errors[k] = { message, type: code } }
+  return { values: {}, errors: nest(errors, o) }
+}
+
+// The text of a form that answers as zod does on every document, or null.
+export function directForm (schema, plan, ir, docs, file) {
+  const made = directFields(plan, ir)
+  const nest = made && nestFor(file)
+  if (!nest || !docs || !docs.length) return null
+  const sorts = sortsBy(nest) && made.keys.some((k, i) => i > 0 && k.length < made.keys[i - 1].length)
+  // The text of the page, run at once instead of as a promise.
+  const form = new Function(`${directRuntime(sorts).replace('=> async (d', '=> (d')}return __ataZForm(${made.text})`)()
+  const elements = [() => ({}), (k) => ({ ref: { name: k } }), (k) => ({ ref: { name: k }, refs: [{ name: k + '0' }, { name: k + '1' }] })]
+  let turn = 0
+  for (const d of [...docs, undefined, null, 'a', '', 0, NaN, true, [], [{}], new Date(0), new Map(), Object.create(null)]) {
+    const t = turn++
+    const fields = Object.fromEntries(made.keys.filter((_, i) => (t + i) % 4).map((k, i) => [k, elements[(t + i) % 3](k)]))
+    const o = { criteriaMode: 'firstError', shouldUseNativeValidation: false, fields, names: made.keys }
+    const say = (f) => { try { return show(f()) } catch (e) { return `${e && e.name}: ${e && e.message}` } }
+    if (say(() => answer(schema, nest, copyOf(d), o)) !== say(() => { const { values, errors } = form(copyOf(d), undefined, o); return { values, errors } })) return null
+  }
+  return { text: made.text, sorts }
+}
+
+// Whether a zodResolver call is the `resolver` of a useForm({ ... }) that
+// leaves criteriaMode and shouldUseNativeValidation as they are. `useForm`
+// is the name the file imports it from react-hook-form by.
+export function usesDefaults (call, useForm) {
+  const prop = call.__parent; const object = prop && prop.__parent; const form = object && object.__parent
+  if (!useForm || !prop || prop.type !== 'ObjectProperty' || prop.value !== call || prop.computed || object.type !== 'ObjectExpression') return false
+  if (!form || form.type !== 'CallExpression' || form.arguments[0] !== object || form.arguments.length !== 1 || form.callee.type !== 'Identifier' || form.callee.name !== useForm) return false
+  const nameOf = (p) => p.type !== 'ObjectProperty' && p.type !== 'ObjectMethod' ? null : p.computed ? null : p.key.type === 'Identifier' ? p.key.name : p.key.type === 'StringLiteral' ? p.key.value : null
+  const names = object.properties.map(nameOf)
+  return names.filter((n) => n === 'resolver').length === 1 && !names.some((n) => n === null || n === 'criteriaMode' || n === 'shouldUseNativeValidation' || n === 'formControl' || n === '__proto__')
+}
+
+// Whether the file writes a name inside one of the fields ('code.0'): the
+// resolver puts a field's error under `root` where such a name is registered,
+// which the form written here does not.
+export const namesInside = (code, keys) => keys.some((k) => ['.', '['].some((c) => ["'", '"', '`'].some((q) => code.includes(q + k + c))))
