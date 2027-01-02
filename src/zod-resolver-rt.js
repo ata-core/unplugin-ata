@@ -474,7 +474,8 @@ const __ataZodResolver = (compiled, T, P, ro, R, F) => async (values, _, options
     if (within && within.length) {
       const near = P[''].v > 2 ? within.reduce((a, b) => b.length < a.length ? b : a) : within[0]
       if (first) errors[path] = { message: near[0][2], type: near[0][1] }
-      for (const l of within) r.issues.push(...(P[''].v > 1 ? l.map((i) => [ip + i[0], ...i.slice(1)]) : l))
+      // From 7.1.1 that option's issues are read before the other options'.
+      for (const l of P[''].v > 3 ? [near, ...within.filter((l) => l !== near)] : within) r.issues.push(...(P[''].v > 1 ? l.map((i) => [ip + i[0], ...i.slice(1)]) : l))
     }
 //</unions>
     if (all) { const types = errors[path].types; const messages = types && types[code]; errors[path] = __ataZAppend(path, all, errors, code, messages ? [].concat(messages, message) : message) }

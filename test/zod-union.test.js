@@ -67,8 +67,8 @@ it('a later @hookform/resolvers is taken where its zod files are those of one th
       for (const f of ['zod.js', 'zod.mjs']) await fs.writeFile(path.join(own, 'zod/dist', f), await fs.readFile(path.join(dist, f), 'utf8') + (f === change ? '\n' : ''))
       return resolverUnions(path.join(dir, name, 'form.js'))
     }
-    assert.equal(await put('same', '7.0.999'), 3)
-    assert.equal(await put('major', '8.0.0'), 3)
+    assert.equal(await put('same', '7.0.999'), kind)
+    assert.equal(await put('major', '8.0.0'), kind)
     assert.equal(await put('esm', '7.0.999', 'zod.mjs'), null)
     assert.equal(await put('cjs', '7.0.999', 'zod.js'), null)
   } finally { await fs.rm(dir, { recursive: true, force: true }) }

@@ -127,12 +127,16 @@ const KINDS = {
 // How the @hookform/resolvers a file finds reads a union's issue: 1 before
 // 5.4.0 (the first option's message, the options' issues by their paths inside
 // the union), 2 from 5.4.0 (paths from the form's root), 3 from 5.4.3 (the
-// message of the option with the fewest issues). Read off every release from
+// message of the option with the fewest issues), 4 from 7.1.1 (that option's
+// issues before the others'). Read off every release from
 // 5.1.0 to 7.0.34. A later one is taken where its zod files are, byte for byte,
 // those of a release that was read (READ): most releases change another
 // library's resolver. Null for any other, and for one whose code does not look
 // like its version: its unions stay with zod.
-const READ = new Set(['01324bbb53af6a2d48938aa489447ed07d6ed4c5934152531011707b40ec742e e64d23e875473332fa2c725b3a6ebcd0794abe96f7168e67e82d685c09254f5f'])
+const READ = new Map([
+  ['01324bbb53af6a2d48938aa489447ed07d6ed4c5934152531011707b40ec742e e64d23e875473332fa2c725b3a6ebcd0794abe96f7168e67e82d685c09254f5f', 3],
+  ['03ae5b95c0ca4ac124fadea68462cfcf450572cc8a92ab37625fc8a815026914 fddb433987295047e8c2a777e0d983488f5f53cb1284aac987f8e29a23235205', 4],
+])
 const sha = (at) => createHash('sha256').update(fs.readFileSync(at)).digest('hex')
 const resolvers = new Map()
 export function resolverUnions (file) {
@@ -144,9 +148,10 @@ export function resolverUnions (file) {
     const { name, version } = JSON.parse(fs.readFileSync(new URL('../../package.json', pathToFileURL(at)), 'utf8'))
     const [a, b, c] = version.split('.').map((x) => parseInt(x, 10))
     const text = fs.readFileSync(at, 'utf8'); const code = text.slice(text.indexOf('invalid_union'))
-    const by = a === 5 && b < 4 ? 1 : a === 5 && b === 4 && c < 3 ? 2 : 3
-    const seen = /\.reduce\(/.test(code) ? 3 : /path:/.test(code) ? 2 : 1
-    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 34) || READ.has(`${sha(at)} ${sha(at.replace(/\.js$/, '.mjs'))}`)) && by === seen) kind = by
+    const read = READ.get(`${sha(at)} ${sha(at.replace(/\.js$/, '.mjs'))}`)
+    const by = read || (a === 5 && b < 4 ? 1 : a === 5 && b === 4 && c < 3 ? 2 : 3)
+    const seen = /\.reduce\(/.test(code) ? /\.filter\(/.test(code) ? 4 : 3 : /path:/.test(code) ? 2 : 1
+    if (name === '@hookform/resolvers' && (a === 5 ? b >= 1 : a === 6 || (a === 7 && b === 0 && c <= 34) || read) && by === seen) kind = by
   } catch {}
   resolvers.set(at, kind)
   return kind
