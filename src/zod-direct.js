@@ -70,7 +70,7 @@ export function directFields (plan, ir) {
   // each field, which stand among its checks in zod's order. One that reports
   // its own issues, stops the rest, reads zod or is a transform is not written.
   const own = new Map(); const whole = []; const named = [...root.k]
-  const words = []; const word = (code, message, as) => `\u0001${words.push({ code, message, whole: as }) - 1}\u0001`; const call = (fn) => `\u0002${fn}\u0002`
+  const words = []; const word = (code, message, as, halts) => `\u0001${words.push({ code, message, whole: as, halts }) - 1}\u0001`; const call = (fn) => `\u0002${fn}\u0002`
   for (const [at, rank, fn, message, path, halts, code] of plan.refines || []) {
     const f = plan.fns[fn]; const on = typeof path === 'string' ? path.slice(1) : null
     if (on === null || halts || code !== undefined || f.page || f.given === undefined && closesOver(String(f)).length) return null
@@ -140,9 +140,10 @@ export function directFields (plan, ir) {
         const item = field(`${ip}/*`, `${sp}/items`, here.items, null)
         if (item === null || steps.some((x) => x[1] === null) || stops && steps.some((x) => x[5] > 1)) return null
         // Of an array too long zod says only that, and reads none of it.
-        const says = (l) => l.map(([, yes, code, message]) => `!(${yes})?${word(code, message)}:`).join(''); const long = steps.filter((x) => x[4])
+        // zod then asks no refine of the form either.
+        const says = (l, halts) => l.map(([, yes, code, message]) => `!(${yes})?${word(code, message, undefined, halts && whole.length > 0)}:`).join(''); const long = steps.filter((x) => x[4])
         stops = before || long.length > 0
-        text = `!Array.isArray(v)?${wrong}:${says(long)}(__ataZArray(${item},v,${to}=[],p,say),${says(steps.filter((x) => !x[4]))}0)`
+        text = `!Array.isArray(v)?${wrong}:${says(long, true)}(__ataZArray(${item},v,${to}=[],p,say),${says(steps.filter((x) => !x[4]))}0)`
       }
     } else return null
     // What zod takes for a missing value, and for null.
@@ -174,11 +175,11 @@ ${deep ? `const __ataZIs = (v) => typeof v == 'object' && !!v && !Array.isArray(
 const __ataZObject = (S, d, o, p, say) => { for (const k in S) { const v = d[k]; if (k in d) o[k] = v; say(p + k, S[k](v, o, k, p + k + '.', say)) } }
 const __ataZArray = (f, d, o, p, say) => { for (let i = 0; i < d.length; i++) { o[i] = d[i]; say(p + i, f(d[i], o, i, p + i + '.', say)) } }
 const __ataZForm = (S${whole ? ', R' : ''}) => async (d, _, o) => {
-  const e = {}; const out = {}; let b
-  const say = (k, i) => { if (i && !e[k]) b = e[k] = { message: i[1], type: i[0] } }
+  const e = {}; const out = {}; let b${whole ? '; let halted = !R' : ''}
+  const say = (k, i) => { ${whole ? 'if (i && i[2]) halted = 1; ' : ''}if (i && !e[k]) b = e[k] = { message: i[1], type: i[0] } }
   if (!__ataZIs(d)) say('', __ataZWrong('object', d))
   else __ataZObject(S, d, out, '', say)
-${whole ? WHOLE : ''}  return b ? { values: {}, errors: __ataZPut(e, o) } : { values: out, errors: {} }
+${whole ? WHOLE.replace('R && ', '!halted && ') : ''}  return b ? { values: {}, errors: __ataZPut(e, o) } : { values: out, errors: {} }
 }` : `const __ataZForm = (S${whole ? ', R' : ''}) => async (d, _, o) => {
   const e = {}; const out = {}; let b
   const say = (k, i) => { if (i) { const f = o.fields[k]; b = e[k] = { message: i[1], type: i[0], ref: f && (f.refs ? f.refs[0] : f.ref) } } }
@@ -212,8 +213,8 @@ const answer = (schema, nest, d, o) => {
 // The text with its marks written out: `say(n)` is the message of one as an
 // expression, or nothing where the type it got is named, `fn(k)` a function.
 const written = (made, say, fn) => made.text.replace(/\u0001(\d+)\u0001/g, (_, n) => {
-  const { code, whole } = made.words[n]; const text = say(+n)
-  return text === undefined ? whole : code === null ? text : `[${lit(code)},${text}]`
+  const { code, whole, halts } = made.words[n]; const text = say(+n)
+  return text === undefined ? whole : code === null ? text : `[${lit(code)},${text}${halts ? ',1' : ''}]`
 }).replace(/\u0002(\d+)\u0002/g, (_, k) => fn(+k))
 
 // The messages of a form the page gives, as liveText of src/zod-resolver.js
