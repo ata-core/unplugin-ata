@@ -19,7 +19,7 @@ after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
 
 const HEAD = "import { useForm } from 'react-hook-form'\nimport { zodResolver } from '@hookform/resolvers/zod'\nimport { z } from 'zod'\n"
 // useForm hands back what it was given; the resolvers read the real package.
-const stub = { name: 'stub', setup (b) { b.onResolve({ filter: /^react-hook-form$/ }, () => ({ path: 'stub', namespace: 'stub' })); b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const useForm = (o) => o.resolver; export const createFormControl = useForm; export { appendErrors } from "react-hook-form/real"' })) } }
+const stub = { name: 'stub', setup (b) { b.onResolve({ filter: /^react$/ }, () => ({ path: 'react', namespace: 'react' })); b.onLoad({ filter: /.*/, namespace: 'react' }, () => ({ contents: 'export const useMemo = (f) => f()' })); b.onResolve({ filter: /^react-hook-form$/ }, () => ({ path: 'stub', namespace: 'stub' })); b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const useForm = (o) => o.resolver; export const createFormControl = useForm; export { appendErrors } from "react-hook-form/real"' })) } }
 async function pages (text, files = {}) {
   const root = path.join(dir, String(n++))
   await fs.mkdir(root); await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}')
@@ -155,6 +155,35 @@ describe('refines', () => {
     const { zod, ata } = await pages(`${HEAD}const s = z.object({ n: z.number().min(5).int() }).refine((v) => v.n === 7, 'Seven')\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
     for (const n of [1, 1.5, 5.5, 6, 7]) assert.deepEqual(await ata.f()({ n }, undefined, { fields: {} }), await zod.f()({ n }, undefined, { fields: {} }))
   })
+})
+
+// A schema made while the page runs, for messages a call gives: the list of
+// them stays in the component, and the form reads it.
+describe('translated messages', () => {
+  const FORMS = {
+    'a message for every check': ["z.object({ a: z.string(t('text')).min(2, t('short')).max(5, { message: t('long') }), b: z.email({ error: t('mail') }), c: z.enum(['x', 'y'], t('kind')), n: z.number({ message: t('number') }).int(t('whole')).min(1, t('least')), d: z.string().min(1, t('d')).optional(), e: z.boolean(t('yes')) })", { a: 'abc', b: 'a@b.co', c: 'x', n: 2, e: true }],
+    'a message of the field its checks fall back to': ["z.object({ a: z.string(t('text')).min(2).max(4, t('long')), b: z.literal(true, t('terms')), c: z.string().trim().min(1, t('c')).toLowerCase() })", { a: 'abc', b: true, c: ' C ' }],
+    'the two passwords': ["z.object({ password: z.string().min(3, t('short')), confirm: z.string().min(1, 'Again') }).refine((v) => v.password === v.confirm, { path: ['confirm'], message: t('same') })", { password: 'abcd', confirm: 'abcd' }],
+    'a refine that reads the component': ["z.object({ a: z.string().refine((v) => v === name, t('name')), b: z.string().min(2) })", { a: 'abc', b: 'ab' }],
+    'a number given as text': ["z.object({ n: z.coerce.number().min(3, t('least')), m: z.coerce.number(t('number')).optional() })", { n: '7', m: '1' }],
+  }
+  const WORDS = [(k) => k, () => '', () => undefined, (k) => k.length % 2 ? '' : k + '"\u2028`${1}'] // eslint-disable-line no-template-curly-in-string
+  for (const [name, [src, good]] of Object.entries(FORMS)) {
+    for (const [as, page] of Object.entries({ 'in a useMemo': `const use = (name) => { const t = useT(); return useMemo(() => ${src}, [t, name]) }\nexport const f = () => { const schema = use('abc'); return useForm({ resolver: zodResolver(schema) }) }`, 'in the component': `export const f = () => { const t = useT(); const name = 'abc'; const schema = ${src}; return useForm({ resolver: zodResolver(schema), mode: 'onBlur' }) }` })) {
+      it(`${name}, ${as}`, async () => {
+        const { zod, ata } = await pages(`${HEAD}import { useT } from './t.js'\nimport { useMemo } from 'react'\n${page}\n`, { 't.js': 'export const useT = () => Math.say\n' })
+        assert.ok(ata.text.includes('__ataZForm') && !/from "zod"|hookform/.test(ata.text), ata.text)
+        const keys = Object.keys(good); const docs = [good, {}, null, [], { ...good, extra: 1 }]
+        for (const k of keys) for (const v of WRONG) docs.push({ ...good, [k]: v })
+        for (const say of WORDS) { Math.say = say; assert.ok(await same(zod.f(), ata.f(), docs, keys, name) > 0) }
+        // Another language: what the next render hands over is said.
+        const seen = ['en', 'tr'].map((lang) => { Math.say = (k) => `${lang} ${k}`; return ata.f() })
+        const said = []
+        for (const f of seen) said.push(JSON.stringify((await f(Object.fromEntries(keys.map((k) => [k, ''])), undefined, { fields: {} })).errors))
+        assert.ok(said[0].includes('"en ') && said[1] === said[0].replaceAll('"en ', '"tr ')); delete Math.say
+      })
+    }
+  }
 })
 
 it('what the form adds to a page', async () => {

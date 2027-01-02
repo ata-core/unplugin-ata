@@ -11,7 +11,7 @@
 // the application's own @hookform/resolvers, on the documents the plan was
 // held to zod with (holdDirect). Any difference, and the form is not used.
 import { createRequire } from 'node:module'
-import { copyOf, fnText, show } from './zod-resolver.js'
+import { copyOf, fnText, MARK, show } from './zod-resolver.js'
 import { closesOver } from './zod.js'
 
 const lit = (v) => JSON.stringify(v).replace(/[\u2028\u2029]/g, (c) => c === '\u2028' ? '\\u2028' : '\\u2029')
@@ -40,7 +40,7 @@ const test = ([kw, n], ir) => {
     if (d.format === 'starts_with' && typeof d.prefix === 'string') return `v.startsWith(${lit(d.prefix)})`
     if (d.format === 'ends_with' && typeof d.suffix === 'string') return `v.endsWith(${lit(d.suffix)})`
     if (d.format === 'includes' && typeof d.includes === 'string' && d.position === undefined) return `v.includes(${lit(d.includes)})`
-    return onPlatform(d.pattern.source, ir) ? `/${d.pattern.source}/${d.pattern.flags}.test(v)` : null
+    return !/[\u0001\u0002]/.test(d.pattern.source) && onPlatform(d.pattern.source, ir) ? `/${d.pattern.source}/${d.pattern.flags}.test(v)` : null
   }
   if (kw === 'minLength') return `[...v].length>=${n}`
   if (kw === 'maxLength') return `[...v].length<=${n}`
@@ -53,8 +53,11 @@ const test = ([kw, n], ir) => {
 // A name react-hook-form reads as one name and every object lacks.
 const plainName = (k) => /^[A-Za-z_$][\w$]*$/.test(k) && !(k in Object.prototype)
 
-// The fields of the form as text, and whether a wrong type is named in it;
-// null where the form has anything else in it. `ir` is ata-validator/ir.
+// The fields of the form as text; null where the form has anything else in
+// it. `ir` is ata-validator/ir. What is said and the functions of refines are
+// left as marks in it, \u0001 and \u0002 with their number: `words` holds each
+// as { code, message, whole }, `whole` being the text that says the type it
+// got where zod has no message of the form's own.
 export function directFields (plan, ir) {
   const { json, table, paths, notes } = plan
   if (plan.strict || json.type !== 'object' || !json.properties) return null
@@ -65,26 +68,26 @@ export function directFields (plan, ir) {
   // each field, which stand among its checks in zod's order. One that reports
   // its own issues, stops the rest, reads zod or is a transform is not written.
   const own = new Map(); const whole = []; const named = [...root.k]
+  const words = []; const word = (code, message, as) => `\u0001${words.push({ code, message, whole: as }) - 1}\u0001`; const call = (fn) => `\u0002${fn}\u0002`
   for (const [at, rank, fn, message, path, stops, code] of plan.refines || []) {
     const f = plan.fns[fn]; const name = at.slice(1); const on = typeof path === 'string' ? path.slice(1) : null
-    if (on === null || stops || code !== undefined || f.given !== undefined || f.page || closesOver(String(f)).length) return null
+    if (on === null || stops || code !== undefined || f.page || f.given === undefined && closesOver(String(f)).length) return null
     const said = message === null ? 'Invalid input' : message
-    if (at === '') { if (on && !plainName(on)) return null; named.push(on); whole.push(`[${fnText(f)},${lit(on)},${lit(said)}]`) } else if (on || !paths[at]) return null
-    else own.set(name, [...own.get(name) || [], [rank, f, 'custom', said]])
+    if (at === '') { if (on && !plainName(on)) return null; named.push(on); whole.push(`[${call(fn)},${lit(on)},${word(null, said)}]`) } else if (on || !paths[at]) return null
+    else own.set(name, [...own.get(name) || [], [rank, fn, 'custom', said]])
   }
   for (const k of root.k) {
     const at = paths['/' + k]; const note = notes.get('/' + k); const values = json.properties[k].enum; const asks = own.get(k) || []
     if (!plainName(k) || !at || Object.keys(at).some((x) => !['o', 'u', 'q', 'n', 'w', 'x'].includes(x))) return null
-    const issue = (code, message) => `[${lit(code)},${lit(message)}]`
     const entry = table[`#/properties/${k}/type`]; let text; let missing
     if (note.type === 'enum' || note.type === 'literal') {
       const e = table[`#/properties/${k}/enum`]
       if (asks.length) return null
-      text = `${values.map((x) => `v!==${lit(x)}`).join('&&')}?${issue(e[1], e[2])}:0`; missing = issue(e[1], e[2])
+      text = `${values.map((x) => `v!==${lit(x)}`).join('&&')}?${word(e[1], e[2])}:0`; missing = [e[1], e[2]]
     } else if (note.type === 'string' || note.type === 'number' || note.type === 'boolean') {
       const is = note.type === 'number' ? 'Number.isFinite(v)' : `typeof v=='${note.type}'`
-      const wrong = entry.t.m !== undefined ? issue('invalid_type', entry.t.m) : `__ataZWrong('${entry.t.x}',v)`
-      missing = entry.t.m !== undefined ? wrong : issue('invalid_type', `Invalid input: expected ${entry.t.x}, received undefined`)
+      const wrong = word('invalid_type', entry.t.m, `__ataZWrong('${entry.t.x}',v)`)
+      missing = ['invalid_type', entry.t.m !== undefined ? entry.t.m : `Invalid input: expected ${entry.t.x}, received undefined`]
       const steps = note.seen.map(([as, value, e]) => [e[0], Array.isArray(as) ? test(as, ir) : test([as, value], ir), e[1], e[2]])
       if (entry.i) steps.unshift([entry.i[0], 'Number.isInteger(v)', entry.i[1], entry.i[2]])
       if (steps.some((x) => x[1] === null)) return null
@@ -102,21 +105,21 @@ export function directFields (plan, ir) {
       if (asks.length) {
         if (entry.i && steps[0][1] !== 'Number.isInteger(v)') return null
         const from = entry.i ? 1 : 0
-        before[from] = [before[from], `r=[${asks.map((a) => `${fnText(a[1])}(v)`).join(',')}]`].filter(Boolean).join(',')
+        before[from] = [before[from], `r=[${asks.map((a) => `${call(a[1])}(v)`).join(',')}]`].filter(Boolean).join(',')
       }
       // An int check after another leaves what stops a refine of the form unsaid.
       if (whole.length && entry.i && steps[0][1] !== 'Number.isInteger(v)') return null
       const last = at.x ? `(${set(at.x)},0)` : '0'
-      text = `${coerced ? `(o.${k}=v=__ataZNumber(v),!(${is}))` : `!(${is})`}?${wrong}:${steps.map(([, yes, code, message], n) => `${before[n] ? `(${before[n]},!(${yes}))` : `!(${yes})`}?${issue(code, message)}:`).join('')}${steps.length || !before[0] ? last : `(${before[0]},${last})`}`
+      text = `${coerced ? `(o.${k}=v=__ataZNumber(v),!(${is}))` : `!(${is})`}?${wrong}:${steps.map(([, yes, code, message], n) => `${before[n] ? `(${before[n]},!(${yes}))` : `!(${yes})`}?${word(code, message)}:`).join('')}${steps.length || !before[0] ? last : `(${before[0]},${last})`}`
       // A missing value is a number zod was handed: NaN.
-      if (coerced && entry.t.m === undefined) missing = issue('invalid_type', `Invalid input: expected ${entry.t.x}, received NaN`)
+      if (coerced && entry.t.m === undefined) missing = ['invalid_type', `Invalid input: expected ${entry.t.x}, received NaN`]
     } else return null
     // What zod takes for a missing value, and for null.
     const free = [at.q && 'v===void 0', at.n && !values && 'v===null'].filter(Boolean)
-    if (at.u && issue(...at.u) !== missing) free.unshift(null)
-    fields.push(`${lit(k)}:(v${asks.length ? ',o,r' : at.w || at.x ? ',o' : ''})=>${free[0] === null ? `v===void 0?${issue(...at.u)}:` : ''}${free.filter(Boolean).length ? `${free.filter(Boolean).join('||')}?0:` : ''}${text}`)
+    if (at.u && lit(at.u) !== lit(missing)) free.unshift(null)
+    fields.push(`${lit(k)}:(v${asks.length ? ',o,r' : at.w || at.x ? ',o' : ''})=>${free[0] === null ? `v===void 0?${word(...at.u)}:` : ''}${free.filter(Boolean).length ? `${free.filter(Boolean).join('||')}?0:` : ''}${text}`)
   }
-  return fields.length ? { text: `{${fields.join(',')}}${whole.length ? `,[${whole.join(',')}]` : ''}`, keys: root.k, named, whole: whole.length > 0 } : null
+  return fields.length ? { text: `{${fields.join(',')}}${whole.length ? `,[${whole.join(',')}]` : ''}`, keys: root.k, named, whole: whole.length > 0, words } : null
 }
 
 // Written once in a file with such a form. An error is made as the resolver
@@ -154,26 +157,89 @@ const answer = (schema, nest, d, o) => {
   return { values: {}, errors: nest(errors, o) }
 }
 
+// The text with its marks written out: `say(n)` is the message of one as an
+// expression, or nothing where the type it got is named, `fn(k)` a function.
+const written = (made, say, fn) => made.text.replace(/\u0001(\d+)\u0001/g, (_, n) => {
+  const { code, whole } = made.words[n]; const text = say(+n)
+  return text === undefined ? whole : code === null ? text : `[${lit(code)},${text}]`
+}).replace(/\u0002(\d+)\u0002/g, (_, k) => fn(+k))
+
+// The messages of a form the page gives, as liveText of src/zod-resolver.js
+// writes them: the page's text, and in its place what zod says with none.
+// `each[i]` is the form without message i, and with an empty one.
+function pageWords (made, none, each) {
+  const all = [none, ...each.flat()]
+  if (all.some((m) => !m || m.text !== made.text || m.words.some((w, n) => w.code !== made.words[n].code))) return null
+  const numbered = (v) => { const hit = /^__ata message (\d+)__$/.exec(v); return hit ? +hit[1] : -1 }
+  const keeps = new Map(); let fits = true
+  made.words.forEach((w, n) => { const i = numbered(w.message); if (i === -1) return; const op = each[i][1].words[n].message === '' ? '??' : '||'; if (keeps.has(i) && keeps.get(i) !== op) fits = false; keeps.set(i, op) })
+  const plain = (n) => none.words[n].message === undefined ? `${none.words[n].whole}[1]` : lit(none.words[n].message)
+  const said = made.words.map((w, n) => {
+    const i = numbered(w.message)
+    if (i === -1) { if (all.some((m) => m.words[n].message !== w.message)) fits = false; return w.message === undefined ? undefined : lit(w.message) }
+    const alone = each[i][0].words[n].message; const j = numbered(alone)
+    if (j !== -1 && !keeps.has(j)) fits = false
+    return `__ataM[${i}]${keeps.get(i)}${j === -1 ? alone === none.words[n].message ? plain(n) : lit(alone) : `(__ataM[${j}]${keeps.get(j)}${plain(n)})`}`
+  })
+  return fits && !said.some((x) => x && x.includes('__ata message ')) ? said : null
+}
+
 // The text of a form that answers as zod does on every document, or null.
-export function directForm (schema, plan, ir, docs, file) {
+// `live` is given for a schema the page makes for its messages: how many it
+// gives, which of them are functions, and the schema and its plan with given
+// messages.
+export function directForm (schema, plan, ir, docs, file, live = null) {
+  const nest = docs && docs.length && nestFor(file)
+  if (!nest) return null
   const made = directFields(plan, ir)
-  const nest = made && nestFor(file)
-  if (!nest || !docs || !docs.length) return null
+  if (!made) return null
   const sorts = sortsBy(nest) && made.named.some((k, i) => i > 0 && k.length < made.named[i - 1].length)
-  const coerces = made.text.includes('__ataZNumber(')
-  // The text of the page, run at once instead of as a promise.
-  const needs = { sorts, coerces, whole: made.whole }
-  const form = new Function(`${directRuntime(needs).replace('=> async (d', '=> (d')}return __ataZForm(${made.text})`)()
-  const elements = [() => ({}), (k) => ({ ref: { name: k } }), (k) => ({ ref: { name: k }, refs: [{ name: k + '0' }, { name: k + '1' }] })]
-  let turn = 0
-  for (const d of [...docs, undefined, null, 'a', '', 0, NaN, true, [], [{}], new Date(0), new Map(), Object.create(null)]) {
-    const t = turn++
-    const fields = Object.fromEntries(made.keys.filter((_, i) => (t + i) % 4).map((k, i) => [k, elements[(t + i) % 3](k)]))
-    const o = { criteriaMode: 'firstError', shouldUseNativeValidation: false, fields, names: made.keys }
-    const say = (f) => { try { return show(f()) } catch (e) { return `${e && e.name}: ${e && e.message}` } }
-    if (say(() => answer(schema, nest, copyOf(d), o)) !== say(() => { const { values, errors } = form(copyOf(d), undefined, o); return { values, errors } })) return null
+  const needs = { sorts, coerces: made.text.includes('__ataZNumber('), whole: made.whole }
+  let said = made.words.map((w) => w.message === undefined ? undefined : lit(w.message)); let turns = [{ schema, plan, say: [] }]
+  if (live) {
+    const as = (say) => ({ ...live.make(say), say: Array.from({ length: live.count }, (_, i) => say(i)) })
+    const one = (i, v) => as((k) => k === i ? v : MARK(k))
+    const marked = as(MARK); const none = as(() => undefined); const each = Array.from({ length: live.count }, (_, i) => [one(i, undefined), one(i, '')])
+    const fields = (x) => directFields(x.plan, ir)
+    said = pageWords(made, fields(none), each.map((x) => x.map(fields)))
+    if (!said) return null
+    turns = [marked, none, as(() => ''), ...each.flat()]
   }
-  return { text: made.text, needs }
+  const text = (fn) => written(made, (n) => said[n], fn)
+  // The text of the page, run at once instead of as a promise. A refine is
+  // asked through `__ataQ`, so that each can be made to pass and to fail.
+  const make = new Function('__ataM', '__ataQ', `${directRuntime(needs).replace('=> async (d', '=> (d')}return __ataZForm(${text((k) => `__ataQ[${k}]`)})`)
+  const elements = [() => ({}), (k) => ({ ref: { name: k } }), (k) => ({ ref: { name: k }, refs: [{ name: k + '0' }, { name: k + '1' }] })]
+  const all = [...docs, undefined, null, 'a', '', 0, NaN, true, [], [{}], new Date(0), new Map(), Object.create(null)]
+  const log = []
+  const held = (x, form) => {
+    let turn = 0
+    for (const d of all) {
+      const t = turn++
+      const fields = Object.fromEntries(made.keys.filter((_, i) => (t + i) % 4).map((k, i) => [k, elements[(t + i) % 3](k)]))
+      const o = { criteriaMode: 'firstError', shouldUseNativeValidation: false, fields, names: made.keys }
+      const say = (f) => { let a; try { a = show(f()) } catch (e) { a = `${e && e.name}: ${e && e.message}` } return a + log.splice(0).join('\n') }
+      if (say(() => answer(x.schema, nest, copyOf(d), o)) !== say(() => { const { values, errors } = form(copyOf(d), undefined, o); return { values, errors } })) return false
+    }
+    return true
+  }
+  for (const x of turns) {
+    const { asked, fns } = x.plan; const used = fns.map((_, k) => k).filter((k) => made.text.includes(`\u0002${k}\u0002`))
+    const swap = used.filter((k) => asked[k])
+    if (used.some((k) => !asked[k] && fns[k].given !== undefined) || new Set(swap.map((k) => asked[k][0])).size < swap.length) return null
+    if (!fns.some((f) => f.given !== undefined) && !held(x, make(x.say, fns))) return null
+    if (!swap.length) continue
+    // What is said of a refusal, whatever the function itself would say: all
+    // pass, all fail, one fails, and by the value.
+    const real = swap.map((k) => asked[k][0].fn); let yes
+    const hash = (salt) => (k, v) => { let h = salt + k * 31; for (const c of v) h = (h * 33 + c.charCodeAt(0)) | 0; return ((h >>> 7) & 3) !== 0 }
+    const stubs = fns.map((_, k) => (v) => { const a = show(v); log.push(k + a); return yes(k, a) }); const mine = fns.map((f, k) => asked[k] ? asked[k][1](stubs[k]) : f)
+    try {
+      swap.forEach((k) => { asked[k][0].fn = stubs[k] })
+      for (const way of [() => true, () => false, ...(x === turns[0] ? [...(swap.length > 1 ? swap.map((no) => (k) => k !== no) : []), hash(1), hash(2)] : [])]) { yes = way; if (!held(x, make(x.say, mine))) return null }
+    } finally { swap.forEach((k, n) => { asked[k][0].fn = real[n] }) }
+  }
+  return { text: text((k) => fnText(plan.fns[k])), needs }
 }
 
 // Whether a zodResolver call is the `resolver` of a useForm({ ... }) that

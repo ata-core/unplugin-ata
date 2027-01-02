@@ -2041,7 +2041,7 @@ function rewrite(code, id, ata, options) {
   let zodDone = 0
   // Those written as one function per field (src/zod-direct.js), and whether
   // the errors of one of them have to be put in the order zodResolver lists them.
-  const zodForms = []; const zodNeeds = { sorts: false, coerces: false, whole: false }
+  const zodForms = []; let zodDirect = 0; const zodNeeds = { sorts: false, coerces: false, whole: false }
   // Each zodResolver call left as written, with the reason, in the build's
   // report beside the validators kept on the runtime.
   const zodKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `zodResolver(${call.arguments[0] && call.arguments[0].type === 'Identifier' ? call.arguments[0].name : '...'}): ${reason}`, zod: true }) }
@@ -2203,7 +2203,11 @@ function rewrite(code, id, ata, options) {
         plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
         ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse(plan, made))
-        if (ir && !live && !call.of && usesDefaults(call, useFormName) && !namesInside(code, plan.paths[''].k || [])) direct = directForm(only, plan, ata.ir, docs, id)
+        if (ir && !call.of && usesDefaults(call, useFormName) && !namesInside(code, plan.paths[''].k || [])) {
+          // Messages the page gives: the schema and its plan with others.
+          const make = (say) => { const schema = build(from, saying(say)); return { schema, plan: planned(schema) } }
+          direct = directForm(only, plan, ata.ir, docs, id, live && live.length ? { count: live.length, given, make } : null)
+        }
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
       found.push({ call, names: from.names, imp: from.imp, parts: [...from.parts, ...((live && live.pieces) || [])], plan, ir, made, live, text, direct })
@@ -2339,6 +2343,19 @@ function rewrite(code, id, ata, options) {
         zodBound = true
         return `((${reads.join(', ')}) => ${text})(${reads.map(() => '__ataZod').join(', ')})`
       }).join(', ')}]`
+      // A schema made while the page runs becomes the list of what it gives,
+      // and the call the resolver that reads it as `__ataM`.
+      const givePage = (f, resolver) => {
+        const arg = f.call.arguments[0]
+        // Functions of other modules a part is made by: their copies.
+        const copied = new Map()
+        for (const x of f.live.pieces || []) { const { name, text } = x.write(copies++); copied.set(x, name); copyText += text; if (x.call.start < f.made.start || x.call.end > f.made.end) s.overwrite(x.call.callee.start, x.call.callee.end, name) }
+        const called = (x) => copied.get(x) + code.slice(x.call.callee.end, x.call.end)
+        const whole = (f.live.pieces || []).find((x) => x.call === f.made)
+        s.overwrite(f.made.start, f.made.end, whole ? called(whole) : `[${f.live.filter(Boolean).map((n) => n.piece ? `...${n.piece.call === n.node ? called(n.piece) : code.slice(n.start, n.end)}` : code.slice(n.start, n.end)).join(', ')}]`)
+        s.overwrite(f.call.start, f.call.callee.end, '')
+        s.overwrite(f.call.callee.end, arg.start, `((__ataM) => ${resolver})(`)
+      }
       for (const f of take) {
         if (f.throws) {
           const local = `__ataZP${zodSchemas.length}`
@@ -2358,10 +2375,14 @@ function rewrite(code, id, ata, options) {
           continue
         }
         if (f.direct) {
-          const local = `__ataZF${zodForms.length}`
-          zodForms.push(`const ${local} = /*#__PURE__*/ __ataZForm(${f.direct.text});\n`)
           for (const k in zodNeeds) zodNeeds[k] = zodNeeds[k] || f.direct.needs[k]
-          s.overwrite(f.call.start, f.call.end, local)
+          zodDirect++
+          if (f.made) givePage(f, `__ataZForm(${f.direct.text})`)
+          else {
+            const local = `__ataZF${zodForms.length}`
+            zodForms.push(`const ${local} = /*#__PURE__*/ __ataZForm(${f.direct.text});\n`)
+            s.overwrite(f.call.start, f.call.end, local)
+          }
           if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: false, label: `zodResolver(${f.call.arguments[0].type === 'Identifier' ? f.call.arguments[0].name : '...'})` })
           done.add(f.call)
           continue
@@ -2404,16 +2425,7 @@ function rewrite(code, id, ata, options) {
         // A refine's function goes into the file as it is written.
         if (f.made) {
           const t = f.text || { table: lit(tableOf(f)), paths: lit(f.plan.paths), refines: f.plan.refines ? lit(f.plan.refines) : null }
-          const arg = f.call.arguments[0]
-          // Functions of other modules a part is made by: their copies.
-          const copied = new Map()
-          for (const x of f.live.pieces || []) { const { name, text } = x.write(copies++); copied.set(x, name); copyText += text; if (x.call.start < f.made.start || x.call.end > f.made.end) s.overwrite(x.call.callee.start, x.call.callee.end, name) }
-          const called = (x) => copied.get(x) + code.slice(x.call.callee.end, x.call.end)
-          const whole = (f.live.pieces || []).find((x) => x.call === f.made)
-          s.overwrite(f.made.start, f.made.end, whole ? called(whole) : `[${f.live.filter(Boolean).map((n) => n.piece ? `...${n.piece.call === n.node ? called(n.piece) : code.slice(n.start, n.end)}` : code.slice(n.start, n.end)).join(', ')}]`)
-          const head = `((__ataM) => __ataZodResolver(__ataCompiled${index}, ${t.table}, ${t.paths}${t.refines ? `, undefined, ${t.refines}, ${fnsOf(f.plan.fns)}` : ''}))(`
-          s.overwrite(f.call.start, f.call.callee.end, '')
-          s.overwrite(f.call.callee.end, arg.start, head)
+          givePage(f, `__ataZodResolver(__ataCompiled${index}, ${t.table}, ${t.paths}${t.refines ? `, undefined, ${t.refines}, ${fnsOf(f.plan.fns)}` : ''})`)
           done.add(f.call)
           zodDone++
           continue
@@ -2921,7 +2933,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
-  if (zodForms.length) addImport(directRuntime(zodNeeds))
+  if (zodDirect) addImport(directRuntime(zodNeeds))
   if (copyText) addImport(copyText)
   if (zodTake) addImport(ZOD_TAKE)
   if (zodThrows) addImport(ZOD_THROWS + (zodObjects ? zodObjectFor(!(zodDone || parseRuntime), zodEarly) + piecesText(zodObjects) : ''))
@@ -2956,5 +2968,5 @@ function rewrite(code, id, ata, options) {
   // the checks are there before any validator of the file is built.
   if (idna) addImport(`import ${ataFrom(IDNA_SPECIFIER)};\n`)
   s.appendLeft(lastImportEnd, '\n' + kernelText + modules.join('') + zodSchemas.join('') + zodForms.join(''))
-  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone + zodForms.length, zodParse: parseDone, zodBound, core: webUse ? webPlan.names : null, idna, small }
+  return { code: s.toString(), map: s.generateMap({ hires: true, source: id, includeContent: true }), replaced: done.size, kinds, zod: zodDone + zodDirect, zodParse: parseDone, zodBound, core: webUse ? webPlan.names : null, idna, small }
 }

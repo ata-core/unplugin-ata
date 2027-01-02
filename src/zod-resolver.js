@@ -849,6 +849,7 @@ export function selfCheck (schema, plan, validate, parse = false, keep = null) {
       if (differs !== null) return differs
     }
   } finally { plan.asked.forEach((a, k) => { if (a) a[0].fn = real[k] }) }
+  if (keep) keep(made)
   return given ? null : holdTo(schema, plan, validate, parse, null, made)
 }
 const ran = (f) => { try { return f() } catch (e) { return { threw: `${e && e.name}: ${e && e.message}` } } }
