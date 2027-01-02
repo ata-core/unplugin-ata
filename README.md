@@ -485,7 +485,9 @@ messages from a translation function. A `superRefine()`, a transform, a union, a
 strict object, or a refine on an array or an inner object gives the form above.
 The build runs the text it wrote beside zod and the application's own
 `@hookform/resolvers`, with every refine made to pass and to fail, and uses it
-where every answer is the same. What validation adds to a page, Vite 7.3.8,
+where every answer is the same. Two things it takes as given: a translation
+function returns text, and no other file registers a name inside a field that is
+not a list or an object (`code.0` where `code` is a text). What validation adds to a page, Vite 7.3.8,
 gzip level 9, zod 4.6.7, react-hook-form 7.95.0, @hookform/resolvers 7.1.2:
 
 | form | with zod | compiled |

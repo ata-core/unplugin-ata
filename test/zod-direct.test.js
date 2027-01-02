@@ -244,6 +244,30 @@ describe('translated messages', () => {
   }
 })
 
+// Rules whose refusal stops zod, where the documents of the build are not
+// refused by them: what a form says must not depend on the build noticing.
+describe('what stops zod', () => {
+  const NO_X = ".refine((v) => v.a !== 'x', { path: ['a'], message: 'No x' })"
+  const FORMS = {
+    'a check that stops, before a refine that throws': ["z.object({ a: z.string().regex(/^[^~#]*$/, { error: 'Chars', abort: true }).refine((v) => decodeURIComponent(v) !== 'x') })", [{ a: '~%' }, { a: 'a' }]],
+    'a check that stops, under a refine of the form': [`z.object({ n: z.number().min(-10, { error: 'Min', abort: true }), a: z.string() })${NO_X}`, [{ n: -20, a: 'x' }, { n: 1, a: 'x' }]],
+    'a check that stops, in a list': ["z.object({ a: z.array(z.number().min(-10, { error: 'Min', abort: true })).min(2, 'Two') })", [{ a: [-20] }, { a: [1] }]],
+    'a number that is not whole, in a list too long': ["z.object({ a: z.array(z.number('N').int('Whole'), 'List').max(2, 'Two') })", [{ a: [1, 2, 0.5] }, { a: [0.5] }, { a: ['a', 2, 3] }]],
+    'a list too long, under a refine of the form': [`z.object({ l: z.array(z.array(z.string()).max(2, 'Two')).max(3), a: z.string() })${NO_X}`, [{ l: [['a', 'b', 'c']], a: 'x' }, { l: [['a']], a: 'x' }]],
+    'a number that is not finite': ["z.object({ a: z.object({ b: z.number() }), n: z.number().optional(), l: z.array(z.string()).optional() })", [Infinity, -Infinity, NaN].flatMap((x) => [x, { a: x }, { a: { b: x } }, { a: { b: 1 }, n: x, l: x }])],
+  }
+  for (const [name, [src, docs]] of Object.entries(FORMS)) {
+    it(name, async () => {
+      const { zod, ata } = await pages(`${HEAD}const s = ${src}\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+      await same(zod.f(), ata.f(), docs, ['a', 'n'], name)
+    })
+  }
+  it('a default of -0', async () => {
+    const { ata } = await pages(`${HEAD}const s = z.object({ n: z.number().default(-0) })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+    assert.ok(Object.is((await ata.f()({}, undefined, { fields: {} })).values.n, -0))
+  })
+})
+
 it('what the form adds to a page', async () => {
   const size = async (schema, call, plugins) => {
     const root = path.join(dir, String(n++))

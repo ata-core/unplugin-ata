@@ -135,10 +135,11 @@ export function directFields (plan, ir) {
         const steps = note.seen.map(([as, value, e]) => [e[0], test([as, value], ir), e[1], e[2], e[3] === 2, as === 'minItems' ? value : 0]).sort((a, b) => a[0] - b[0])
         // Whether something it holds stops zod outright when it is refused: a
         // number that is not whole, an array too long. zod then leaves the
-        // shortest length unasked, which matters from two items on.
+        // shortest length unasked, which matters from two items on, and the longest
+        // where it reads the items first, as some versions do.
         const before = stops; stops = false
         const item = field(`${ip}/*`, `${sp}/items`, here.items, null)
-        if (item === null || steps.some((x) => x[1] === null) || stops && steps.some((x) => x[5] > 1)) return null
+        if (item === null || steps.some((x) => x[1] === null) || stops && steps.some((x) => x[5] > 1 || !x[4] && !x[5])) return null
         // Of an array too long zod says only that, and reads none of it.
         // zod then asks no refine of the form either.
         const says = (l, halts) => l.map(([, yes, code, message]) => `!(${yes})?${word(code, message, undefined, halts && whole.length > 0)}:`).join(''); const long = steps.filter((x) => x[4])
@@ -170,7 +171,8 @@ export const DIRECT_IMPORT = "import { toNestErrors as __ataZPut } from '@hookfo
 const WHOLE = `  // zod asks a refine of the whole form where every field has its type.
   if (R && !Object.values(e).some((x) => /^invalid_[tv]/.test(x.type))) for (const [f, k, m] of R) if (!f(out) && !e[k]) say(k, ['custom', m])
 `
-export const directRuntime = ({ sorts, coerces, whole, deep }) => `${coerces ? '// What Number() throws on is left as it came, and refused.\nconst __ataZNumber = (v) => { try { return Number(v) } catch { return v } }\n' : ''}const __ataZWrong = (x, v, t = typeof v) => ['invalid_type', \`Invalid input: expected \${x}, received \${t == 'number' && !isFinite(v) ? '' + v : t != 'object' ? t : v === null ? 'null' : Array.isArray(v) ? 'array' : Object.getPrototypeOf(v) !== Object.prototype && v.constructor ? v.constructor.name : t}\`]
+// `number`: this zod says `received number` of Infinity, as older ones do.
+export const directRuntime = ({ sorts, coerces, whole, deep, number }) => `${coerces ? '// What Number() throws on is left as it came, and refused.\nconst __ataZNumber = (v) => { try { return Number(v) } catch { return v } }\n' : ''}const __ataZWrong = (x, v, t = typeof v) => ['invalid_type', \`Invalid input: expected \${x}, received \${t == 'number' && ${number ? 'v != v' : '!isFinite(v)'} ? '' + v : t != 'object' ? t : v === null ? 'null' : Array.isArray(v) ? 'array' : Object.getPrototypeOf(v) !== Object.prototype && v.constructor ? v.constructor.name : t}\`]
 ${deep ? `const __ataZIs = (v) => typeof v == 'object' && !!v && !Array.isArray(v)
 const __ataZObject = (S, d, o, p, say) => { for (const k in S) { const v = d[k]; if (k in d) o[k] = v; say(p + k, S[k](v, o, k, p + k + '.', say)) } }
 const __ataZArray = (f, d, o, p, say) => { for (let i = 0; i < d.length; i++) { o[i] = d[i]; say(p + i, f(d[i], o, i, p + i + '.', say)) } }
@@ -249,7 +251,7 @@ export function directForm (schema, plan, ir, docs, file, live = null, inside = 
   const made = directFields(plan, ir)
   if (!made) return null
   const sorts = sortsBy(nest) && made.named.some((k, i) => i > 0 && k.length < made.named[i - 1].length)
-  const needs = { sorts, coerces: made.text.includes('__ataZNumber('), whole: made.whole, deep: made.deep || inside }
+  const needs = { sorts, coerces: made.text.includes('__ataZNumber('), whole: made.whole, deep: made.deep || inside, number: !!plan.kinds.number }
   let said = made.words.map((w) => w.message === undefined ? undefined : lit(w.message)); let turns = [{ schema, plan, say: [] }]
   if (live) {
     const as = (say) => ({ ...live.make(say), say: Array.from({ length: live.count }, (_, i) => say(i)) })
@@ -265,7 +267,7 @@ export function directForm (schema, plan, ir, docs, file, live = null, inside = 
   // asked through `__ataQ`, so that each can be made to pass and to fail.
   const make = new Function('__ataZPut', '__ataM', '__ataQ', `${directRuntime(needs).replace('=> async (d', '=> (d')}return __ataZForm(${text((k) => `__ataQ[${k}]`)})`)
   const elements = [() => ({}), (k) => ({ ref: { name: k } }), (k) => ({ ref: { name: k }, refs: [{ name: k + '0' }, { name: k + '1' }] })]
-  const all = [...docs, undefined, null, 'a', '', 0, NaN, true, [], [{}], new Date(0), new Map(), Object.create(null), {}]
+  const all = [...docs, undefined, null, 'a', '', 0, NaN, Infinity, true, [], [{}], new Date(0), new Map(), Object.create(null), {}]
   const log = []
   const held = (x, form) => {
     let turn = 0

@@ -45,7 +45,7 @@ const bare = (text) => text.replace(/^\/\/[^\n]*\n/gm, '')
 // A value a default can be on the page: text, a number, a boolean, null, or
 // an array or a plain object of those (one level, which is as deep as zod
 // copies a default before it hands it back).
-const flatValue = (v) => v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
+const flatValue = (v) => !Object.is(v, -0) && (v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)))
 const constant = (v) => flatValue(v) || (Array.isArray(v) ? v.every(flatValue) : typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype && Object.keys(v).every((k) => k !== '__proto__' && flatValue(v[k])))
 // Without the part that rewrites strings, for a file none of whose forms has
 // a trim or a case rewrite: the rest only reaches it through a plan that
@@ -384,7 +384,10 @@ export function planZod (schema, opts = {}) {
       if (dup.has(kw)) { (out.allOf || (out.allOf = [])).push({ [kw]: value }); table[`${sp}/allOf/${out.allOf.length - 1}/${kw}`] = entry } else { dup.add(kw); out[kw] = value; table[`${sp}/${kw}`] = entry }
     }
     const checks = def.checks || []
-    if (options && [def, ...checks.map((c) => c._zod.def)].some((d) => d.abort && d.check !== 'custom')) no('a check that stops, inside a union, is not carried')
+    // A refine written to stop is carried, and so is z.url(): the rest is not,
+    // where a refine, a list or the form above it would be asked all the same.
+    const rules = [def, ...checks.map((c) => c._zod.def)]
+    if (rules.some((d) => d.abort && d.check !== 'custom') && (options || !rules.some((d) => d.format === 'url'))) no(options ? 'a check that stops, inside a union, is not carried' : 'a check that stops the ones after it (`abort`) is not carried')
     if (def.type === 'union') {
       if (checks.length) no('a check on a union is not carried')
       if (defaulted) no('a default on a union is not carried')
@@ -942,10 +945,12 @@ function holdTo (schema, plan, validate, parse, log = null, made = null, keep = 
     if (n > 0) { const holed = of(n); holed[0] = undefined; docs.push(set(base, ip, holed, false)) }
     for (const v of POOL) docs.push(set(base, ip, v, false))
     docs.push(set(base, ip, undefined, true))
+    // Too long and holding something refused: whether zod says both.
+    if (max !== undefined && max < 200) for (const leaf of leaves) if (n > 0 && leaf.length > ip.length && ip.every((k, i) => leaf[i] === k)) for (const v of POOL) { const d = set(set(base, ip, of(max + 1), false), leaf, v, false); docs.push(d) }
   }
   // Parents of leaves, wrong as a whole.
   const parents = new Set(leaves.filter((ip) => ip.length > 1).map((ip) => JSON.stringify(ip.slice(0, -1))))
-  for (const p of parents) { for (const v of [undefined, null, 'a', 1, [], {}]) docs.push(set(base, JSON.parse(p), v, false)); docs.push(set(base, JSON.parse(p), undefined, true)) }
+  for (const p of parents) { for (const v of [undefined, null, 'a', 1, Infinity, [], {}]) docs.push(set(base, JSON.parse(p), v, false)); docs.push(set(base, JSON.parse(p), undefined, true)) }
   // Keys the schema does not name, in every object: one, two, one that
   // holds undefined, one that is inherited, and one beside a field that is
   // wrong or missing. A strict object names them; any other drops them.

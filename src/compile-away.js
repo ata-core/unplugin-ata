@@ -2041,7 +2041,7 @@ function rewrite(code, id, ata, options) {
   let zodDone = 0
   // Those written as one function per field (src/zod-direct.js), and whether
   // the errors of one of them have to be put in the order zodResolver lists them.
-  const zodForms = []; let zodDirect = 0; const zodNeeds = { sorts: false, coerces: false, whole: false, deep: false }
+  const zodForms = []; let zodDirect = 0; const zodNeeds = { sorts: false, coerces: false, whole: false, deep: false, number: false }
   // Each zodResolver call left as written, with the reason, in the build's
   // report beside the validators kept on the runtime.
   const zodKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `zodResolver(${call.arguments[0] && call.arguments[0].type === 'Identifier' ? call.arguments[0].name : '...'}): ${reason}`, zod: true }) }
