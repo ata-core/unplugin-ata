@@ -45,12 +45,14 @@ const same = async (zod, ata, docs, keys, label) => {
   return passed
 }
 
-const WRONG = [undefined, null, '', ' ', 'a', 'ab', 'abc', 'Abc1', 'x-y', 'a@b.co', 'a@b..co', '.a@b.co', '\u{1f600}', '\u{1f600}\u{1f600}', '\u{1f600}'.repeat(4), 'x'.repeat(9), '123456', 'line\nbreak', 0, -0, 1, 7, 0.5, -3, 2 ** 60, -(2 ** 60), NaN, Infinity, -Infinity, 10n, true, false, [], ['a', 'b', 'c'], {}, { length: 1 }, new Date(0), new Map(), Object.create(null), () => 1, Symbol.iterator]
+const WRONG = [undefined, null, '', ' ', 'a', 'ab', 'abc', 'Abc1', 'x-y', 'a@b.co', 'a@b..co', '.a@b.co', '\u{1f600}', '\u{1f600}\u{1f600}', '\u{1f600}'.repeat(4), 'x'.repeat(9), '123456', 'line\nbreak', 0, -0, 1, 7, 0.5, -3, 2 ** 60, -(2 ** 60), NaN, Infinity, -Infinity, 10n, '7', ' a@b.co ', ' ABCD ', Object.create(null, { length: { value: 2 } }), true, false, [], ['a', 'b', 'c'], {}, { length: 1 }, new Date(0), new Map(), Object.create(null), () => 1, Symbol.iterator]
 const LEAVES = [
   ['z.string()', 'x'], ["z.string().min(2)", 'abc'], ["z.string('Text, please').min(1, 'Required').max(8, 'Too long')", 'abc'], ["z.string().length(6, 'Six digits')", '123456'],
   ['z.email()', 'a@b.co'], ["z.string().min(5, 'Short').email('Not an address')", 'a@b.co'], ["z.string().regex(/^[a-z]+$/, 'Letters')", 'abc'], ['z.string().regex(/[A-Z]/).regex(/[0-9]/)', 'Abc1'], ['z.uuid()', '123e4567-e89b-42d3-a456-426614174000'],
   ["z.string().startsWith('x')", 'x-y'], ["z.string().endsWith('y', 'Ends in y')", 'x-y'], ["z.string().includes('-')", 'x-y'], ["z.string().min(1, 'A \\u2028 and a \"quote\" and ${x}')", 'x'],
   ['z.number()', 1], ['z.number().min(1).max(10)', 7], ["z.number('A number').int('Whole').positive()", 7], ['z.int()', 7], ['z.number().gt(0).lt(8)', 7], ['z.number().min(5).int()', 7], ["z.number().int().min(18, 'Adults')", 20],
+  ['z.string().trim()', ' x '], ["z.string().trim().min(1, 'Required')", ' x '], ['z.string().min(2).trim()', ' x'], ['z.string().trim().toLowerCase().min(2).max(4)', ' ABC'], ['z.string().max(4).toUpperCase()', 'abc'], ["z.string().trim().pipe(z.email('Not an address'))", ' a@b.co '],
+  ['z.coerce.number()', '7'], ["z.coerce.number('A number').int('Whole').min(1)", '7'], ['z.coerce.number().max(5)', null],
   ['z.boolean()', true], ["z.boolean('Choose')", false], ['z.literal(true)', true], ["z.literal(7, 'Seven')", 7], ["z.enum(['a', 'ab', 'abc'])", 'ab'], ["z.enum(['a', 'b'], 'Choose one')", 'a'], ["z.literal(['x', 2])", 2],
 ]
 const WRAPS = ['', '', '', '.optional()', '.nullable()', '.nullish()', '.nullable().optional()']
@@ -102,7 +104,7 @@ describe('what keeps the other form', () => {
       for (const o of [{ criteriaMode: 'all', fields: {} }, { fields: {}, names: ['code.0'] }]) for (const d of [{}, { code: 'a' }, { code: 'ab' }, { code: [] }]) assert.deepEqual(await ata.f()(d, undefined, o), await zod.f()(d, undefined, o))
     })
   }
-  const FIELDS = { 'a nested object': 'z.object({ b: z.string() })', 'an array': 'z.array(z.string())', 'a rewrite': 'z.string().trim().min(1)', 'a refine': "z.string().refine((v) => v !== 'a')", 'a default': "z.string().default('a')", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
+  const FIELDS = { 'a nested object': 'z.object({ b: z.string() })', 'an array': 'z.array(z.string())', 'a refine': "z.string().refine((v) => v !== 'a')", 'a default': "z.string().default('a')", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
   for (const [name, field] of Object.entries(FIELDS)) {
     it(name, async () => {
       const { zod, ata } = await pages(`${HEAD}const s = z.object({ a: ${field} })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)

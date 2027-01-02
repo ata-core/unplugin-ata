@@ -29,6 +29,10 @@ const onPlatform = (source, ir) => {
   try { const text = ir.specialize({ type: 'string', pattern: source }, { richErrors: false }); return !/^import /m.test(text) && /new RegExp\(|charCodeAt\(/.test(text) } catch { return false }
 }
 
+// As src/zod-resolver-rt.js numbers them: trim, toLowerCase, toUpperCase. 3 is
+// z.coerce.number().
+const OPS = ['.trim()', '.toLowerCase()', '.toUpperCase()']
+
 const test = ([kw, n], ir) => {
   if (kw === 'format') {
     const d = n
@@ -52,13 +56,13 @@ const plainName = (k) => /^[A-Za-z_$][\w$]*$/.test(k) && !(k in Object.prototype
 // null where the form has anything else in it. `ir` is ata-validator/ir.
 export function directFields (plan, ir) {
   const { json, table, paths, notes } = plan
-  if (plan.rewrites || plan.refines || plan.strict || json.type !== 'object' || !json.properties) return null
+  if (plan.refines || plan.strict || json.type !== 'object' || !json.properties) return null
   const root = paths['']; const top = table['#/type']
   if (Object.keys(root).some((k) => !['o', 'u', 'k'].includes(k)) || top.t.x !== 'object' || root.u[1] !== 'Invalid input: expected object, received undefined') return null
   const fields = []
   for (const k of root.k) {
     const at = paths['/' + k]; const note = notes.get('/' + k); const own = json.properties[k]
-    if (!plainName(k) || !at || Object.keys(at).some((x) => !['o', 'u', 'q', 'n'].includes(x))) return null
+    if (!plainName(k) || !at || Object.keys(at).some((x) => !['o', 'u', 'q', 'n', 'w', 'x'].includes(x))) return null
     const issue = (code, message) => `[${lit(code)},${lit(message)}]`
     const entry = table[`#/properties/${k}/type`]; let text; let missing
     if (note.type === 'enum' || note.type === 'literal') {
@@ -72,24 +76,33 @@ export function directFields (plan, ir) {
       if (entry.i) steps.unshift([entry.i[0], 'Number.isInteger(v)', entry.i[1], entry.i[2]])
       if (steps.some((x) => x[1] === null)) return null
       steps.sort((a, b) => a[0] - b[0])
-      text = `!(${is})?${wrong}:${steps.map(([, yes, code, message]) => `!(${yes})?${issue(code, message)}:`).join('')}0`
+      // What zod rewrites before its checks, and what it rewrites in the value
+      // it hands back alone: the field's function writes both into the answer.
+      const set = (ops) => `o.${k}=v${ops.map((op) => OPS[op]).join('')}`
+      if ([...(at.w || []), ...(at.x || [])].some((op) => op !== 3 && !OPS[op])) return null
+      const coerced = !!at.w && at.w.includes(3)
+      const first = at.w && !coerced ? `o.${k}=v=v${at.w.map((op) => OPS[op]).join('')},` : ''
+      const last = at.x ? `(${set(at.x)},0)` : '0'
+      text = `${coerced ? `(o.${k}=v=__ataZNumber(v),!(${is}))` : `!(${is})`}?${wrong}:${steps.map(([, yes, code, message], i) => `${i ? '' : first && `(${first}`}!(${yes})${!i && first ? ')' : ''}?${issue(code, message)}:`).join('')}${steps.length || !first ? last : `(${first.slice(0, -1)},${last})`}`
+      // A missing value is a number zod was handed: NaN.
+      if (coerced && entry.t.m === undefined) missing = issue('invalid_type', `Invalid input: expected ${entry.t.x}, received NaN`)
     } else return null
     // What zod takes for a missing value, and for null.
     const free = [at.q && 'v===void 0', at.n && !own.enum && 'v===null'].filter(Boolean)
     if (at.u && issue(...at.u) !== missing) free.unshift(null)
-    fields.push(`${lit(k)}:(v)=>${free[0] === null ? `v===void 0?${issue(...at.u)}:` : ''}${free.filter(Boolean).length ? `${free.filter(Boolean).join('||')}?0:` : ''}${text}`)
+    fields.push(`${lit(k)}:(v${at.w || at.x ? ',o' : ''})=>${free[0] === null ? `v===void 0?${issue(...at.u)}:` : ''}${free.filter(Boolean).length ? `${free.filter(Boolean).join('||')}?0:` : ''}${text}`)
   }
   return fields.length ? { text: `{${fields.join(',')}}`, keys: root.k } : null
 }
 
 // Written once in a file with such a form. An error is made as the resolver
 // and toNestErrors make it: message, type and the field's element.
-export const directRuntime = (sorts) => `const __ataZWrong = (x, v, t = typeof v) => ['invalid_type', \`Invalid input: expected \${x}, received \${t == 'number' && !isFinite(v) ? '' + v : t != 'object' ? t : v === null ? 'null' : Array.isArray(v) ? 'array' : Object.getPrototypeOf(v) !== Object.prototype && v.constructor ? v.constructor.name : t}\`]
+export const directRuntime = (sorts, coerces) => `${coerces ? '// What Number() throws on is left as it came, and refused.\nconst __ataZNumber = (v) => { try { return Number(v) } catch { return v } }\n' : ''}const __ataZWrong = (x, v, t = typeof v) => ['invalid_type', \`Invalid input: expected \${x}, received \${t == 'number' && !isFinite(v) ? '' + v : t != 'object' ? t : v === null ? 'null' : Array.isArray(v) ? 'array' : Object.getPrototypeOf(v) !== Object.prototype && v.constructor ? v.constructor.name : t}\`]
 const __ataZForm = (S) => async (d, _, o) => {
   const e = {}; const out = {}; let b
   const say = (k, i) => { if (i) { const f = o.fields[k]; b = e[k] = { message: i[1], type: i[0], ref: f && (f.refs ? f.refs[0] : f.ref) } } }
   if (typeof d != 'object' || !d || Array.isArray(d)) say('', __ataZWrong('object', d))
-  else for (const k in S) { const v = d[k]; if (k in d) out[k] = v; say(k, S[k](v)) }
+  else for (const k in S) { const v = d[k]; if (k in d) out[k] = v; say(k, S[k](v, out)) }
   return { values: b ? {} : out, errors: ${sorts ? 'Object.fromEntries(Object.entries(e).sort((a, b) => a[0].length - b[0].length))' : 'e'} }
 }
 `
@@ -121,8 +134,9 @@ export function directForm (schema, plan, ir, docs, file) {
   const nest = made && nestFor(file)
   if (!nest || !docs || !docs.length) return null
   const sorts = sortsBy(nest) && made.keys.some((k, i) => i > 0 && k.length < made.keys[i - 1].length)
+  const coerces = made.text.includes('__ataZNumber(')
   // The text of the page, run at once instead of as a promise.
-  const form = new Function(`${directRuntime(sorts).replace('=> async (d', '=> (d')}return __ataZForm(${made.text})`)()
+  const form = new Function(`${directRuntime(sorts, coerces).replace('=> async (d', '=> (d')}return __ataZForm(${made.text})`)()
   const elements = [() => ({}), (k) => ({ ref: { name: k } }), (k) => ({ ref: { name: k }, refs: [{ name: k + '0' }, { name: k + '1' }] })]
   let turn = 0
   for (const d of [...docs, undefined, null, 'a', '', 0, NaN, true, [], [{}], new Date(0), new Map(), Object.create(null)]) {
@@ -132,7 +146,7 @@ export function directForm (schema, plan, ir, docs, file) {
     const say = (f) => { try { return show(f()) } catch (e) { return `${e && e.name}: ${e && e.message}` } }
     if (say(() => answer(schema, nest, copyOf(d), o)) !== say(() => { const { values, errors } = form(copyOf(d), undefined, o); return { values, errors } })) return null
   }
-  return { text: made.text, sorts }
+  return { text: made.text, sorts, coerces }
 }
 
 // Whether a zodResolver call is the `resolver` of a useForm({ ... }) that
