@@ -1,6 +1,6 @@
 {
   "name": "@ata-project/unplugin",
-  "version": "0.21.0-rc.5",
+  "version": "0.21.0-rc.6",
   "description": "Build-time JSON Schema for Vite, Webpack, Rollup, Rolldown, esbuild, Rspack and Bun: compileAway takes the runtime compiler out of the bundle, and zod, valibot and TypeBox modules are compiled at build time.",
   "type": "module",
   "main": "./src/index.js",
@@ -95,14 +95,14 @@
     "ata-validator": "$ata-validator"
   },
   "devDependencies": {
-    "@ata-project/keywords": "^0.3.5",
+    "@ata-project/keywords": "0.4.0-rc.1",
     "@hookform/resolvers": "^7.0.6",
     "@t3-oss/env-core": "^0.13.11",
     "@t3-oss/env-nextjs": "^0.13.11",
     "@rspack/core": "^1.7.0",
     "@sinclair/typebox": "^0.34.52",
     "@valibot/to-json-schema": "^1.8.0",
-    "ata-validator": "2.0.0-rc.8",
+    "ata-validator": "2.0.0-rc.12",
     "esbuild": "^0.28.0",
     "react": "^19.3.1",
     "react-hook-form": "^7.92.0",
