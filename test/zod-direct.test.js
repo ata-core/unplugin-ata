@@ -5,13 +5,15 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { createRequire } from 'node:module'
+import zlib from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import unplugin from '../src/esbuild.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 let dir; let n = 0
+// Bytes, gzipped, with the packages a page imports left outside.
+const [LOGIN, ACCOUNT] = [480, 615]
 before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-direct-')) })
 after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
 
@@ -119,4 +121,18 @@ describe('what keeps the other form', () => {
       for (const d of [{}, { a: 'a' }, { a: 'aa' }, { a: { b: 'x' } }, { a: ['x'] }, { a: ' ' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
     })
   }
+})
+
+it('what the form adds to a page', async () => {
+  const size = async (schema, call, plugins) => {
+    const root = path.join(dir, String(n++))
+    await fs.mkdir(root); await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}'); await fs.writeFile(path.join(root, 'form.js'), `${HEAD}${schema}export const f = () => useForm({ ${call} })\n`)
+    const r = await build({ entryPoints: [path.join(root, 'form.js')], bundle: true, minify: true, write: false, outfile: path.join(root, 'out.js'), format: 'esm', platform: 'browser', absWorkingDir: root, logLevel: 'silent', external: ['react-hook-form'], plugins })
+    return zlib.gzipSync(r.outputFiles[0].contents, { level: 9 }).length
+  }
+  const none = await size('', '', [])
+  for (const [schema, most] of [
+    ["const s = z.object({ email: z.email(), password: z.string().min(8) })\n", LOGIN],
+    ["const s = z.object({ name: z.string().min(1, 'Enter a name'), email: z.email('Enter an email address such as name@example.com'), password: z.string().min(8, 'Use at least 8 characters'), plan: z.enum(['free', 'team'], 'Choose a plan'), note: z.string().max(200, 'Use at most 200 characters').optional() })\n", ACCOUNT],
+  ]) { const adds = await size(schema, 'resolver: zodResolver(s)', [unplugin({ report: false })]) - none; if (process.env.SHOW) console.log(adds); assert.ok(adds <= most, `${adds} bytes gzipped`) }
 })
