@@ -73,7 +73,7 @@ import { ownKernel } from './nodes-kernel.js'
 import { directModule } from './direct.js'
 import { workspaceResolve, relativeResolve } from './workspace-resolve.js'
 import { planObject, piecesText } from './zod-object.js'
-import { directForm, directRuntime, namesInside, usesDefaults } from './zod-direct.js'
+import { DIRECT_IMPORT, directForm, directRuntime, namesInside, usesDefaults } from './zod-direct.js'
 import { ZOD_RESOLVERS, issueCodesAsText, changedByImporter, platformRead, zodRuntimeFor, opsOf, ZOD_RUNTIME_IMPORTS, planZod, planThrow, resolverUnions, ZOD_THROWS, ZOD_TAKE, takeShape, zodObjectFor, parseRefusal, selfCheck, zodFor, fnText, readZodFile, readModule, readWhole, schemaSource, usesOf, liveSchema, liveText, givenFn, givenText, superFn, MARK } from './zod-resolver.js'
 
 // How `file` names what `from` imports as `spec`: a path is written from
@@ -2041,7 +2041,7 @@ function rewrite(code, id, ata, options) {
   let zodDone = 0
   // Those written as one function per field (src/zod-direct.js), and whether
   // the errors of one of them have to be put in the order zodResolver lists them.
-  const zodForms = []; let zodDirect = 0; const zodNeeds = { sorts: false, coerces: false, whole: false }
+  const zodForms = []; let zodDirect = 0; const zodNeeds = { sorts: false, coerces: false, whole: false, deep: false }
   // Each zodResolver call left as written, with the reason, in the build's
   // report beside the validators kept on the runtime.
   const zodKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `zodResolver(${call.arguments[0] && call.arguments[0].type === 'Identifier' ? call.arguments[0].name : '...'}): ${reason}`, zod: true }) }
@@ -2203,10 +2203,10 @@ function rewrite(code, id, ata, options) {
         plan = plans[0] || plan
         if (differs !== null) { zodKeep(call, `the compiled check did not answer as zod (${differs.slice(0, 80)}); kept as written, and worth reporting`); continue }
         ir = irFor(plan.json, { richErrors: false }, false, undefined, null, undefined, zodUse(plan, made))
-        if (ir && !call.of && usesDefaults(call, useFormName) && !namesInside(code, plan.paths[''].k || [])) {
+        if (ir && !call.of && usesDefaults(call, useFormName)) {
           // Messages the page gives: the schema and its plan with others.
           const make = (say) => { const schema = build(from, saying(say)); return { schema, plan: planned(schema) } }
-          direct = directForm(only, plan, ata.ir, docs, id, live && live.length ? { count: live.length, given, make } : null)
+          direct = directForm(only, plan, ata.ir, docs, id, live && live.length ? { count: live.length, given, make } : null, namesInside(code, plan.paths[''].k || []))
         }
       } catch (e) { zodKeep(call, e && e.name === 'ZodRefused' ? e.message : `the schema could not be built here (${String(e && e.message).slice(0, 80)})`); continue }
       if (!ir) { zodKeep(call, 'ata-validator wrote no module for the schema'); continue }
@@ -2303,7 +2303,7 @@ function rewrite(code, id, ata, options) {
     // (`URL`, `Error`) may stand for something else.
     const bindings = [...new Set([...declared.keys(), ...zodFile.bound])]
     let take = found.filter((f) => {
-      const own = platformRead(bindings, [...(f.plan.fns || []).map(String), f.plan.js || '', f.ir ? f.ir.src : '', f.direct ? f.direct.text + directRuntime({ sorts: true, coerces: true, whole: true }) : ''])
+      const own = platformRead(bindings, [...(f.plan.fns || []).map(String), f.plan.js || '', f.ir ? f.ir.src : '', f.direct ? f.direct.text + directRuntime({ sorts: true, coerces: true, whole: true }) + directRuntime({ deep: true }) : ''])
       if (own === undefined) return true
       const why = `this file has a \`${own}\` of its own, and the compiled check reads the platform's`
       if (f.parse || f.throws) parseKeep(f.call, f.name, why, f.throws ? 'parse' : 'safeParse'); else zodKeep(f.call, why)
@@ -2933,7 +2933,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
-  if (zodDirect) addImport(directRuntime(zodNeeds))
+  if (zodDirect) addImport((zodNeeds.deep ? DIRECT_IMPORT : '') + directRuntime(zodNeeds))
   if (copyText) addImport(copyText)
   if (zodTake) addImport(ZOD_TAKE)
   if (zodThrows) addImport(ZOD_THROWS + (zodObjects ? zodObjectFor(!(zodDone || parseRuntime), zodEarly) + piecesText(zodObjects) : ''))

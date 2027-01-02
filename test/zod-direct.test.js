@@ -13,7 +13,7 @@ import unplugin from '../src/esbuild.js'
 const here = path.dirname(fileURLToPath(import.meta.url))
 let dir; let n = 0
 // Bytes, gzipped, with the packages a page imports left outside.
-const [LOGIN, ACCOUNT] = [480, 615]
+const [LOGIN, ACCOUNT, TAGS] = [480, 615, 1060]
 before(async () => { dir = await fs.mkdtemp(path.join(here, 'fixtures', 'zod-direct-')) })
 after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
 
@@ -97,7 +97,6 @@ describe('what keeps the other form', () => {
     'another function': 'hook({ resolver: zodResolver(s) })',
     'an object of its own': '(() => { const o = { resolver: zodResolver(s) }; o.criteriaMode = "all"; return useForm(o) })()',
     'the resolver kept': '(() => { const r = zodResolver(s); return useForm({ resolver: r }) })()',
-    'a name inside a field': "[useForm({ resolver: zodResolver(s) }), 'code.0'][0]",
   }
   for (const [name, call] of Object.entries(REST)) {
     it(name, async () => {
@@ -113,7 +112,7 @@ describe('what keeps the other form', () => {
       for (const d of [{}, { n: 1 }, { n: 'a' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
     })
   }
-  const FIELDS = { 'a nested object': 'z.object({ b: z.string() })', 'an array': 'z.array(z.string())', 'a refine that stops the rest': "z.string().refine((v) => v !== 'a', { abort: true }).min(2)", 'a superRefine': "z.string().superRefine((v, c) => { if (v === 'a') c.addIssue({ code: 'custom', message: 'No' }) })", 'a default': "z.string().default('a')", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
+  const FIELDS = { 'a strict object': 'z.strictObject({ b: z.string() })', 'a refine on an array': 'z.array(z.string()).refine((v) => v.length !== 1)', 'a refine that stops the rest': "z.string().refine((v) => v !== 'a', { abort: true }).min(2)", 'a superRefine': "z.string().superRefine((v, c) => { if (v === 'a') c.addIssue({ code: 'custom', message: 'No' }) })", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
   for (const [name, field] of Object.entries(FIELDS)) {
     it(name, async () => {
       const { zod, ata } = await pages(`${HEAD}const more = { x: 'a' }\nconst s = z.object({ a: ${field} })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
@@ -121,6 +120,50 @@ describe('what keeps the other form', () => {
       for (const d of [{}, { a: 'a' }, { a: 'aa' }, { a: { b: 'x' } }, { a: ['x'] }, { a: ' ' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
     })
   }
+})
+
+// Arrays and objects: each error under its path, placed by toNestErrors.
+describe('a form with arrays and objects in it', () => {
+  let seed = 5; const int = (k) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 8) % k }
+  const pick = (l) => l[int(l.length)]
+  const AFTER = ['', '', '', '.optional()', '.nullable()', '.nullish()']
+  // [source, a value it takes]
+  const make = (depth, held = false) => {
+    const kind = depth === 0 ? 2 : int(4)
+    if (kind === 0) { const [s, v] = make(depth - 1, true); const [rules, n] = pick([['', 1], ['.min(1)', 1], [".min(2, 'Two')", 2], ['.max(2)', 2], ['.length(2)', 2], ['.nonempty()', 1]]); return [`z.array(${s})${rules}${pick(AFTER)}`, Array(n).fill(v)] }
+    if (kind === 1) { const l = ['a', 'name', 'b1'].slice(0, 1 + int(3)).map((k) => [k, make(depth - 1)]); return [`z.object({ ${l.map(([k, [s]]) => `${k}: ${s}`).join(', ')} })${pick(AFTER)}`, Object.fromEntries(l.map(([k, [, v]]) => [k, v]))] }
+    const [s, v] = pick(LEAVES); return [s + (!held && typeof v === 'string' && int(6) === 0 && !/trim|Case|coerce/.test(s) ? `.default(${JSON.stringify(v)})` : pick(AFTER)), v]
+  }
+  // Every place of a value given something else, and taken away.
+  const wrong = (v) => {
+    const out = [...[undefined, null, '', 'a', 7, NaN, true, [], [''], ['a', 'b', 'c'], {}, [{}], [[]], [undefined, 'x']]]
+    if (Array.isArray(v)) v.forEach((x, i) => wrong(x).forEach((y) => out.push(v.map((z, j) => j === i ? y : z)))); else if (v && typeof v === 'object') for (const k in v) for (const y of wrong(v[k])) out.push({ ...v, [k]: y })
+    return out
+  }
+  const FORMS = [
+    ['z.array(z.string())', ['a']], ["z.array(z.string().min(1, 'Empty')).min(1, 'Some').max(3)", ['a']], ['z.array(z.string().trim().min(2))', [' ab ']], ["z.array(z.enum(['a', 'b'])).default([])", ['a']], ['z.array(z.string().refine((v) => v > "b", "Later"))', ['c']],
+    ["z.object({ city: z.string().min(1, 'City'), zip: z.string().trim().length(5) })", { city: 'x', zip: ' 12345' }], ['z.array(z.object({ key: z.string().min(1), value: z.coerce.number() })).max(2)', [{ key: 'a', value: '1' }]], ["z.array(z.array(z.string()), 'A list')", [['a']]], ["z.object({ a: z.boolean().default(false), b: z.string().default('x') }, 'An address').optional()", { a: true, b: '' }],
+  ]
+  for (let i = 0; i < 60; i++) { let m; do m = make(1 + int(3)); while (!/array|object/.test(m[0])); FORMS.push(m) }
+  const list = FORMS.map(([src, v], i) => [[`x: ${src}`, `y: z.string().min(1)${i % 7 ? '' : ".default('y')"}`], { x: v, y: 'y' }])
+  it('answers as zodResolver does', async () => {
+    const text = HEAD + list.map(([f], i) => `const s${i} = z.object({ ${f.join(', ')} })${i % 5 ? '' : ".refine((v) => v.y !== 'no', { path: ['y'], message: 'No' })"}\n`).join('') + `export const f = [${list.map((_, i) => `() => useForm({ resolver: zodResolver(s${i}) })`).join(',\n')}]\n`
+    const { zod, ata } = await pages(text)
+    assert.ok(!/from "zod"|resolvers.zod/.test(ata.text), 'nothing of zod or its resolver is left')
+    // The rest keep the other form: a number that is not whole stops zod before
+    // it asks an array for two items, and a refine is handed a rewritten text.
+    const small = ata.text.match(/= \/\* @__PURE__ \*\/ __ataZForm\(/g).length
+    assert.ok(small >= 55 && small < list.length, `${small} of ${list.length}`)
+    for (const [i, [src, good]] of list.entries()) {
+      const docs = [good, {}, null, ...wrong(good.x).map((x) => ({ ...good, x })), { ...good, y: 'no' }, { x: {}, y: 'no' }, { x: good.x, y: '' }]
+      for (const names of [['x', 'y'], ['x.0', 'x.0.a', 'x.a.0', 'x.name.1', 'y'], ['x.city', 'y']]) assert.ok(await same(zod.f[i](), ata.f[i](), docs, names, src.join(', ')) > 0, src.join(', '))
+    }
+  })
+  it('a name registered inside a plain field', async () => {
+    const { zod, ata } = await pages(`${HEAD}const s = z.object({ code: z.string().min(2), a: z.string() })\nexport const f = () => [useForm({ resolver: zodResolver(s) }), 'code.0'][0]\n`)
+    assert.ok(ata.text.includes('__ataZForm') && ata.text.includes('__ataZPut'))
+    for (const names of [['code'], ['code.0', 'a']]) await same(zod.f(), ata.f(), [{}, { code: 'a' }, { code: 'ab', a: '' }, { code: [] }], names, 'code')
+  })
 })
 
 // Each refine writes down what it is asked: zod asks one of a value its other
@@ -197,5 +240,6 @@ it('what the form adds to a page', async () => {
   for (const [schema, most] of [
     ["const s = z.object({ email: z.email(), password: z.string().min(8) })\n", LOGIN],
     ["const s = z.object({ name: z.string().min(1, 'Enter a name'), email: z.email('Enter an email address such as name@example.com'), password: z.string().min(8, 'Use at least 8 characters'), plan: z.enum(['free', 'team'], 'Choose a plan'), note: z.string().max(200, 'Use at most 200 characters').optional() })\n", ACCOUNT],
+    ["const s = z.object({ name: z.string().min(1), tags: z.array(z.string().min(1)).max(5) })\n", TAGS],
   ]) { const adds = await size(schema, 'resolver: zodResolver(s)', [unplugin({ report: false })]) - none; if (process.env.SHOW) console.log(adds); assert.ok(adds <= most, `${adds} bytes gzipped`) }
 })
