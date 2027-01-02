@@ -112,6 +112,12 @@ describe('what keeps the other form', () => {
       for (const d of [{}, { n: 1 }, { n: 'a' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
     })
   }
+  for (const own of ['isFinite', 'Number', 'Object']) {
+    it(`a component with a ${own} of its own, and translated messages`, async () => {
+      const { zod, ata } = await pages(`${HEAD}import { useT } from './t.js'\nexport const f = () => { const t = useT(); const ${own} = () => false; const s = z.object({ n: z.number(t('n')), a: z.string() }); return [useForm({ resolver: zodResolver(s) }), ${own}][0] }\n`, { 't.js': 'export const useT = () => (k) => k\n' })
+      for (const d of [{}, { n: 1, a: '' }, { n: NaN, a: 1 }, { n: 'a', a: [] }, { n: 1, a: new Map() }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
+    })
+  }
   const FIELDS = { 'a strict object': 'z.strictObject({ b: z.string() })', 'a refine on an array': 'z.array(z.string()).refine((v) => v.length !== 1)', 'a refine that stops the rest': "z.string().refine((v) => v !== 'a', { abort: true }).min(2)", 'a superRefine': "z.string().superRefine((v, c) => { if (v === 'a') c.addIssue({ code: 'custom', message: 'No' }) })", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
   for (const [name, field] of Object.entries(FIELDS)) {
     it(name, async () => {
@@ -157,6 +163,15 @@ describe('a form with arrays and objects in it', () => {
     for (const [i, [src, good]] of list.entries()) {
       const docs = [good, {}, null, ...wrong(good.x).map((x) => ({ ...good, x })), { ...good, y: 'no' }, { x: {}, y: 'no' }, { x: good.x, y: '' }]
       for (const names of [['x', 'y'], ['x.0', 'x.0.a', 'x.a.0', 'x.name.1', 'y'], ['x.city', 'y']]) assert.ok(await same(zod.f[i](), ata.f[i](), docs, names, src.join(', ')) > 0, src.join(', '))
+    }
+  })
+  it('an item left out of a list', async () => {
+    const { zod, ata } = await pages(`${HEAD}const s = z.object({ x: z.array(z.string().min(2).optional()).max(3), y: z.array(z.object({ a: z.boolean().optional() })) })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+    assert.ok(ata.text.includes('__ataZForm'))
+    const holes = [new Array(2), [undefined], [, 'ab'], ['a', , 'ab'], new Array(4)] // eslint-disable-line no-sparse-arrays
+    for (const x of holes) for (const y of [[], [{}], new Array(1), [{ a: undefined }, , { a: 1 }]]) { // eslint-disable-line no-sparse-arrays
+      const [want, got] = [await zod.f()({ x, y }, undefined, { fields: {} }), await ata.f()({ x, y }, undefined, { fields: {} })]
+      assert.deepStrictEqual(got.errors, want.errors); assert.deepStrictEqual(got.values, want.values)
     }
   })
   it('a name registered inside a plain field', async () => {

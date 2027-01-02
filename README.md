@@ -475,7 +475,7 @@ beyond the home page, gzipped: 43.5 KB as written and 15.4 KB through the
 plugin under Turbopack, 37.3 KB and 15.9 KB under webpack. react-hook-form
 alone is 12.3 KB.
 
-Most forms are written smaller still, as one function per field, where the call
+A form is written smaller still, as one function per field, where the call
 stands in `useForm({ ... })` itself and the object sets neither `criteriaMode`
 nor `shouldUseNativeValidation`. The fields are strings, numbers, booleans,
 enums and literals with their checks, messages, `trim()`, case changes,
