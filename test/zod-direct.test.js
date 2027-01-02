@@ -104,6 +104,13 @@ describe('what keeps the other form', () => {
       for (const o of [{ criteriaMode: 'all', fields: {} }, { fields: {}, names: ['code.0'] }]) for (const d of [{}, { code: 'a' }, { code: 'ab' }, { code: [] }]) assert.deepEqual(await ata.f()(d, undefined, o), await zod.f()(d, undefined, o))
     })
   }
+  for (const own of ['isFinite', 'Number', 'Object']) {
+    it(`a file with a ${own} of its own`, async () => {
+      const { zod, ata } = await pages(`${HEAD}const s = z.object({ n: z.number() })\nconst ${own} = () => false\nexport const mine = ${own}\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+      assert.ok(!ata.text.includes('__ataZForm'))
+      for (const d of [{}, { n: 1 }, { n: 'a' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
+    })
+  }
   const FIELDS = { 'a nested object': 'z.object({ b: z.string() })', 'an array': 'z.array(z.string())', 'a refine': "z.string().refine((v) => v !== 'a')", 'a default': "z.string().default('a')", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
   for (const [name, field] of Object.entries(FIELDS)) {
     it(name, async () => {

@@ -2299,7 +2299,7 @@ function rewrite(code, id, ata, options) {
     // (`URL`, `Error`) may stand for something else.
     const bindings = [...new Set([...declared.keys(), ...zodFile.bound])]
     let take = found.filter((f) => {
-      const own = platformRead(bindings, [...(f.plan.fns || []).map(String), f.plan.js || '', f.ir ? f.ir.src : ''])
+      const own = platformRead(bindings, [...(f.plan.fns || []).map(String), f.plan.js || '', f.ir ? f.ir.src : '', f.direct ? f.direct.text + directRuntime(true, f.direct.coerces) : ''])
       if (own === undefined) return true
       const why = `this file has a \`${own}\` of its own, and the compiled check reads the platform's`
       if (f.parse || f.throws) parseKeep(f.call, f.name, why, f.throws ? 'parse' : 'safeParse'); else zodKeep(f.call, why)
