@@ -113,14 +113,48 @@ describe('what keeps the other form', () => {
       for (const d of [{}, { n: 1 }, { n: 'a' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
     })
   }
-  const FIELDS = { 'a nested object': 'z.object({ b: z.string() })', 'an array': 'z.array(z.string())', 'a refine': "z.string().refine((v) => v !== 'a')", 'a default': "z.string().default('a')", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
+  const FIELDS = { 'a nested object': 'z.object({ b: z.string() })', 'an array': 'z.array(z.string())', 'a refine that stops the rest': "z.string().refine((v) => v !== 'a', { abort: true }).min(2)", 'a superRefine': "z.string().superRefine((v, c) => { if (v === 'a') c.addIssue({ code: 'custom', message: 'No' }) })", 'a default': "z.string().default('a')", 'any()': 'z.any()', 'a pattern the platform can be slow on': 'z.string().regex(/^(a|aa)+$/)' }
   for (const [name, field] of Object.entries(FIELDS)) {
     it(name, async () => {
-      const { zod, ata } = await pages(`${HEAD}const s = z.object({ a: ${field} })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+      const { zod, ata } = await pages(`${HEAD}const more = { x: 'a' }\nconst s = z.object({ a: ${field} })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
       assert.ok(!ata.text.includes('__ataZForm'))
       for (const d of [{}, { a: 'a' }, { a: 'aa' }, { a: { b: 'x' } }, { a: ['x'] }, { a: ' ' }]) assert.deepEqual(await ata.f()(d, undefined, { fields: {} }), await zod.f()(d, undefined, { fields: {} }))
     })
   }
+})
+
+// Each refine writes down what it is asked: zod asks one of a value its other
+// checks refused too, and one of the form where every field has its type.
+describe('refines', () => {
+  const ask = (name, yes) => `(v) => { Math.asked && Math.asked.push(['${name}', JSON.stringify(v)]); return ${yes} }`
+  const FORMS = {
+    'the two passwords': [`z.object({ password: z.string().min(3, 'Short'), confirm: z.string() }).refine(${ask('same', 'v.password === v.confirm')}, { path: ['confirm'], message: 'Not the same' })`, { password: 'abcd', confirm: 'abcd' }],
+    'on the form, without a place or a message': [`z.object({ a: z.string().trim(), n: z.number().int().max(5) }).refine(${ask('one', 'v.a.length > v.n')}).refine(${ask('two', "v.a !== 'no'")}, { path: ['elsewhere'], message: 'Never' })`, { a: ' abc ', n: 2 }],
+    'on fields': [`z.object({ a: z.string().trim().min(2, 'Short').refine(${ask('a', "!v.includes('x')")}, 'No x').max(5).refine(${ask('b', "v !== 'no'")}), n: z.number().int().min(1).refine(${ask('c', 'v % 2')}, 'Odd').optional(), b: z.boolean().optional() })`, { a: 'abc', n: 3 }],
+    'on a number given as text, and on null': [`z.object({ n: z.coerce.number().refine(${ask('n', 'v > 1')}, 'More'), s: z.string().refine(${ask('s', "v > 'b'")}).nullable() })`, { n: '3', s: 'c' }],
+  }
+  for (const [name, [src, good]] of Object.entries(FORMS)) {
+    it(name, async () => {
+      const { zod, ata } = await pages(`${HEAD}const s = ${src}\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+      assert.ok(ata.text.includes('__ataZForm') && !/from "zod"/.test(ata.text))
+      const keys = Object.keys(good); const docs = [good, {}, null, { ...good, extra: 1 }]
+      for (const k of keys) for (const v of [...WRONG, 'x', 'no', 'axb', 'toolong', 2, 3, 2.5, 1.5]) docs.push({ ...good, [k]: v })
+      for (const v of ['', 'ab', 'no', 'x', 7, null]) for (const w of ['', 'ab', 'no', 1.5, 9]) docs.push({ [keys[0]]: v, [keys[1]]: w })
+      assert.ok(await same(zod.f(), ata.f(), docs, keys, name) > 0)
+      const logs = []
+      for (const m of [zod, ata]) { Math.asked = []; await same(m.f(), m.f(), docs, keys, name); logs.push(Math.asked); delete Math.asked }
+      assert.ok(logs[0].length > 10); assert.deepEqual(logs[1], logs[0])
+    })
+  }
+  it('a refine that reads a constant of the file', async () => {
+    const { zod, ata } = await pages(`${HEAD}const TAKEN = ['root', 'admin']\nconst s = z.object({ a: z.string().refine((v) => !TAKEN.includes(v), 'Taken') })\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+    assert.ok(ata.text.includes('__ataZForm'))
+    await same(zod.f(), ata.f(), ['root', 'a', 5, undefined].map((a) => ({ a })), ['a'], 'a constant')
+  })
+  it('an int check after another, with a refine on the form', async () => {
+    const { zod, ata } = await pages(`${HEAD}const s = z.object({ n: z.number().min(5).int() }).refine((v) => v.n === 7, 'Seven')\nexport const f = () => useForm({ resolver: zodResolver(s) })\n`)
+    for (const n of [1, 1.5, 5.5, 6, 7]) assert.deepEqual(await ata.f()({ n }, undefined, { fields: {} }), await zod.f()({ n }, undefined, { fields: {} }))
+  })
 })
 
 it('what the form adds to a page', async () => {

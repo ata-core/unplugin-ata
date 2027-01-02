@@ -479,8 +479,9 @@ A form of plain fields is written smaller still, as one function per field,
 where the call stands in `useForm({ ... })` itself and the object sets neither
 `criteriaMode` nor `shouldUseNativeValidation`. Plain fields are strings,
 numbers, booleans, enums and literals with their checks, messages, `trim()`,
-case changes, `z.coerce.number()`, `optional()` and `nullable()`. An array, a
-nested object, a default, a refine or translated messages give the form above.
+case changes, `z.coerce.number()`, `optional()` and `nullable()`, and a
+`refine()` on a field or on the form. An array, a nested object, a default, a
+`superRefine()`, a transform or translated messages give the form above.
 The build runs the text it wrote beside zod and the application's own
 `@hookform/resolvers`, and uses it where every answer is the same. What
 validation adds to a page, Vite 7.3.8, gzip level 9, zod 4.6.7,

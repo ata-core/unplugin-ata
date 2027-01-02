@@ -2041,7 +2041,7 @@ function rewrite(code, id, ata, options) {
   let zodDone = 0
   // Those written as one function per field (src/zod-direct.js), and whether
   // the errors of one of them have to be put in the order zodResolver lists them.
-  const zodForms = []; let zodSorts = false; let zodCoerces = false
+  const zodForms = []; const zodNeeds = { sorts: false, coerces: false, whole: false }
   // Each zodResolver call left as written, with the reason, in the build's
   // report beside the validators kept on the runtime.
   const zodKeep = (call, reason) => { if (options && Array.isArray(options.kept)) options.kept.push({ line: call.loc ? call.loc.start.line : null, reason: `zodResolver(${call.arguments[0] && call.arguments[0].type === 'Identifier' ? call.arguments[0].name : '...'}): ${reason}`, zod: true }) }
@@ -2299,7 +2299,7 @@ function rewrite(code, id, ata, options) {
     // (`URL`, `Error`) may stand for something else.
     const bindings = [...new Set([...declared.keys(), ...zodFile.bound])]
     let take = found.filter((f) => {
-      const own = platformRead(bindings, [...(f.plan.fns || []).map(String), f.plan.js || '', f.ir ? f.ir.src : '', f.direct ? f.direct.text + directRuntime(true, f.direct.coerces) : ''])
+      const own = platformRead(bindings, [...(f.plan.fns || []).map(String), f.plan.js || '', f.ir ? f.ir.src : '', f.direct ? f.direct.text + directRuntime({ sorts: true, coerces: true, whole: true }) : ''])
       if (own === undefined) return true
       const why = `this file has a \`${own}\` of its own, and the compiled check reads the platform's`
       if (f.parse || f.throws) parseKeep(f.call, f.name, why, f.throws ? 'parse' : 'safeParse'); else zodKeep(f.call, why)
@@ -2360,7 +2360,7 @@ function rewrite(code, id, ata, options) {
         if (f.direct) {
           const local = `__ataZF${zodForms.length}`
           zodForms.push(`const ${local} = /*#__PURE__*/ __ataZForm(${f.direct.text});\n`)
-          zodSorts = zodSorts || f.direct.sorts; zodCoerces = zodCoerces || f.direct.coerces
+          for (const k in zodNeeds) zodNeeds[k] = zodNeeds[k] || f.direct.needs[k]
           s.overwrite(f.call.start, f.call.end, local)
           if (Array.isArray(options.zodSites)) options.zodSites.push({ line: f.call.loc ? f.call.loc.start.line : null, parse: false, label: `zodResolver(${f.call.arguments[0].type === 'Identifier' ? f.call.arguments[0].name : '...'})` })
           done.add(f.call)
@@ -2921,7 +2921,7 @@ function rewrite(code, id, ata, options) {
     addImport(zodFile.zod.kind === 'namespace' ? `import * as __ataZod from ${zs};\n` : zodFile.zod.kind === 'default' ? `import __ataZod from ${zs};\n` : `import { z as __ataZod } from ${zs};\n`)
   }
   if (zodDone || parseRuntime) addImport((zodDone ? ZOD_RUNTIME_IMPORTS : '') + zodRuntimeFor(zodRewrites, zodRefines, zodStrict, zodDone > 0, parseRuntime, zodFlat, zodKinds))
-  if (zodForms.length) addImport(directRuntime(zodSorts, zodCoerces))
+  if (zodForms.length) addImport(directRuntime(zodNeeds))
   if (copyText) addImport(copyText)
   if (zodTake) addImport(ZOD_TAKE)
   if (zodThrows) addImport(ZOD_THROWS + (zodObjects ? zodObjectFor(!(zodDone || parseRuntime), zodEarly) + piecesText(zodObjects) : ''))
